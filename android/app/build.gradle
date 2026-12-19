@@ -59,3 +59,22 @@ tasks.register("buildRustLibs", Exec) {
             "-o", "android/app/src/main/jniLibs",
             "build", "-p", "ainsoft-studio", "--release"
 }
+
+// The launcher icon (Aino hugging the Rust crab) is stored as
+// encoded text in android/icon/ and decoded here, so the icon
+// ships inside the engine repo and every build regenerates the
+// PNG that the adaptive-icon XML references.
+tasks.register("generateLauncherIcon") {
+    def source = file("../icon/ic_launcher_foreground.png.b64")
+    def output = file("src/main/res/drawable/ic_launcher_foreground.png")
+    inputs.file source
+    outputs.file output
+    doLast {
+        output.parentFile.mkdirs()
+        output.bytes = source.text.replaceAll("\\s", "").decodeBase64()
+    }
+}
+
+tasks.named("preBuild") {
+    dependsOn "generateLauncherIcon"
+}
