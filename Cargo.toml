@@ -9,7 +9,7 @@ members = [
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-license = "GPL-3.0-only"
+license-file = "LICENSE"
 repository = "https://github.com/CallMeFinner/AinsoftStudio-Engine"
 
 # One place for dependency versions so crates cannot drift apart.

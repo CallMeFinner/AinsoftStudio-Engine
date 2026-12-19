@@ -1,19 +1,16 @@
 # AinsoftStudio-Engine
 
-Copyright (C) 2026 kaizen (CallMeFinner)
+Copyright (C) 2026 kaizen (CallMeFinner). All rights reserved.
 
-AinsoftStudio-Engine is free software: you can redistribute it and/or
-modify it under the terms of the GNU General Public License as
-published by the Free Software Foundation, version 3 of the License.
+AinsoftStudio-Engine is distributed under the AinsoftStudio-Engine
+License v1.0. In short:
 
-AinsoftStudio-Engine is distributed in the hope that it will be
-useful, but WITHOUT ANY WARRANTY; without even the implied warranty
-of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
-General Public License for more details.
+- Private use and private modification: allowed.
+- Distribution: allowed, if this notice, the license, the name, and
+  the logo are kept unchanged, and it is not presented as official.
+- Official public release: only the copyright holder may do this.
+- Changing the name or logo: not allowed.
+- Games you make with the engine belong to you.
 
-You should have received a copy of the GNU General Public License
-along with AinsoftStudio-Engine. If not, see
-<https://www.gnu.org/licenses/>.
-
-The full license text is in the [LICENSE](LICENSE) file in this
-repository (GPL-3.0-only).
+The full terms are in the [LICENSE](LICENSE) file. If anything here
+conflicts with LICENSE, LICENSE controls.

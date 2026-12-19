@@ -2,7 +2,7 @@
 name = "ainsoft-studio"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file = "../../LICENSE"
 description = "Ainsoft Studio editor app (pure Rust, Android + desktop)"
 
 # cdylib is what Android loads through NativeActivity; rlib lets the

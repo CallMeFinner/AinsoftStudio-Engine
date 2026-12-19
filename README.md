@@ -42,4 +42,4 @@ See [docs/BUILDING.md](docs/BUILDING.md). Architecture notes in
 
 ## License
 
-GPL-3.0-only. See [LICENSE](LICENSE).
+AinsoftStudio-Engine License v1.0. Private use/modification and distribution allowed with name and logo unchanged; official public release is reserved to the copyright holder. See [LICENSE](LICENSE) and [NOTICE.md](NOTICE.md).

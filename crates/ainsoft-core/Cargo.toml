@@ -2,7 +2,7 @@
 name = "ainsoft-core"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file = "../../LICENSE"
 description = "Scene graph, transforms, and materials for AinsoftStudio-Engine"
 
 [dependencies]
