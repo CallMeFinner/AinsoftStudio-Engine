@@ -161,15 +161,29 @@ impl App {
         let fps = self.fps.fps();
         let frame_ms = self.fps.frame_ms();
         let backend_name = gpu.backend_name.clone();
+        let adapter_name = gpu.adapter_name.clone();
+        let device_type = gpu.device_type.clone();
+        let (surface_w, surface_h) = (gpu.config.width, gpu.config.height);
         let scene_name = self.scene_name.clone();
+        // Bigger text: the checker panel must be readable in a
+        // phone screenshot, which is how the user reports results.
+        self.egui_ctx.set_zoom_factor(1.6);
         let full_output = self.egui_ctx.run_pass(raw_input, |ctx| {
-            egui::Window::new("Ainsoft Studio")
+            egui::Window::new("Ainsoft Studio — Android Checker")
                 .resizable(false)
                 .show(ctx, |ui| {
+                    ui.label(format!(
+                        "Engine: AinsoftStudio {} (Step 1)",
+                        env!("CARGO_PKG_VERSION")
+                    ));
                     ui.label(format!("Scene: {scene_name}"));
-                    ui.label(format!("FPS: {fps:.0}  ({frame_ms:.1} ms)"));
+                    ui.label(format!("FPS: {fps:.0}  ({frame_ms:.1} ms/frame)"));
                     ui.label(format!("Backend: {backend_name}"));
-                    ui.label("Step 1: frame loop running");
+                    ui.label(format!("GPU: {adapter_name} ({device_type})"));
+                    ui.label(format!("Resolution: {surface_w} x {surface_h}"));
+                    ui.label(format!("Build ABI: {}", build_abi()));
+                    ui.label(format!("Android: {}", android_api_level()));
+                    ui.label("Status: frame loop running");
                 });
         });
         egui_state.handle_platform_output(&window, full_output.platform_output);
@@ -302,6 +316,52 @@ impl ApplicationHandler for App {
             _ => {}
         }
     }
+}
+
+/// Which phone CPU family this build was compiled for. Shown in
+/// the checker so a screenshot proves which APK variant is running.
+fn build_abi() -> &'static str {
+    if cfg!(target_arch = "aarch64") {
+        "arm64-v8a (64-bit)"
+    } else if cfg!(target_arch = "arm") {
+        "armeabi-v7a (32-bit)"
+    } else if cfg!(target_arch = "x86_64") {
+        "x86_64 (desktop dev)"
+    } else {
+        "unknown"
+    }
+}
+
+/// Android API level of the phone, read from the system property
+/// `ro.build.version.sdk` through bionic libc. Pure Rust, no
+/// Kotlin helper needed. Desktop builds say so honestly.
+#[cfg(target_os = "android")]
+fn android_api_level() -> String {
+    use std::ffi::CString;
+    extern "C" {
+        fn __system_property_get(
+            name: *const std::ffi::c_char,
+            value: *mut std::ffi::c_char,
+        ) -> i32;
+    }
+    let Ok(name) = CString::new("ro.build.version.sdk") else {
+        return "NativeActivity".to_string();
+    };
+    // PROP_VALUE_MAX is 92 in bionic.
+    let mut buffer = [0u8; 92];
+    let len = unsafe {
+        __system_property_get(name.as_ptr(), buffer.as_mut_ptr() as *mut std::ffi::c_char)
+    };
+    if len <= 0 {
+        return "NativeActivity".to_string();
+    }
+    let text = String::from_utf8_lossy(&buffer[..len as usize]).into_owned();
+    format!("API {text} (NativeActivity)")
+}
+
+#[cfg(not(target_os = "android"))]
+fn android_api_level() -> String {
+    "desktop dev build".to_string()
 }
 
 fn run_with_event_loop(event_loop: EventLoop<()>) {
