@@ -44,7 +44,7 @@ jobs:
       - run: cargo test --workspace --locked
 
   build:
-    name: ${{ matrix.variant }}
+    name: build-${{ matrix.variant }}
     needs: checks
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -52,9 +52,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { variant: build-universal, targets: "-t arm64-v8a -t armeabi-v7a" }
-          - { variant: build-arm64,     targets: "-t arm64-v8a" }
-          - { variant: build-armv7,     targets: "-t armeabi-v7a" }
+          - { variant: universal, targets: "-t arm64-v8a -t armeabi-v7a" }
+          - { variant: arm64,     targets: "-t arm64-v8a" }
+          - { variant: armv7,     targets: "-t armeabi-v7a" }
     steps:
       - uses: actions/checkout@v4
 
@@ -68,10 +68,13 @@ jobs:
       # package. Install the exact packages we pin instead.
       - name: Install Android packages
         run: |
-          rm -rf "$ANDROID_SDK_ROOT/tools"
-          yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;$NDK_VERSION"
-          echo "ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+          SDK_ROOT="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          echo "SDK root: $SDK_ROOT"
+          rm -rf "$SDK_ROOT/tools"
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null || true
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platforms;android-35" "build-tools;35.0.0" "ndk;$NDK_VERSION"
+          echo "ANDROID_NDK_HOME=$SDK_ROOT/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
 
       - uses: dtolnay/rust-toolchain@stable
         with:
