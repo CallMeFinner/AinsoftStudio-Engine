@@ -137,6 +137,22 @@ impl App {
                     multiview_mask: None,
                 })
                 .forget_lifetime();
+            // Step 2 triangle in a centered square viewport, so
+            // it keeps its shape on a portrait phone screen.
+            let side = gpu.config.width.min(gpu.config.height) as f32;
+            let x = (gpu.config.width as f32 - side) / 2.0;
+            let y = (gpu.config.height as f32 - side) / 2.0;
+            pass.set_viewport(x, y, side, side, 0.0, 1.0);
+            gpu.triangle.draw(&mut pass);
+            // Back to full screen for the checker overlay.
+            pass.set_viewport(
+                0.0,
+                0.0,
+                gpu.config.width as f32,
+                gpu.config.height as f32,
+                0.0,
+                1.0,
+            );
             gpu.egui_renderer.render(&mut pass, &paint_jobs, &screen);
         }
         gpu.queue.submit(

@@ -23,6 +23,7 @@ pub(crate) struct Gpu {
     pub(crate) queue: wgpu::Queue,
     pub(crate) config: wgpu::SurfaceConfiguration,
     pub(crate) egui_renderer: egui_wgpu::Renderer,
+    pub(crate) triangle: ainsoft_renderer::TriangleRenderer,
     pub(crate) backend_name: String,
     pub(crate) adapter_name: String,
     pub(crate) device_type: String,
@@ -64,6 +65,7 @@ impl Gpu {
         config.present_mode = wgpu::PresentMode::Fifo;
         surface.configure(&device, &config);
 
+        let triangle = ainsoft_renderer::TriangleRenderer::new(&device, config.format);
         let egui_renderer = egui_wgpu::Renderer::new(
             &device,
             config.format,
@@ -76,6 +78,7 @@ impl Gpu {
             queue,
             config,
             egui_renderer,
+            triangle,
             backend_name,
             adapter_name,
             device_type,
