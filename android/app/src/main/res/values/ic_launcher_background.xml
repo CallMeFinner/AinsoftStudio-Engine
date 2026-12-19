@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="ic_launcher_background">#171B22</color>
+    <!-- Transparent: Aino and the crab float on the wallpaper,
+         no square background behind the icon. -->
+    <color name="ic_launcher_background">#00000000</color>
 </resources>

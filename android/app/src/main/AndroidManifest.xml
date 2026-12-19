@@ -2,9 +2,10 @@
 <!-- Ainsoft Studio: pure-Rust app. NativeActivity is built into
      Android and loads our Rust .so directly; there is no Java or
      Kotlin code in this app. -->
-<manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="com.ainsoft.studio">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <!-- Package/namespace is declared in android/app/build.gradle;
+         the manifest package attribute is ignored by modern AGP. -->
     <!-- Android 9 (API 28) and up, 32-bit and 64-bit. -->
     <uses-sdk
         android:minSdkVersion="28"
@@ -20,8 +21,7 @@
         android:label="Ainsoft Studio"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
-        android:hasCode="false"
-        android:extractNativeLibs="true">
+        android:hasCode="false">
 
         <activity
             android:name="android.app.NativeActivity"
