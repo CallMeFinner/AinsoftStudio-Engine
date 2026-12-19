@@ -20,8 +20,8 @@ env:
 
 jobs:
   checks:
-    name: Checks
-    runs-on: ubuntu-latest
+    name: Android-Checker
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
@@ -46,15 +46,15 @@ jobs:
   build:
     name: ${{ matrix.variant }}
     needs: checks
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { variant: universal, targets: "-t arm64-v8a -t armeabi-v7a" }
-          - { variant: arm64,     targets: "-t arm64-v8a" }
-          - { variant: armv7,     targets: "-t armeabi-v7a" }
+          - { variant: build-universal, targets: "-t arm64-v8a -t armeabi-v7a" }
+          - { variant: build-arm64,     targets: "-t arm64-v8a" }
+          - { variant: build-armv7,     targets: "-t armeabi-v7a" }
     steps:
       - uses: actions/checkout@v4
 
@@ -63,11 +63,14 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - uses: android-actions/setup-android@v3
-
-      - name: Install NDK
+      # No setup-android action: the runner image already ships the
+      # Android SDK, and that action fails on the retired 'tools'
+      # package. Install the exact packages we pin instead.
+      - name: Install Android packages
         run: |
-          sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;$NDK_VERSION" > /dev/null
+          rm -rf "$ANDROID_SDK_ROOT/tools"
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;$NDK_VERSION"
           echo "ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
 
       - uses: dtolnay/rust-toolchain@stable
