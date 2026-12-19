@@ -1,0 +1,83 @@
+# AinsoftStudio-Engine — PR / branch checks
+#
+# Runs fmt, clippy and tests on pull requests and on pushes to
+# non-main branches. Pushes to main are already covered by android.yml.
+
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches-ignore: [main]
+    paths-ignore: ["**.md", "LICENSE", "NOTICE.md"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  fmt:
+    name: Format
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - run: cargo fmt --all -- --check
+
+  clippy:
+    name: Clippy
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-ci-clippy-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-ci-clippy-
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-ci-test-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-ci-test-
+      - run: cargo test --workspace --locked
+
+  # Single required check for branch protection.
+  ci-ok:
+    name: CI OK
+    if: always()
+    needs: [fmt, clippy, test]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify all jobs passed
+        run: |
+          [ "${{ contains(needs.*.result, 'failure') }}" = "false" ] && \
+          [ "${{ contains(needs.*.result, 'cancelled') }}" = "false" ]
