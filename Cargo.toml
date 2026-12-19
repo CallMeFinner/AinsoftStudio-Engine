@@ -21,7 +21,9 @@ ainsoft-renderer = { path = "crates/ainsoft-renderer" }
 # until egui moves. Bump both together, in their own commit.
 wgpu = "30.0.2"
 winit = { version = "0.30.13", features = ["android-native-activity"] }
-egui = "0.38.1"
+# default_fonts is opt-in in egui (its default feature set is
+# empty); without it every glyph renders as a tofu box.
+egui = { version = "0.38.1", features = ["default_fonts"] }
 egui-wgpu = "0.38.1"
 egui-winit = { version = "0.38.1", features = ["android-native-activity"] }
 # No direct android-activity dependency: winit re-exports it, and the
