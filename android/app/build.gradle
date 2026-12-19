@@ -16,9 +16,16 @@ android {
         versionCode 1
         versionName "0.1.0"
 
-        // 64-bit and 32-bit phones both get a native library.
+        // APK variants: universal (default, both ABIs), or one ABI
+        // with -Pabi=arm64 / -Pabi=armv7 (used by CI build matrix).
         ndk {
-            abiFilters "arm64-v8a", "armeabi-v7a"
+            if (project.hasProperty("abi") && project.abi == "arm64") {
+                abiFilters "arm64-v8a"
+            } else if (project.hasProperty("abi") && project.abi == "armv7") {
+                abiFilters "armeabi-v7a"
+            } else {
+                abiFilters "arm64-v8a", "armeabi-v7a"
+            }
         }
     }
 
