@@ -1,0 +1,17 @@
+// Packaging shell only: this Gradle project bundles the Rust
+// library into an APK. It contains no app code (no Java/Kotlin).
+pluginManagement {
+    repositories {
+        google()
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+dependencyResolutionManagement {
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+rootProject.name = "AinsoftStudio"
+include ":app"

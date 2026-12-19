@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Ainsoft Studio: pure-Rust app. NativeActivity is built into
+     Android and loads our Rust .so directly; there is no Java or
+     Kotlin code in this app. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.ainsoft.studio">
+
+    <!-- Android 9 (API 28) and up, 32-bit and 64-bit. -->
+    <uses-sdk
+        android:minSdkVersion="28"
+        android:targetSdkVersion="35" />
+
+    <!-- GLES 3.0 is our fallback renderer; Vulkan is used when the
+         driver is healthy. Neither is required to install. -->
+    <uses-feature
+        android:glEsVersion="0x00030000"
+        android:required="false" />
+
+    <application
+        android:label="Ainsoft Studio"
+        android:hasCode="false"
+        android:extractNativeLibs="true">
+
+        <activity
+            android:name="android.app.NativeActivity"
+            android:exported="true"
+            android:configChanges="orientation|screenSize|keyboardHidden|density"
+            android:launchMode="singleTask">
+            <meta-data
+                android:name="android.app.lib_name"
+                android:value="ainsoft_studio" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

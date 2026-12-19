@@ -1,0 +1,41 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/ainsoft-core",
+    "crates/ainsoft-renderer",
+    "crates/ainsoft-studio",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+repository = "https://github.com/CallMeFinner/AinsoftStudio-Engine"
+
+# One place for dependency versions so crates cannot drift apart.
+[workspace.dependencies]
+ainsoft-core = { path = "crates/ainsoft-core" }
+ainsoft-renderer = { path = "crates/ainsoft-renderer" }
+
+# egui-wgpu 0.38.1 requires wgpu ^30, so wgpu is pinned to the 30 line
+# until egui moves. Bump both together, in their own commit.
+wgpu = "30.0.2"
+winit = { version = "0.30.13", features = ["android-native-activity"] }
+egui = "0.38.1"
+egui-wgpu = "0.38.1"
+egui-winit = { version = "0.38.1", features = ["android-native-activity"] }
+# No direct android-activity dependency: winit re-exports it, and the
+# versions must match exactly or linking fails.
+glam = { version = "0.34", features = ["serde"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+pollster = "1.0"
+log = "0.4"
+
+[profile.release]
+# Phone builds: size and speed both matter, panic=abort keeps the .so small.
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = true

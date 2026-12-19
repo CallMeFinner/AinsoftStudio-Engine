@@ -1,0 +1,9 @@
+[package]
+name = "ainsoft-renderer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Renderer policy (quality tiers, backend choice) for AinsoftStudio-Engine"
+
+[dependencies]
+serde.workspace = true

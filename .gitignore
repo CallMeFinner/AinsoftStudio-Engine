@@ -1,0 +1,10 @@
+/target
+**/*.rs.bk
+.gradle/
+android/app/build/
+android/app/src/main/jniLibs/
+android/.gradle/
+android/local.properties
+*.apk
+*.aab
+.DS_Store
