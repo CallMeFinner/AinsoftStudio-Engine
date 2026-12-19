@@ -1,84 +1,179 @@
-# AinsoftStudio-Engine — PR / branch checks
+# AinsoftStudio-Engine — Android APK builds
 #
-# Runs fmt, clippy and tests on pull requests and on pushes to
-# non-main branches. Pushes to main are already covered by android.yml.
+# Flow: checks (ci.yml) → build matrix → verify → upload.
+# Active now: DEBUG APKs (universal, arm64, armv7) for testing.
+# Release APKs are defined but DISABLED. To enable later, add a
+# repository variable ENABLE_RELEASE_APK = true
+# (Settings → Secrets and variables → Actions → Variables).
 
-name: CI
+name: Android APKs
 
 on:
-  pull_request:
-  push:
-    branches-ignore: [main]
-    paths-ignore: ["**.md", "LICENSE", "NOTICE.md"]
   workflow_dispatch:
+    inputs:
+      variant:
+        description: Which APK to build
+        type: choice
+        default: all
+        options: [all, universal, arm64, armv7]
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", "LICENSE", "NOTICE.md"]
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: android-${{ github.ref }}
   cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
-  RUSTFLAGS: -D warnings
+  NDK_VERSION: 27.2.12479018
+  BUILD_TOOLS: 35.0.0
+  PLATFORM: android-35
+  GRADLE_VERSION: 8.11.1
 
 jobs:
-  fmt:
-    name: Format
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt
-      - run: cargo fmt --all -- --check
+  # ── 1. Code checks ───────────────────────────────────────────
+  checks:
+    name: Checks
+    uses: ./.github/workflows/ci.yml
 
-  clippy:
-    name: Clippy
+  # ── 2. APK builds ────────────────────────────────────────────
+  build:
+    name: ${{ matrix.type }} · ${{ matrix.variant }}
+    needs: checks
+    # Release entries only run when ENABLE_RELEASE_APK is "true".
+    if: >-
+      (matrix.type == 'debug' || vars.ENABLE_RELEASE_APK == 'true') &&
+      (github.event_name == 'push' ||
+       inputs.variant == 'all' ||
+       inputs.variant == matrix.variant)
     runs-on: ubuntu-latest
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-      - uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: cargo-ci-clippy-${{ hashFiles('Cargo.lock') }}
-          restore-keys: cargo-ci-clippy-
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Debug (active)
+          - { type: debug,   variant: universal, targets: "-t arm64-v8a -t armeabi-v7a" }
+          - { type: debug,   variant: arm64,     targets: "-t arm64-v8a" }
+          - { type: debug,   variant: armv7,     targets: "-t armeabi-v7a" }
+          # Release (disabled until ENABLE_RELEASE_APK = true)
+          - { type: release, variant: universal, targets: "-t arm64-v8a -t armeabi-v7a" }
+          - { type: release, variant: arm64,     targets: "-t arm64-v8a" }
+          - { type: release, variant: armv7,     targets: "-t armeabi-v7a" }
+    env:
+      NAME: ${{ matrix.type }}-${{ matrix.variant }}
+      APK: AinsoftStudio-Checker-${{ matrix.type }}-${{ matrix.variant }}.apk
 
-  test:
-    name: Test
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
     steps:
+      # --- Setup ---
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: cargo-ci-test-${{ hashFiles('Cargo.lock') }}
-          restore-keys: cargo-ci-test-
-      - run: cargo test --workspace --locked
 
-  # Single required check for branch protection.
-  ci-ok:
-    name: CI OK
-    if: always()
-    needs: [fmt, clippy, test]
-    runs-on: ubuntu-latest
-    steps:
-      - name: Verify all jobs passed
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Android SDK packages
         run: |
-          [ "${{ contains(needs.*.result, 'failure') }}" = "false" ] && \
-          [ "${{ contains(needs.*.result, 'cancelled') }}" = "false" ]
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platforms;$PLATFORM" "build-tools;$BUILD_TOOLS" \
+            "ndk;$NDK_VERSION" 2>&1 | tail -3
+          echo "ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache-key: android-${{ matrix.variant }}
+          targets: aarch64-linux-android,armv7-linux-androideabi
+
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --locked 2>&1 | tail -2
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: ${{ env.GRADLE_VERSION }}
+
+      # --- Build ---
+      - name: "Stage 1 · Build Rust library"
+        id: rust
+        run: |
+          set -o pipefail
+          cargo ndk ${{ matrix.targets }} \
+            -o android/app/src/main/jniLibs \
+            build -p ainsoft-studio --release 2>&1 | tee rust.log
+
+      - name: "Stage 2 · Package APK"
+        id: gradle
+        working-directory: android
+        run: |
+          set -o pipefail
+          TASK=assemble${{ matrix.type == 'debug' && 'Debug' || 'Release' }}
+          gradle "$TASK" -Pabi=${{ matrix.variant }} \
+            --no-daemon --stacktrace 2>&1 | tee ../gradle.log
+
+      # --- Verify and publish ---
+      - name: "Stage 3 · Verify APK"
+        run: |
+          set -euo pipefail
+          SRC=$(ls android/app/build/outputs/apk/${{ matrix.type }}/*.apk | head -1)
+          cp "$SRC" "$APK"
+          unzip -l "$APK" | grep -E "lib/.*\.so"
+          case "${{ matrix.variant }}" in
+            arm64)     unzip -l "$APK" | grep -q "lib/arm64-v8a/" ;;
+            armv7)     unzip -l "$APK" | grep -q "lib/armeabi-v7a/" ;;
+            universal) unzip -l "$APK" | grep -q "lib/arm64-v8a/" && \
+                       unzip -l "$APK" | grep -q "lib/armeabi-v7a/" ;;
+          esac
+          "$ANDROID_SDK_ROOT/build-tools/$BUILD_TOOLS/apksigner" verify "$APK"
+          {
+            echo "## APK ready · $NAME"
+            echo ""
+            echo "| File | Size |"
+            echo "|---|---|"
+            echo "| \`$APK\` | $(du -h "$APK" | cut -f1) |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: AinsoftStudio-Checker-${{ env.NAME }}
+          path: ${{ env.APK }}
+          if-no-files-found: error
+
+      # --- Failure reporting ---
+      - name: Show first error
+        if: failure()
+        run: |
+          {
+            echo "## Build failed · $NAME"
+            echo ""
+            if [ "${{ steps.rust.outcome }}" = "failure" ]; then
+              echo "Stage 1 (Rust library) failed."
+            elif [ "${{ steps.gradle.outcome }}" = "failure" ]; then
+              echo "Stage 2 (APK packaging) failed."
+            else
+              echo "Setup or verify stage failed."
+            fi
+            echo ""
+            echo '```'
+            grep -m 25 -E "^error(\[|:)|^FAILURE:|What went wrong|Caused by:" \
+              rust.log gradle.log 2>/dev/null || echo "See failed step log."
+            echo '```'
+            echo ""
+            echo "Full log: \`error-log-$NAME\` artifact."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload error logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: error-log-${{ env.NAME }}
+          path: |
+            rust.log
+            gradle.log
+          if-no-files-found: ignore
