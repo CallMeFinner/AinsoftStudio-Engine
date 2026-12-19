@@ -23,13 +23,20 @@ Renderer *policy* as plain logic: `QualityTier` (resolution scale,
 auto choice from frame time), backend choice (Vulkan vs GLES
 fallback), and the smoothed `FpsCounter`. GPU work itself (wgpu)
 currently lives in the studio app; it moves here when the viewport
-grows past clear-color (Step 2-3).
+grows past clear-color (Step 2-3). Honest status: the tier and
+backend policy is unit-tested but not wired to the surface yet —
+Step 1 enables Vulkan and GLES, lets wgpu pick, and reports the
+result in the checker panel. Wiring lands with device-class
+detection, so the choice is based on the real phone, not a guess.
 
 ### ainsoft-studio
-The application. winit owns the window/input/lifecycle loop, wgpu
-owns the GPU surface, egui draws the overlay UI in the same pass.
-Android entry is `android_main` via NativeActivity (no Java/Kotlin);
-desktop uses a normal `main`. Both call the same `run` path.
+The application, split by job: `app` (state and frame loop),
+`gpu` (wgpu surface, recreated on Android resume), `checker`
+(the Step 1 panel). winit owns the window/input/lifecycle loop,
+wgpu owns the GPU surface, egui draws the overlay UI in the same
+pass. Android entry is `android_main` via NativeActivity (no
+Java/Kotlin); desktop uses a normal `main`. Both call the same
+`run` path.
 
 Frame flow (Step 1):
 

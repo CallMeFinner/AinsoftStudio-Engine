@@ -18,14 +18,20 @@ Honest status, in order:
       `ainsoft-studio`
 - [x] Scene/transform/material types with unit tests
 - [x] Quality-tier and backend-choice logic with unit tests
-- [x] App shell: winit loop, wgpu clear color, egui FPS overlay
-- [ ] APK packaging (Gradle shell + cargo-ndk) — next step
-- [ ] Runs on a real phone (OPPO A3x) — not verified yet
-- [ ] Triangle, cube, editor panels — later steps, one at a time
+      (policy only; wiring to the surface lands with device
+      detection in a later step)
+- [x] App shell: winit loop, wgpu clear color, egui checker panel
+      (FPS, backend, GPU, resolution, ABI, Android API)
+- [x] APK packaging: Gradle shell + cargo-ndk, debug APK variants
+      (universal / arm64 / armv7) built by GitHub Actions
+- [ ] Runs on a real phone (OPPO A3x) — not verified yet; this is
+      the Step 1 gate
+- [ ] Triangle, cube, editor panels — later steps, one at a time,
+      each after the previous step passes on a real phone
 
-What Step 1 shows on screen: a solid color background with an FPS
-counter. That proves the frame loop, Android entry, and GPU surface
-before any 3D is added.
+What Step 1 shows on screen: a solid color background with the
+checker panel. That proves the frame loop, Android entry, and GPU
+surface before any 3D is added.
 
 ## Layout
 
@@ -33,7 +39,8 @@ before any 3D is added.
 |---|---|
 | `ainsoft-core` | Scene graph, transforms, materials, scene JSON |
 | `ainsoft-renderer` | Quality tiers, backend choice, FPS counter |
-| `ainsoft-studio` | The app: winit + wgpu + egui, Android + desktop |
+| `ainsoft-studio` | The app: winit + wgpu + egui, Android + desktop (`app`, `gpu`, `checker` modules) |
+| `android/` | APK packaging shell only — manifest + Gradle, no app code |
 
 ## Building
 

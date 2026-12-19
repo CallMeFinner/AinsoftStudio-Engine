@@ -23,24 +23,36 @@ cargo fmt
 cargo run -p ainsoft-studio
 ```
 
-Shows the clear-color window with the FPS overlay.
+Shows the clear-color window with the checker panel.
 
-## Android library build
+## Android APK (GitHub Actions)
+
+The `Android` workflow (`.github/workflows/android.yml`) is the
+normal way to get an APK: it runs format/clippy/test checks, then
+builds three debug variants — universal, arm64, armv7 — and
+uploads them as `Ainsoft-<variant>-debug` artifacts. It runs on
+pushes to `main`, on pull requests, and manually from the Actions
+tab. Debug signing only; release signing is a later step.
+
+## Android APK (local)
+
+Needs Gradle 8.11.1 and JDK 17 on PATH (there is no Gradle
+wrapper in the repo yet), plus the NDK and cargo-ndk above.
 
 ```sh
+# 1. Build the Rust library into jniLibs (both ABIs shown;
+#    drop one -t flag for a single-ABI build).
 cargo ndk -t arm64-v8a -t armeabi-v7a \
   -o android/app/src/main/jniLibs \
-  build -p ainsoft-studio --release
+  build -p ainsoft-studio
+
+# 2. Package the APK. -Pabi selects universal (default),
+#    arm64, or armv7.
+cd android
+gradle assembleDebug -Pabi=arm64 --no-daemon
 ```
 
-This produces `libainsoft_studio.so` per ABI under
-`android/app/src/main/jniLibs/`, matching the `android.app.lib_name`
-meta-data in `AndroidManifest.xml`.
-
-## APK packaging (next step, not done yet)
-
-Packaging will use a minimal Gradle shell whose only job is to
-bundle the manifest + `.so` files into a signed APK. It adds no
-app code (no Java/Kotlin). Until that lands, there is no
-installable APK; Step 1 is verified by compile checks and unit
-tests only, not on a device.
+The APK lands in `android/app/build/outputs/apk/debug/`. The
+Gradle project under `android/` is a packaging shell only: it
+bundles the manifest + `libainsoft_studio.so` and contains no
+Java/Kotlin app code.
