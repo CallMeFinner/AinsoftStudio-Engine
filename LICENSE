@@ -26,14 +26,21 @@ distributing the Software, you agree to the terms below.
         release (see Section 2).
 
    c. Games you make.
-      You may use the Software to make your own games for private,
-      non-commercial use. You may not sell any game or other
-      content made with the Software to anyone, and you may not
-      charge for it or monetize it in any way (including paid
-      downloads, in-app purchases, and advertising revenue),
-      unless you first get written permission from the copyright
-      holder. This does not give you any rights to the Software
-      itself, its name, or its logo.
+      You may use the Software to create your own game. When your
+      game is done, you may release your game publicly, provided
+      that:
+      - the release is free and non-commercial: you may not sell
+        the game to anyone, charge for it, or monetize it in any
+        way (including paid downloads, in-app purchases, and
+        advertising revenue), unless you first get written
+        permission from the copyright holder; and
+      - you give clear credit to the engine in the game and in
+        its store / download page, for example:
+        "Made with AinsoftStudio-Engine".
+      Releasing your game does not give you any rights to the
+      Software itself, its name, or its logo, and your game must
+      not be presented as an official AinsoftStudio-Engine
+      release.
 
 2. What you may not do
 
