@@ -1,0 +1,223 @@
+# ============================================================
+#  AinsoftStudio-Engine — arm64 DEBUG build
+#  Save as .github/workflows/android-arm64-debug.yml
+#  Run manually: Actions tab -> "arm64 Debug" -> Run workflow
+#
+#  What you get:
+#   - AinsoftStudio-arm64-debug.apk   (debuggable, installable)
+#   - arm64-native-symbols            (unstripped .so for crash traces)
+#   - debug-logs                      (full rust/gradle logs, always)
+# ============================================================
+name: "🐞 Android arm64 Debug — AinsoftStudio-Engine"
+
+on:
+  workflow_dispatch:
+    inputs:
+      rust_profile:
+        description: "Rust build mode"
+        type: choice
+        default: debug
+        options:
+          - debug            # unoptimized, fastest compile, overflow checks, slow on phone
+          - release-symbols  # optimized + debug symbols, realistic speed, readable crashes
+      verbose:
+        description: "Verbose cargo + gradle output"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-arm64-debug-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  RUST_BACKTRACE: full
+  GRADLE_OPTS: "-Dorg.gradle.daemon=false"
+
+jobs:
+  arm64-debug:
+    name: "📱 arm64 debug APK"
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: "📥 Checkout"
+        uses: actions/checkout@v4
+
+      - name: "☕ Install JDK 17"
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: "🤖 Install Android SDK"
+        uses: android-actions/setup-android@v3
+
+      - name: "📦 SDK packages (platform 35, build-tools, NDK r27)"
+        run: |
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          sdkmanager "platforms;android-35" "build-tools;35.0.0" \
+            "ndk;27.2.12479018" > sdk-install.log 2>&1 || { tail -30 sdk-install.log; exit 1; }
+          tail -5 sdk-install.log
+          echo "ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/27.2.12479018" >> "$GITHUB_ENV"
+
+      - name: "🦀 Install Rust + arm64 target"
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: "💾 Cache cargo (arm64 ${{ inputs.rust_profile }})"
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-arm64-${{ inputs.rust_profile }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: cargo-arm64-${{ inputs.rust_profile }}-
+
+      - name: "🔧 Install cargo-ndk"
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+
+      - name: "🏗️ 1 · Build Rust library (arm64, ${{ inputs.rust_profile }})"
+        id: rust
+        run: |
+          set -o pipefail
+          FLAGS=""
+          if [ "${{ inputs.verbose }}" = "true" ]; then FLAGS="$FLAGS -v"; fi
+
+          if [ "${{ inputs.rust_profile }}" = "release-symbols" ]; then
+            # Optimized like release, but keep symbols so crashes are readable.
+            export CARGO_PROFILE_RELEASE_STRIP=none
+            export CARGO_PROFILE_RELEASE_DEBUG=true
+            FLAGS="$FLAGS --release"
+          fi
+
+          cargo ndk -t arm64-v8a \
+            -o android/app/src/main/jniLibs \
+            build -p ainsoft-studio $FLAGS 2>&1 | tee rust-build.log
+
+          echo "--- native libraries copied into the APK project ---"
+          find android/app/src/main/jniLibs -name "*.so" -exec ls -lh {} \;
+
+      - name: "🔍 Save unstripped native symbols"
+        run: |
+          mkdir -p symbols
+          # Unstripped originals live in target/, not in jniLibs.
+          find target/aarch64-linux-android -maxdepth 2 -name "*.so" \
+            -exec cp -v {} symbols/ \; || true
+          ls -lh symbols/ || true
+
+      - name: "🐘 Install Gradle 8.11.1"
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+
+      - name: "📦 2 · Package debug APK (arm64)"
+        id: gradle
+        working-directory: android
+        run: |
+          set -o pipefail
+          EXTRA="--stacktrace"
+          if [ "${{ inputs.verbose }}" = "true" ]; then EXTRA="$EXTRA --info"; fi
+          gradle assembleDebug -Pabi=arm64 --no-daemon $EXTRA 2>&1 | tee ../gradle-build.log
+
+      - name: "✅ 3 · Verify APK (arm64 only, debuggable, signed)"
+        run: |
+          set -euo pipefail
+          APK="AinsoftStudio-arm64-debug.apk"
+          cp android/app/build/outputs/apk/debug/app-debug.apk "$APK"
+
+          unzip -Z1 "$APK" > apk-files.txt
+          echo "--- native libs inside $APK ---"
+          grep -E "^lib/.*\.so$" apk-files.txt || true
+          grep -q "^lib/arm64-v8a/" apk-files.txt
+
+          # Make sure no other ABI sneaked in from an old jniLibs folder.
+          if grep -qE "^lib/(armeabi-v7a|x86|x86_64)/" apk-files.txt; then
+            echo "::warning::APK contains non-arm64 libraries"
+          fi
+
+          BT="$ANDROID_SDK_ROOT/build-tools/35.0.0"
+          "$BT/apksigner" verify "$APK"
+          "$BT/aapt2" dump badging "$APK" > badging.txt
+          grep -E "^package:|application-debuggable|native-code" badging.txt || true
+
+          SIZE=$(du -h "$APK" | cut -f1)
+          SHA=$(sha256sum "$APK" | cut -c1-16)
+          {
+            echo "## ✅ arm64 debug APK ready (${{ inputs.rust_profile }})"
+            echo ""
+            echo "| File | Size | SHA-256 (first 16) |"
+            echo "|---|---|---|"
+            echo "| \`$APK\` | $SIZE | \`$SHA\` |"
+            echo ""
+            echo "### Reading logs from the phone"
+            echo '```'
+            echo "adb install -r $APK"
+            echo "adb logcat -c"
+            echo "adb logcat | grep -iE 'rust|ainsoft|wgpu|vulkan|AndroidRuntime|DEBUG|libc'"
+            echo '```'
+            echo ""
+            echo "### Symbolicating a native crash"
+            echo "Download the \`arm64-native-symbols\` artifact, then:"
+            echo '```'
+            echo "adb logcat | \$ANDROID_NDK_HOME/ndk-stack -sym symbols/"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: "⬆️ Upload debug APK"
+        uses: actions/upload-artifact@v4
+        with:
+          name: AinsoftStudio-arm64-debug
+          path: AinsoftStudio-arm64-debug.apk
+          if-no-files-found: error
+
+      - name: "⬆️ Upload native symbols"
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: arm64-native-symbols
+          path: symbols/
+          if-no-files-found: ignore
+
+      - name: "🚨 Show first errors (only if failed)"
+        if: failure()
+        run: |
+          {
+            echo "## 🚨 arm64 debug build failed"
+            echo ""
+            if [ "${{ steps.rust.outcome }}" = "failure" ]; then
+              echo "**Stage 1 (Rust library) failed.** First errors:"
+            elif [ "${{ steps.gradle.outcome }}" = "failure" ]; then
+              echo "**Stage 2 (APK packaging) failed.** First errors:"
+            else
+              echo "**Setup or verify stage failed.** First errors:"
+            fi
+            echo ""
+            echo '```'
+            grep -h -m 25 -E "^error(\[|:)|^FAILURE:|What went wrong|Caused by:|e: file" \
+              rust-build.log gradle-build.log sdk-install.log 2>/dev/null \
+              || echo "No error pattern matched; open the failed step log."
+            echo '```'
+            echo ""
+            echo "Full logs are in the \`debug-logs\` artifact."
+          } >> "$GITHUB_STEP_SUMMARY"
+          grep -h -m 5 -E "^error(\[|:)" rust-build.log gradle-build.log 2>/dev/null \
+            | while IFS= read -r line; do echo "::error::$line"; done || true
+
+      - name: "📦 Upload full logs (always)"
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: debug-logs
+          path: |
+            rust-build.log
+            gradle-build.log
+            sdk-install.log
+            badging.txt
+          if-no-files-found: ignore
