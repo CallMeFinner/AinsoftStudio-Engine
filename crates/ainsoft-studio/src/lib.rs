@@ -1,4 +1,4 @@
-//! Ainsoft Studio application (currently Step 4: touch orbit cube).
+//! Ainsoft Studio application (currently Step 5: grid and primitives).
 //!
 //! A 3D cube viewport plus a checker panel (FPS, backend, GPU,
 //! resolution, ABI, Android API) the user can screenshot to prove

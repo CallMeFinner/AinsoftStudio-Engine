@@ -162,8 +162,8 @@ impl App {
             // Step 4: cube under the orbit camera, full-screen
             // viewport; checker overlay draws after it.
             let aspect = gpu.config.width as f32 / gpu.config.height.max(1) as f32;
-            gpu.cube.update(&gpu.queue, &self.camera, aspect);
-            gpu.cube.draw(&mut pass);
+            gpu.scene.update(&gpu.queue, &self.camera, aspect);
+            gpu.scene.draw(&mut pass);
             gpu.egui_renderer.render(&mut pass, &paint_jobs, &screen);
         }
         gpu.queue.submit(

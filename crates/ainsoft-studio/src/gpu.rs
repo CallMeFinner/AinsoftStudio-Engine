@@ -23,7 +23,7 @@ pub(crate) struct Gpu {
     pub(crate) queue: wgpu::Queue,
     pub(crate) config: wgpu::SurfaceConfiguration,
     pub(crate) egui_renderer: egui_wgpu::Renderer,
-    pub(crate) cube: ainsoft_renderer::CubeRenderer,
+    pub(crate) scene: ainsoft_renderer::SceneRenderer,
     pub(crate) depth_view: wgpu::TextureView,
     pub(crate) backend_name: String,
     pub(crate) adapter_name: String,
@@ -69,7 +69,7 @@ impl Gpu {
         // panel's high mode or a 90 Hz phone still runs at 60.
         crate::frame_rate::request_high_refresh_rate(&window);
 
-        let cube = ainsoft_renderer::CubeRenderer::new(&device, config.format);
+        let scene = ainsoft_renderer::SceneRenderer::new(&device, config.format);
         let depth_view = create_depth_view(&device, config.width, config.height);
         // The frame's render pass carries a depth attachment, so egui's
         // pipeline must declare the same depth format or wgpu rejects
@@ -89,7 +89,7 @@ impl Gpu {
             queue,
             config,
             egui_renderer,
-            cube,
+            scene,
             depth_view,
             backend_name,
             adapter_name,
