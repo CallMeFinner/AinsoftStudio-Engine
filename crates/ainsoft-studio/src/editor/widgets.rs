@@ -12,7 +12,10 @@ use super::icons::Icon;
 use super::theme;
 
 pub(crate) fn panel_frame() -> Frame {
-    Frame::new().fill(theme::PANEL).corner_radius(12.0)
+    Frame::new()
+        .fill(theme::PANEL)
+        .stroke(Stroke::new(1.0, theme::LINE))
+        .corner_radius(12.0)
 }
 
 pub(crate) fn float_frame() -> Frame {
@@ -461,6 +464,18 @@ pub(crate) fn section(
 pub(crate) fn separator(ui: &mut Ui, height: f32) {
     let (r, _) = ui.allocate_exact_size(vec2(1.0, height), Sense::hover());
     ui.painter().rect_filled(r, 0.0, theme::LINE);
+}
+
+/// Small pill on a panel edge showing it can be dragged to resize.
+pub(crate) fn drag_handle(ui: &Ui, x: f32) {
+    let rect = ui.max_rect();
+    let bar = egui::Rect::from_min_max(
+        egui::pos2(x - 1.0, rect.top()),
+        egui::pos2(x + 1.0, rect.bottom()),
+    );
+    ui.painter().rect_filled(bar, 0.0, theme::LINE);
+    let pill = egui::Rect::from_center_size(egui::pos2(x, rect.center().y), vec2(5.0, 44.0));
+    ui.painter().rect_filled(pill, 3.0, theme::LINE_2);
 }
 
 #[cfg(test)]
