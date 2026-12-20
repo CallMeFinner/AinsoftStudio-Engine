@@ -9,8 +9,9 @@ use super::{theme, EditorState};
 
 pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
     egui::Panel::right("ainsoft_inspector")
-        .exact_size(360.0)
-        .resizable(false)
+        .default_size(360.0)
+        .size_range(280.0..=520.0)
+        .resizable(true)
         .frame(widgets::gutter_frame())
         .show(ui, |ui| {
             widgets::panel_frame().show(ui, |ui| {
