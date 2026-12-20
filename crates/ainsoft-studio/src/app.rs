@@ -1,7 +1,7 @@
 //! Application state and frame loop.
 //!
 //! winit owns the window and lifecycle; each redraw request renders
-//! one frame (3D cube + checker overlay) and asks for the next,
+//! one frame (3D viewport + egui overlay) and asks for the next,
 //! paced by vsync in `present`.
 
 use std::collections::HashMap;
@@ -30,7 +30,6 @@ pub(crate) struct App {
     pinch_distance: Option<f64>,
     mouse_drag: Option<(f64, f64)>,
     cursor: (f64, f64),
-    scene_name: String,
 }
 
 impl Default for App {
@@ -47,9 +46,6 @@ impl Default for App {
             pinch_distance: None,
             mouse_drag: None,
             cursor: (0.0, 0.0),
-            // Starter scene data exists from day one, even though
-            // Step 1 does not draw it yet.
-            scene_name: ainsoft_core::Scene::starter().name,
         }
     }
 }
@@ -83,21 +79,16 @@ impl App {
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
 
-        // Build the egui overlay for this frame.
+        // Transparent diagnostics text, bottom-left (Step 5).
         let raw_input = egui_state.take_egui_input(&window);
         let info = CheckerInfo {
-            scene_name: self.scene_name.clone(),
             fps: self.fps.fps(),
             frame_ms: self.fps.frame_ms(),
             backend_name: gpu.backend_name.clone(),
             adapter_name: gpu.adapter_name.clone(),
-            device_type: gpu.device_type.clone(),
             surface_width: gpu.config.width,
             surface_height: gpu.config.height,
         };
-        // Bigger text: the checker panel must be readable in a
-        // phone screenshot, which is how the user reports results.
-        self.egui_ctx.set_zoom_factor(1.6);
         let full_output = self
             .egui_ctx
             .run_pass(raw_input, |ctx| checker::show(ctx, &info));
@@ -160,7 +151,7 @@ impl App {
                 })
                 .forget_lifetime();
             // Step 4: cube under the orbit camera, full-screen
-            // viewport; checker overlay draws after it.
+            // viewport; egui overlay draws after it.
             let aspect = gpu.config.width as f32 / gpu.config.height.max(1) as f32;
             gpu.scene.update(&gpu.queue, &self.camera, aspect);
             gpu.scene.draw(&mut pass);

@@ -27,15 +27,13 @@ pub(crate) struct Gpu {
     pub(crate) depth_view: wgpu::TextureView,
     pub(crate) backend_name: String,
     pub(crate) adapter_name: String,
-    pub(crate) device_type: String,
 }
 
 impl Gpu {
     pub(crate) fn new(window: Arc<Window>) -> Option<Self> {
-        // Step 1 enables Vulkan and GLES and reports which one wgpu
-        // picked. The backend-choice policy in ainsoft-renderer gets
-        // wired in once device-class detection lands; until then the
-        // checker panel is how we learn what a phone actually chose.
+        // Vulkan and GLES both enabled; wgpu picks and the choice
+        // is logged. The backend-choice policy in ainsoft-renderer
+        // gets wired in once device-class detection lands.
         let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
         descriptor.backends = wgpu::Backends::VULKAN | wgpu::Backends::GL;
         let instance = wgpu::Instance::new(descriptor);
@@ -54,7 +52,6 @@ impl Gpu {
         } else {
             info.name.clone()
         };
-        let device_type = format!("{:?}", info.device_type);
         let (device, queue) =
             pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()?;
 
@@ -93,7 +90,6 @@ impl Gpu {
             depth_view,
             backend_name,
             adapter_name,
-            device_type,
         })
     }
 

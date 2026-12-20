@@ -1,12 +1,11 @@
 //! Ainsoft Studio application (currently Step 5: grid and primitives).
 //!
-//! A 3D cube viewport plus a checker panel (FPS, backend, GPU,
-//! resolution, ABI, Android API) the user can screenshot to prove
-//! the build works on their phone: Android entry point, frame loop,
-//! GPU surface, depth buffer, egui overlay in the same pass.
+//! A 3D viewport (grid and primitives, touch orbit) with an
+//! egui overlay pass reserved for the Step 7 editor panels:
+//! Android entry point, frame loop, GPU surface, depth buffer.
 //!
 //! Modules: `app` owns state and the frame loop, `gpu` owns the
-//! wgpu surface, `checker` draws the panel, `android_log` routes
+//! wgpu surface, `android_log` routes
 //! logs and panics to logcat, `frame_rate` requests the
 //! panel's high refresh rate on Android.
 
