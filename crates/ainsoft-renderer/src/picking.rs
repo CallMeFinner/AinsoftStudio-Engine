@@ -3,7 +3,7 @@
 //! Pure math, unit-tested: screen tap to world ray, ray vs
 //! object bounds, and dragging along one world axis.
 
-use glam::Vec3;
+use glam::{Quat, Vec3};
 
 use crate::camera::OrbitCamera;
 
@@ -46,6 +46,21 @@ pub fn ray_box(origin: Vec3, dir: Vec3, center: Vec3, half: Vec3) -> Option<f32>
         }
     }
     Some(t_min)
+}
+
+/// Ray vs rotated/scaled box: move ray into object local space.
+pub fn ray_obb(
+    origin: Vec3,
+    dir: Vec3,
+    center: Vec3,
+    half: Vec3,
+    rotation: Quat,
+    scale: Vec3,
+) -> Option<f32> {
+    let inverse = rotation.inverse();
+    let local_origin = inverse * (origin - center) / scale;
+    let local_dir = inverse * dir / scale;
+    ray_box(local_origin, local_dir, Vec3::ZERO, half)
 }
 
 /// Which gizmo axis a tap grabs: the axis whose segment
@@ -187,6 +202,30 @@ mod tests {
         let origin = camera.position();
         let dir = (tip - origin).normalize();
         assert_eq!(gizmo_axis(origin, dir, center, 1.0, 0.25), Some(1));
+    }
+
+    #[test]
+    fn rotated_box_pick_matches_visual() {
+        // Cube rotated 45 deg about Y: corner reaches x=0.707.
+        let rot = Quat::from_rotation_y(std::f32::consts::FRAC_PI_4);
+        let hit = ray_obb(
+            Vec3::new(0.65, 0.5, 3.0),
+            Vec3::NEG_Z,
+            Vec3::new(0.0, 0.5, 0.0),
+            Vec3::splat(0.5),
+            rot,
+            Vec3::ONE,
+        );
+        assert!(hit.is_some(), "rotated corner must be tappable");
+        let miss = ray_obb(
+            Vec3::new(0.65, 0.5, 3.0),
+            Vec3::NEG_Z,
+            Vec3::new(0.0, 0.5, 0.0),
+            Vec3::splat(0.5),
+            Quat::IDENTITY,
+            Vec3::ONE,
+        );
+        assert!(miss.is_none());
     }
 
     #[test]

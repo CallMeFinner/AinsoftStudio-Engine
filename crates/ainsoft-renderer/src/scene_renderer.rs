@@ -292,9 +292,14 @@ impl SceneRenderer {
         let (origin, dir) = crate::picking::screen_ray(camera, x, y, width, height);
         let mut best: Option<(usize, f32)> = None;
         for (index, object) in self.objects.iter().enumerate() {
-            if let Some(distance) =
-                crate::picking::ray_box(origin, dir, object.center, object.half * object.scale)
-            {
+            if let Some(distance) = crate::picking::ray_obb(
+                origin,
+                dir,
+                object.center,
+                object.half,
+                object.rotation,
+                object.scale,
+            ) {
                 if best.is_none_or(|(_, d)| distance < d) {
                     best = Some((index, distance));
                 }
