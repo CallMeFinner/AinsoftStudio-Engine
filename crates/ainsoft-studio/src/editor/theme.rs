@@ -94,5 +94,8 @@ pub(crate) fn apply_once(ctx: &egui::Context) {
         s.spacing.item_spacing = vec2(8.0, 8.0);
         s.spacing.button_padding = vec2(12.0, 8.0);
         s.spacing.interact_size = vec2(40.0, 34.0);
+        // Wide invisible grab zone so panel edges are easy to drag
+        // with a finger, even though the visible pill is thin.
+        s.interaction.resize_grab_radius_side = 18.0;
     });
 }
