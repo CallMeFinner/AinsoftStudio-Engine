@@ -47,6 +47,12 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
     // First thing: without this, log output and panic messages
     // vanish on Android and a crash leaves no trace.
     android_log::init();
+    // Full screen: hide status/navigation bars, draw edge to edge.
+    app.set_window_flags(
+        winit::platform::android::activity::WindowManagerFlags::FULLSCREEN
+            | winit::platform::android::activity::WindowManagerFlags::LAYOUT_IN_SCREEN,
+        winit::platform::android::activity::WindowManagerFlags::empty(),
+    );
     match EventLoop::builder().with_android_app(app).build() {
         Ok(event_loop) => run_with_event_loop(event_loop),
         Err(error) => log::error!("event loop creation failed: {error}"),

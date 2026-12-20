@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use ainsoft_renderer::camera::OrbitCamera;
-use ainsoft_renderer::scene_renderer::{ObjectKind, SceneObject};
+use ainsoft_renderer::scene_renderer::{GizmoMode, ObjectKind, SceneObject};
 use ainsoft_renderer::FpsCounter;
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent};
@@ -141,6 +141,8 @@ impl App {
                 kind,
                 center: node.transform.position,
                 half,
+                rotation: node.transform.rotation,
+                scale: node.transform.scale,
             });
             ids.push(node.id);
         }
@@ -150,6 +152,11 @@ impl App {
             .and_then(|id| ids.iter().position(|n| *n == id));
         gpu.scene.set_objects(objects);
         gpu.scene.select_index(selected_index);
+        gpu.scene.set_gizmo_mode(match self.editor.tool {
+            editor::Tool::Rotate => GizmoMode::Rotate,
+            editor::Tool::Scale => GizmoMode::Scale,
+            _ => GizmoMode::Move,
+        });
         self.object_ids = ids;
         // Viewport rect: egui points -> physical pixels.
         let rect = self.editor.viewport_rect;
@@ -375,11 +382,17 @@ impl ApplicationHandler for App {
                                         height,
                                     );
                                     if let Some(gpu) = self.gpu.as_mut() {
-                                        gpu.scene.move_selected(axis, amount);
-                                        if let Some(center) = gpu
-                                            .scene
-                                            .selected()
-                                            .and_then(|i| gpu.scene.object_center(i))
+                                        match self.editor.tool {
+                                            editor::Tool::Rotate => {
+                                                gpu.scene.rotate_selected(axis, amount)
+                                            }
+                                            editor::Tool::Scale => {
+                                                gpu.scene.scale_selected(axis, amount)
+                                            }
+                                            _ => gpu.scene.move_selected(axis, amount),
+                                        }
+                                        if let Some((center, rotation, scale)) =
+                                            gpu.scene.selected_transform()
                                         {
                                             if let Some(node) = self
                                                 .editor
@@ -387,6 +400,8 @@ impl ApplicationHandler for App {
                                                 .and_then(|id| self.editor.scene.node_mut(id))
                                             {
                                                 node.transform.position = center;
+                                                node.transform.rotation = rotation;
+                                                node.transform.scale = scale;
                                             }
                                         }
                                     }

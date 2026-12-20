@@ -4,7 +4,7 @@
 //! buffers, and the MVP uniform. Depth testing makes nearer
 //! faces win; the grid draws without depth writes.
 
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Quat, Vec3};
 use wgpu::util::DeviceExt;
 
 use crate::camera::OrbitCamera;
@@ -32,6 +32,7 @@ pub struct SceneRenderer {
     objects: Vec<SceneObject>,
     selected: Option<usize>,
     scene_dirty: bool,
+    gizmo_mode: GizmoMode,
 }
 
 /// One selectable primitive: kind, center, half extents.
@@ -40,6 +41,15 @@ pub struct SceneObject {
     pub kind: ObjectKind,
     pub center: Vec3,
     pub half: Vec3,
+    pub rotation: Quat,
+    pub scale: Vec3,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum GizmoMode {
+    Move,
+    Rotate,
+    Scale,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -210,6 +220,7 @@ impl SceneRenderer {
             objects: starter_objects(),
             selected: None,
             scene_dirty: true,
+            gizmo_mode: GizmoMode::Move,
         }
     }
 
@@ -317,6 +328,37 @@ impl SceneRenderer {
         }
     }
 
+    pub fn set_gizmo_mode(&mut self, mode: GizmoMode) {
+        self.gizmo_mode = mode;
+    }
+
+    pub fn rotate_selected(&mut self, axis: usize, radians: f32) {
+        if axis > 2 || !radians.is_finite() {
+            return;
+        }
+        if let Some(object) = self.selected.and_then(|i| self.objects.get_mut(i)) {
+            object.rotation =
+                (Quat::from_axis_angle(Vec3::AXES[axis], radians) * object.rotation).normalize();
+            self.scene_dirty = true;
+        }
+    }
+
+    pub fn scale_selected(&mut self, axis: usize, amount: f32) {
+        if axis > 2 || !amount.is_finite() {
+            return;
+        }
+        if let Some(object) = self.selected.and_then(|i| self.objects.get_mut(i)) {
+            object.scale[axis] = (object.scale[axis] + amount).clamp(0.1, 10.0);
+            self.scene_dirty = true;
+        }
+    }
+
+    pub fn selected_transform(&self) -> Option<(Vec3, Quat, Vec3)> {
+        self.selected
+            .and_then(|i| self.objects.get(i))
+            .map(|o| (o.center, o.rotation, o.scale))
+    }
+
     /// Returns (outline, gizmo). The outline is depth-tested; the
     /// gizmo is drawn on top of everything.
     fn overlay_vertices(&self, eye: Vec3) -> (Vec<Vertex>, Vec<Vertex>) {
@@ -325,12 +367,13 @@ impl SceneRenderer {
         };
         let mut outline = Vec::new();
         let c = object.center;
-        let h = object.half * OUTLINE_PAD;
+        let h = object.half * object.scale * OUTLINE_PAD;
+        let rot = object.rotation;
         let color = OUTLINE_COLOR;
         match object.kind {
             ObjectKind::Cube => {
                 let corner =
-                    |sx: f32, sy: f32, sz: f32| c + Vec3::new(sx * h.x, sy * h.y, sz * h.z);
+                    |sx: f32, sy: f32, sz: f32| c + rot * Vec3::new(sx * h.x, sy * h.y, sz * h.z);
                 let edges = [
                     ((-1., -1., -1.), (1., -1., -1.)),
                     ((-1., 1., -1.), (1., 1., -1.)),
@@ -359,7 +402,7 @@ impl SceneRenderer {
             ObjectKind::Sphere => {
                 // Exact silhouette: the circle where the camera's
                 // tangent cone touches the sphere.
-                let radius = object.half.x;
+                let radius = object.half.x * object.scale.x;
                 let to_eye = eye - c;
                 let dist = to_eye.length().max(radius * 1.05);
                 let view = to_eye.normalize_or_zero();
@@ -384,14 +427,14 @@ impl SceneRenderer {
                 }
             }
             ObjectKind::Cylinder => {
-                let (x, z) = (Vec3::X * h.x, Vec3::Z * h.z);
-                let top = c + Vec3::Y * object.half.y;
-                let bottom = c - Vec3::Y * object.half.y;
+                let (x, z) = (rot * (Vec3::X * h.x), rot * (Vec3::Z * h.z));
+                let top = c + rot * (Vec3::Y * h.y);
+                let bottom = c - rot * (Vec3::Y * h.y);
                 push_ellipse(&mut outline, top, x, z, color, eye, OUTLINE_LIFT);
                 push_ellipse(&mut outline, bottom, x, z, color, eye, OUTLINE_LIFT);
                 // Two side lines at the silhouette, no seam in the middle.
                 let flat = Vec3::new(eye.x - c.x, 0.0, eye.z - c.z);
-                let radius = object.half.x * OUTLINE_PAD;
+                let radius = h.x * OUTLINE_PAD;
                 if flat.length() > radius * 1.05 {
                     let dir = flat.normalize();
                     let perp = Vec3::new(-dir.z, 0.0, dir.x);
@@ -411,17 +454,39 @@ impl SceneRenderer {
                 }
             }
         }
-        // Gizmo arrows: always on top, so no lift is needed.
+        // Gizmo by tool: arrows (move), rings (rotate), cube tips (scale).
         let mut gizmo = Vec::new();
         let axis_colors = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.2, 1.0]];
         for (axis, arrow_color) in axis_colors.iter().enumerate() {
             let arrow_color = *arrow_color;
             let tip = c + Vec3::AXES[axis] * GIZMO_LENGTH;
-            push_thick_line(&mut gizmo, c, tip, arrow_color, eye, 0.0);
-            for side in [Vec3::AXES[(axis + 1) % 3], Vec3::AXES[(axis + 2) % 3]] {
-                for sign in [1.0, -1.0] {
-                    let base = tip - Vec3::AXES[axis] * 0.18 + side * sign * 0.07;
-                    push_thick_line(&mut gizmo, tip, base, arrow_color, eye, 0.0);
+            match self.gizmo_mode {
+                GizmoMode::Rotate => {
+                    let u = Vec3::AXES[(axis + 1) % 3] * GIZMO_LENGTH;
+                    let v = Vec3::AXES[(axis + 2) % 3] * GIZMO_LENGTH;
+                    push_ellipse(&mut gizmo, c, u, v, arrow_color, eye, 0.0);
+                }
+                GizmoMode::Scale => {
+                    push_thick_line(&mut gizmo, c, tip, arrow_color, eye, 0.0);
+                    for side in [Vec3::AXES[(axis + 1) % 3], Vec3::AXES[(axis + 2) % 3]] {
+                        push_thick_line(
+                            &mut gizmo,
+                            tip - side * 0.09,
+                            tip + side * 0.09,
+                            arrow_color,
+                            eye,
+                            0.0,
+                        );
+                    }
+                }
+                GizmoMode::Move => {
+                    push_thick_line(&mut gizmo, c, tip, arrow_color, eye, 0.0);
+                    for side in [Vec3::AXES[(axis + 1) % 3], Vec3::AXES[(axis + 2) % 3]] {
+                        for sign in [1.0, -1.0] {
+                            let base = tip - Vec3::AXES[axis] * 0.18 + side * sign * 0.07;
+                            push_thick_line(&mut gizmo, tip, base, arrow_color, eye, 0.0);
+                        }
+                    }
                 }
             }
         }
@@ -455,16 +520,22 @@ fn starter_objects() -> Vec<SceneObject> {
             kind: ObjectKind::Cube,
             center: Vec3::new(0.0, 0.5, 0.0),
             half: Vec3::splat(0.5),
+            rotation: Quat::IDENTITY,
+            scale: Vec3::ONE,
         },
         SceneObject {
             kind: ObjectKind::Sphere,
             center: Vec3::new(1.7, 0.5, 0.0),
             half: Vec3::splat(0.5),
+            rotation: Quat::IDENTITY,
+            scale: Vec3::ONE,
         },
         SceneObject {
             kind: ObjectKind::Cylinder,
             center: Vec3::new(-1.7, 0.5, 0.0),
             half: Vec3::new(0.4, 0.5, 0.4),
+            rotation: Quat::IDENTITY,
+            scale: Vec3::ONE,
         },
     ]
 }
@@ -484,11 +555,9 @@ fn build_scene(objects: &[SceneObject]) -> (Vec<Vertex>, Vec<u32>) {
         let base = vertices.len() as u32;
         for vertex in mesh.vertices {
             vertices.push(Vertex {
-                position: [
-                    vertex.position[0] + object.center.x,
-                    vertex.position[1] + object.center.y,
-                    vertex.position[2] + object.center.z,
-                ],
+                position: (object.center
+                    + object.rotation * (Vec3::from_array(vertex.position) * object.scale))
+                    .to_array(),
                 color: vertex.color,
             });
         }
