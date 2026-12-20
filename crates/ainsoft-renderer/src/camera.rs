@@ -7,7 +7,7 @@ use glam::{Mat4, Vec3};
 /// Viewport aspect (width / height) the editor layout is designed for.
 /// Narrower viewports widen the vertical FOV so the scene shrinks
 /// instead of being cropped.
-const REFERENCE_ASPECT: f32 = 1.25;
+const REFERENCE_ASPECT: f32 = 1.6;
 
 /// A perspective camera looking at a target point.
 pub struct Camera {
@@ -60,7 +60,7 @@ impl OrbitCamera {
             target: Vec3::ZERO,
             yaw: 0.61,
             pitch: 0.42,
-            distance: 4.6,
+            distance: 5.8,
             fov_y_degrees: 45.0,
         }
     }

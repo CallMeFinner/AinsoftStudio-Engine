@@ -376,10 +376,10 @@ mod tests {
     fn ring_grab_picks_y_ring_at_its_edge() {
         let camera = OrbitCamera::starter();
         let center = Vec3::new(0.0, 0.5, 0.0);
-        let point = center + Vec3::X; // on Y ring (XZ plane)
+        let point = center + Vec3::Z * 0.75; // on Y ring (XZ plane)
         let origin = camera.position();
         let dir = (point - origin).normalize();
-        assert_eq!(gizmo_ring(origin, dir, center, 1.0, 0.2), Some(1));
+        assert_eq!(gizmo_ring(origin, dir, center, 0.75, 0.2), Some(1));
     }
 
     #[test]
