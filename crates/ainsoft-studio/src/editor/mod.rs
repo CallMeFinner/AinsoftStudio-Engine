@@ -325,6 +325,6 @@ mod tests {
         let mut state = EditorState::default();
         state.delete_selected();
         assert!(state.selected.is_none());
-        assert_eq!(state.scene.nodes().len(), 2);
+        assert_eq!(state.scene.nodes().len(), 3);
     }
 }

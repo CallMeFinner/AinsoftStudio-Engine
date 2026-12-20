@@ -17,7 +17,7 @@ enum Act {
 
 pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
     egui::Panel::left("ainsoft_explorer")
-        .exact_size(276.0)
+        .exact_size(240.0)
         .resizable(false)
         .frame(widgets::gutter_frame())
         .show(ui, |ui| {

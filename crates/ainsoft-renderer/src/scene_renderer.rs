@@ -61,7 +61,7 @@ pub enum ObjectKind {
 }
 
 /// Gizmo arrow length in meters.
-pub const GIZMO_LENGTH: f32 = 1.0;
+pub const GIZMO_LENGTH: f32 = 0.75;
 
 /// Overlay buffer layout: depth-tested outline first, gizmo after.
 /// Writing past the buffer is a wgpu validation error, which aborts

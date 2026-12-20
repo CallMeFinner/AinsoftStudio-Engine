@@ -54,7 +54,12 @@ impl Scene {
         scene.add_node(
             "Sphere",
             None,
-            Transform::from_position(glam::Vec3::new(2.0, 0.5, 0.0)),
+            Transform::from_position(glam::Vec3::new(1.7, 0.5, 0.0)),
+        );
+        scene.add_node(
+            "Cylinder",
+            None,
+            Transform::from_position(glam::Vec3::new(-1.7, 0.5, 0.0)),
         );
         scene
     }
@@ -233,9 +238,9 @@ mod tests {
     use glam::Vec3;
 
     #[test]
-    fn starter_scene_has_three_root_nodes() {
+    fn starter_scene_has_four_root_nodes() {
         let scene = Scene::starter();
-        assert_eq!(scene.children_of(None).count(), 3);
+        assert_eq!(scene.children_of(None).count(), 4);
     }
 
     #[test]
