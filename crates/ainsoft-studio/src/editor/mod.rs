@@ -105,6 +105,8 @@ pub(crate) struct EditorState {
     pub(crate) viewport_rect: egui::Rect,
     pub(crate) ui_rects: Vec<egui::Rect>,
     locked_zoom: Option<f32>,
+    pub(crate) camera_yaw: f32,
+    pub(crate) camera_pitch: f32,
     /// Scale the whole UI so the 1600 x 720 layout fits the screen.
     pub(crate) fit_layout: bool,
     /// Show the old bottom-right diagnostics text as well.
@@ -140,6 +142,8 @@ impl Default for EditorState {
             viewport_rect: egui::Rect::NOTHING,
             ui_rects: Vec::new(),
             locked_zoom: None,
+            camera_yaw: 0.61,
+            camera_pitch: 0.42,
             fit_layout: true,
             show_diagnostics: false,
             explorer_search: String::new(),
