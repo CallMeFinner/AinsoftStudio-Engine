@@ -420,14 +420,10 @@ impl ApplicationHandler for App {
                                 ) {
                                     self.gizmo_drag = Some((touch.id, axis));
                                 } else if self.editor.tool == editor::Tool::Rotate
-                                    && gpu.scene.selected_hit(
-                                        &self.camera,
-                                        pos.0 as f32,
-                                        pos.1 as f32,
-                                        width,
-                                        height,
-                                    )
+                                    && self.editor.selected.is_some()
                                 {
+                                    // Rotate tool: viewport drag turns the
+                                    // object, never the camera/layout grid.
                                     self.free_drag = Some(touch.id);
                                 }
                             }
