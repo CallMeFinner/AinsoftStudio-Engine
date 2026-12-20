@@ -323,11 +323,29 @@ impl SceneRenderer {
     ) -> Option<usize> {
         let center = self.object_center(self.selected?)?;
         let (origin, dir) = crate::picking::screen_ray(camera, x, y, width, height);
+        let threshold = (camera.distance * 0.04).max(0.12);
         match self.gizmo_mode {
             GizmoMode::Rotate => {
-                crate::picking::gizmo_ring(origin, dir, center, GIZMO_LENGTH, 0.18)
+                crate::picking::gizmo_ring(origin, dir, center, GIZMO_LENGTH, threshold)
             }
-            _ => crate::picking::gizmo_axis(origin, dir, center, GIZMO_LENGTH, 0.18),
+            GizmoMode::Scale => {
+                let rotation = self
+                    .selected
+                    .and_then(|i| self.objects.get(i))
+                    .map(|o| o.rotation)
+                    .unwrap_or(Quat::IDENTITY);
+                crate::picking::gizmo_axis_dirs(
+                    origin,
+                    dir,
+                    center,
+                    GIZMO_LENGTH,
+                    threshold,
+                    [rotation * Vec3::X, rotation * Vec3::Y, rotation * Vec3::Z],
+                )
+            }
+            GizmoMode::Move => {
+                crate::picking::gizmo_axis(origin, dir, center, GIZMO_LENGTH, threshold)
+            }
         }
     }
 

@@ -111,9 +111,20 @@ pub fn gizmo_axis(
     length: f32,
     threshold: f32,
 ) -> Option<usize> {
+    gizmo_axis_dirs(origin, dir, center, length, threshold, Vec3::AXES)
+}
+
+pub fn gizmo_axis_dirs(
+    origin: Vec3,
+    dir: Vec3,
+    center: Vec3,
+    length: f32,
+    threshold: f32,
+    axes: [Vec3; 3],
+) -> Option<usize> {
     let mut best: Option<(usize, f32)> = None;
-    for axis in 0..3 {
-        let end = center + Vec3::AXES[axis] * length;
+    for (axis, dir_axis) in axes.iter().enumerate() {
+        let end = center + *dir_axis * length;
         let distance = segment_ray_distance(center, end, origin, dir);
         if distance < threshold && best.is_none_or(|(_, d)| distance < d) {
             best = Some((axis, distance));
