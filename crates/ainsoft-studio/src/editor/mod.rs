@@ -103,6 +103,7 @@ pub(crate) struct EditorState {
     pub(crate) save_requested: bool,
     /// Rect (egui points) the 3D scene should be drawn into.
     pub(crate) viewport_rect: egui::Rect,
+    pub(crate) ui_rects: Vec<egui::Rect>,
     /// Scale the whole UI so the 1600 x 720 layout fits the screen.
     pub(crate) fit_layout: bool,
     /// Show the old bottom-right diagnostics text as well.
@@ -136,6 +137,7 @@ impl Default for EditorState {
             run: RunState::Stopped,
             save_requested: false,
             viewport_rect: egui::Rect::NOTHING,
+            ui_rects: Vec::new(),
             fit_layout: true,
             show_diagnostics: false,
             explorer_search: String::new(),

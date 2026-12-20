@@ -29,14 +29,15 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
             let dirs = [vec2(-34.0, -10.0), vec2(0.0, -44.0), vec2(-46.0, 12.0)];
             axes_gizmo(ui.painter(), rect.left_top() + vec2(82.0, 72.0), dirs);
 
+            st.ui_rects.clear();
             tool_bar(&ctx, st, pos2(rect.center().x, rect.top() + 24.0));
-            persp_button(&ctx, pos2(rect.right() - 16.0, rect.top() + 26.0));
+            persp_button(&ctx, st, pos2(rect.right() - 16.0, rect.top() + 26.0));
             action_bar(&ctx, st, pos2(rect.center().x, rect.bottom() - 24.0));
         });
 }
 
 fn tool_bar(ctx: &egui::Context, st: &mut EditorState, pos: Pos2) {
-    Area::new(Id::unique("ainsoft_vp_tools"))
+    let shown = Area::new(Id::unique("ainsoft_vp_tools"))
         .order(Order::Foreground)
         .fixed_pos(pos)
         .pivot(Align2::CENTER_TOP)
@@ -58,10 +59,11 @@ fn tool_bar(ctx: &egui::Context, st: &mut EditorState, pos: Pos2) {
                 });
             });
         });
+    st.ui_rects.push(shown.response.rect);
 }
 
-fn persp_button(ctx: &egui::Context, pos: Pos2) {
-    Area::new(Id::unique("ainsoft_vp_persp"))
+fn persp_button(ctx: &egui::Context, st: &mut EditorState, pos: Pos2) {
+    let shown = Area::new(Id::unique("ainsoft_vp_persp"))
         .order(Order::Foreground)
         .fixed_pos(pos)
         .pivot(Align2::RIGHT_TOP)
@@ -73,10 +75,11 @@ fn persp_button(ctx: &egui::Context, pos: Pos2) {
                 .chevron()
                 .show(ui);
         });
+    st.ui_rects.push(shown.response.rect);
 }
 
 fn action_bar(ctx: &egui::Context, st: &mut EditorState, pos: Pos2) {
-    Area::new(Id::unique("ainsoft_vp_actions"))
+    let shown = Area::new(Id::unique("ainsoft_vp_actions"))
         .order(Order::Foreground)
         .fixed_pos(pos)
         .pivot(Align2::CENTER_BOTTOM)
@@ -113,6 +116,7 @@ fn action_bar(ctx: &egui::Context, st: &mut EditorState, pos: Pos2) {
                 });
             });
         });
+    st.ui_rects.push(shown.response.rect);
 }
 
 /// Small X/Y/Z orientation gizmo; `dirs` are screen-space axis vectors.

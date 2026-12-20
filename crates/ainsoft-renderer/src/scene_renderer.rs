@@ -325,9 +325,13 @@ impl SceneRenderer {
         let (origin, dir) = crate::picking::screen_ray(camera, x, y, width, height);
         let threshold = (camera.distance * 0.04).max(0.12);
         match self.gizmo_mode {
-            GizmoMode::Rotate => {
-                crate::picking::gizmo_ring(origin, dir, center, GIZMO_LENGTH, threshold)
-            }
+            GizmoMode::Rotate => crate::picking::gizmo_ring(
+                origin,
+                dir,
+                center,
+                GIZMO_LENGTH,
+                (camera.distance * 0.055).max(0.16),
+            ),
             GizmoMode::Scale => {
                 let rotation = self
                     .selected
@@ -438,26 +442,27 @@ impl SceneRenderer {
                 }
             }
             ObjectKind::Sphere => {
-                // Exact silhouette: the circle where the camera's
-                // tangent cone touches the sphere.
-                let radius = object.half.x * object.scale.x;
-                let to_eye = eye - c;
-                let dist = to_eye.length().max(radius * 1.05);
-                let view = to_eye.normalize_or_zero();
-                if view != Vec3::ZERO {
-                    let ring_center = c + view * (radius * radius / dist);
-                    let ring_radius = radius * (1.0 - (radius / dist).powi(2)).sqrt() * OUTLINE_PAD;
+                // Exact silhouette, non-uniform scale included:
+                // unit-sphere tangent circle mapped back to world.
+                let radii = (object.half * object.scale).max(Vec3::splat(1e-4));
+                let eye_unit = (rot.inverse() * (eye - c)) / radii;
+                let d = eye_unit.length();
+                if d > 1.02 {
+                    let view = eye_unit / d;
+                    let ring_center = view / d;
+                    let ring_radius = (1.0 - 1.0 / (d * d)).sqrt() * OUTLINE_PAD;
                     let mut u = view.cross(Vec3::Y);
                     if u.length_squared() < 1e-6 {
                         u = view.cross(Vec3::X);
                     }
                     let u = u.normalize_or_zero();
                     let v = view.cross(u).normalize_or_zero();
+                    let to_world = |p: Vec3| rot * (p * radii);
                     push_ellipse(
                         &mut outline,
-                        ring_center,
-                        u * ring_radius,
-                        v * ring_radius,
+                        c + to_world(ring_center),
+                        to_world(u * ring_radius),
+                        to_world(v * ring_radius),
                         color,
                         eye,
                         OUTLINE_LIFT,
