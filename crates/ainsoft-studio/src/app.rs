@@ -344,7 +344,14 @@ impl ApplicationHandler for App {
                 let pos = (pos.0 - vx as f64, pos.1 - vy as f64);
                 match touch.phase {
                     TouchPhase::Started => {
-                        if self.egui_ctx.egui_wants_pointer_input() {
+                        // Outside the 3D viewport = panel/bar UI.
+                        // egui_wants_pointer_input lags one event, so
+                        // test the rect directly or tool taps deselect.
+                        if pos.0 < 0.0
+                            || pos.1 < 0.0
+                            || pos.0 > width as f64
+                            || pos.1 > height as f64
+                        {
                             return;
                         }
                         self.touches.insert(touch.id, pos);
@@ -378,14 +385,29 @@ impl ApplicationHandler for App {
                                                 .and_then(|i| gpu.scene.object_center(i))
                                         })
                                         .unwrap_or_default();
-                                    let amount = ainsoft_renderer::picking::axis_drag_amount(
-                                        &self.camera,
-                                        center,
-                                        axis,
-                                        ((pos.0 - previous.0) as f32, (pos.1 - previous.1) as f32),
-                                        width,
-                                        height,
-                                    );
+                                    let amount = if self.editor.tool == editor::Tool::Rotate {
+                                        ainsoft_renderer::picking::rotate_angle(
+                                            &self.camera,
+                                            center,
+                                            axis,
+                                            (previous.0 as f32, previous.1 as f32),
+                                            (pos.0 as f32, pos.1 as f32),
+                                            width,
+                                            height,
+                                        )
+                                    } else {
+                                        ainsoft_renderer::picking::axis_drag_amount(
+                                            &self.camera,
+                                            center,
+                                            axis,
+                                            (
+                                                (pos.0 - previous.0) as f32,
+                                                (pos.1 - previous.1) as f32,
+                                            ),
+                                            width,
+                                            height,
+                                        )
+                                    };
                                     if let Some(gpu) = self.gpu.as_mut() {
                                         match self.editor.tool {
                                             editor::Tool::Rotate => {

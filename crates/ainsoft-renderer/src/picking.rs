@@ -63,6 +63,44 @@ pub fn ray_obb(
     ray_box(local_origin, local_dir, Vec3::ZERO, half)
 }
 
+/// Angle swept around `axis` between two screen points, by
+/// projecting both rays onto the ring plane through `center`.
+pub fn rotate_angle(
+    camera: &OrbitCamera,
+    center: Vec3,
+    axis: usize,
+    prev: (f32, f32),
+    pos: (f32, f32),
+    width: f32,
+    height: f32,
+) -> f32 {
+    let normal = Vec3::AXES[axis];
+    let point_on_plane = |x: f32, y: f32| -> Option<Vec3> {
+        let (origin, dir) = screen_ray(camera, x, y, width, height);
+        let denom = dir.dot(normal);
+        if denom.abs() < 1e-4 {
+            return None; // ring edge-on
+        }
+        let t = (center - origin).dot(normal) / denom;
+        if t <= 0.0 {
+            return None;
+        }
+        Some(origin + dir * t - center)
+    };
+    let (Some(a), Some(b)) = (point_on_plane(prev.0, prev.1), point_on_plane(pos.0, pos.1)) else {
+        return 0.0;
+    };
+    if a.length_squared() < 1e-6 || b.length_squared() < 1e-6 {
+        return 0.0;
+    }
+    let angle = a.angle_between(b);
+    if a.cross(b).dot(normal) < 0.0 {
+        -angle
+    } else {
+        angle
+    }
+}
+
 /// Which gizmo axis a tap grabs: the axis whose segment
 /// (center to center+axis*length) passes nearest the ray,
 /// within `threshold` meters. Returns axis index 0/1/2.

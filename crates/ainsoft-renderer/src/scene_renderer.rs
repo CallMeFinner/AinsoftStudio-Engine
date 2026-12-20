@@ -355,7 +355,7 @@ impl SceneRenderer {
         if let Some(object) = self.selected.and_then(|i| self.objects.get_mut(i)) {
             // Drag amount arrives in meters; convert gently and
             // clamp per event so one swipe cannot spin many turns.
-            let step = (radians * 0.6).clamp(-0.08, 0.08);
+            let step = radians.clamp(-0.5, 0.5);
             object.rotation =
                 (Quat::from_axis_angle(Vec3::AXES[axis], step) * object.rotation).normalize();
             self.scene_dirty = true;
@@ -367,7 +367,7 @@ impl SceneRenderer {
             return;
         }
         if let Some(object) = self.selected.and_then(|i| self.objects.get_mut(i)) {
-            let factor = (amount * 0.6).clamp(-0.08, 0.08).exp();
+            let factor = amount.clamp(-0.5, 0.5).exp();
             object.scale[axis] = (object.scale[axis] * factor).clamp(0.1, 10.0);
             self.scene_dirty = true;
         }
@@ -479,7 +479,12 @@ impl SceneRenderer {
         let axis_colors = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.2, 1.0]];
         for (axis, arrow_color) in axis_colors.iter().enumerate() {
             let arrow_color = *arrow_color;
-            let tip = c + Vec3::AXES[axis] * GIZMO_LENGTH;
+            let dir = if self.gizmo_mode == GizmoMode::Scale {
+                object.rotation * Vec3::AXES[axis]
+            } else {
+                Vec3::AXES[axis]
+            };
+            let tip = c + dir * GIZMO_LENGTH;
             match self.gizmo_mode {
                 GizmoMode::Rotate => {
                     let u = Vec3::AXES[(axis + 1) % 3] * GIZMO_LENGTH;
