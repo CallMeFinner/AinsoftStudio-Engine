@@ -487,7 +487,9 @@ pub(crate) fn vertical_tab(ui: &mut Ui, name: &str) -> bool {
         egui::FontId::proportional(14.0),
         theme::TEXT,
     );
-    let mut shape = egui::epaint::TextShape::new(rect.center(), galley, theme::TEXT);
+    let size = galley.size();
+    let pos = rect.center() - vec2(size.y / 2.0, -size.x / 2.0);
+    let mut shape = egui::epaint::TextShape::new(pos, galley, theme::TEXT);
     shape.angle = -std::f32::consts::FRAC_PI_2;
     ui.painter().add(shape);
     response.clicked()
