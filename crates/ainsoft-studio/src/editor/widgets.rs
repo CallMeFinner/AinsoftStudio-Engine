@@ -342,12 +342,13 @@ pub(crate) fn vec3_row(
 ) -> bool {
     let mut changed = false;
     ui.horizontal(|ui| {
+        let total = ui.available_width();
         ui.add_sized(
             [70.0, 38.0],
             egui::Label::new(RichText::new(label).size(15.0)),
         );
         let gap = ui.spacing().item_spacing.x;
-        let width = ((ui.available_width() - 2.0 * gap) / 3.0).floor();
+        let width = ((total - 70.0 - 3.0 * gap) / 3.0).floor().max(40.0);
         for (i, value) in v.iter_mut().enumerate() {
             changed |= axis_field(ui, i, value, width, speed, range.clone());
         }
