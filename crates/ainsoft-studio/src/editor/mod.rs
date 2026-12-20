@@ -26,8 +26,8 @@ use ainsoft_core::glam::Vec3;
 use ainsoft_core::{NodeId, Scene, Transform};
 
 /// Layout is designed at 1600 x 720 points (landscape phone).
-const DESIGN_W: f32 = 1600.0;
-const DESIGN_H: f32 = 720.0;
+const DESIGN_W: f32 = 1920.0;
+const DESIGN_H: f32 = 864.0;
 
 /// Per-frame facts the editor shows but does not own.
 pub(crate) struct FrameInfo<'a> {
@@ -254,6 +254,10 @@ pub(crate) fn show(ctx: &egui::Context, state: &mut EditorState, info: &FrameInf
     theme::apply_once(ctx);
     if state.fit_layout {
         fit_layout(ctx, info);
+        // Lock zoom after first fit: surface size wobbles when
+        // system bars show/hide, which made the whole layout
+        // scale in/out while tapping.
+        state.fit_layout = false;
     }
     // Panel order matters: top/bottom, then sides, then the center.
     ctx.root_ui(|ui| {

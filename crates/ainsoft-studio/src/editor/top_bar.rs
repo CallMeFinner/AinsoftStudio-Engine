@@ -1,8 +1,6 @@
 //! Top bar: brand, undo/redo, save, workspace tabs, run controls, fps.
 
-use egui::{
-    vec2, Align, Align2, Color32, FontId, Frame, Layout, RichText, Sense, Stroke, StrokeKind,
-};
+use egui::{vec2, Align, Align2, FontId, Frame, Layout, RichText, Sense, Stroke, StrokeKind};
 
 use super::icons::Icon;
 use super::widgets::{self, Pill, PillStyle, Tone};
@@ -62,17 +60,25 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState, info: &FrameInfo) {
 }
 
 fn brand(ui: &mut egui::Ui) {
-    let (r, _) = ui.allocate_exact_size(vec2(48.0, 48.0), Sense::hover());
-    let p = ui.painter();
-    p.rect_filled(r, 12.0, Color32::from_rgb(0x16, 0x20, 0x38));
-    p.rect_stroke(r, 12.0, Stroke::new(1.0, theme::LINE_2), StrokeKind::Inside);
-    p.text(
-        r.center(),
-        Align2::CENTER_CENTER,
-        "A",
-        FontId::proportional(26.0),
-        theme::ACCENT,
-    );
+    // Aino logo, transparent, decoded once from embedded RGBA.
+    let texture = ui
+        .ctx()
+        .data_mut(|data| data.get_temp::<egui::TextureHandle>(egui::Id::unique("ainsoft_logo")));
+    let texture = match texture {
+        Some(texture) => texture,
+        None => {
+            let raw = decode_b64(include_str!("logo_rgba.b64"));
+            let image = egui::ColorImage::from_rgba_unmultiplied([96, 96], &raw);
+            let texture =
+                ui.ctx()
+                    .load_texture("ainsoft_logo", image, egui::TextureOptions::LINEAR);
+            ui.ctx().data_mut(|data| {
+                data.insert_temp(egui::Id::unique("ainsoft_logo"), texture.clone())
+            });
+            texture
+        }
+    };
+    ui.image((texture.id(), vec2(44.0, 44.0)));
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         ui.add_space(9.0);
@@ -160,4 +166,27 @@ fn fps_chip(ui: &mut egui::Ui, fps: f32) {
         FontId::proportional(15.0),
         theme::TEXT,
     );
+}
+
+fn decode_b64(input: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut acc = 0u32;
+    let mut bits = 0;
+    for byte in input.bytes() {
+        let value = match byte {
+            b'A'..=b'Z' => byte - b'A',
+            b'a'..=b'z' => byte - b'a' + 26,
+            b'0'..=b'9' => byte - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => continue,
+        } as u32;
+        acc = (acc << 6) | value;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+        }
+    }
+    out
 }
