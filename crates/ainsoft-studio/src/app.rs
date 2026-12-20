@@ -434,10 +434,22 @@ impl ApplicationHandler for App {
                                     }
                                 }
                             } else if self.touches.len() == 1 {
-                                self.camera.orbit(
-                                    (pos.0 - previous.0) as f32,
-                                    (pos.1 - previous.1) as f32,
-                                );
+                                // Deadzone: a tap must not shift the
+                                // layout/grid lines before it registers.
+                                let moved = self
+                                    .touch_start
+                                    .get(&touch.id)
+                                    .map(|(start, _)| {
+                                        ((pos.0 - start.0).powi(2) + (pos.1 - start.1).powi(2))
+                                            .sqrt()
+                                    })
+                                    .unwrap_or(0.0);
+                                if moved > 10.0 {
+                                    self.camera.orbit(
+                                        (pos.0 - previous.0) as f32,
+                                        (pos.1 - previous.1) as f32,
+                                    );
+                                }
                             } else if self.touches.len() == 2 {
                                 let points: Vec<_> = self.touches.values().collect();
                                 let distance = ((points[0].0 - points[1].0).powi(2)
