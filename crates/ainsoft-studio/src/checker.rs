@@ -29,7 +29,7 @@ pub(crate) fn show(ctx: &egui::Context, info: &CheckerInfo) {
             );
             ui.label(
                 egui::RichText::new(format!(
-                    "{} × {} · Step 5 · running",
+                    "{} × {} · Step 6 · running",
                     info.surface_width, info.surface_height
                 ))
                 .size(9.0),

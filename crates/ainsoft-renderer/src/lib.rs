@@ -8,6 +8,7 @@ pub mod backend;
 pub mod camera;
 pub mod fps;
 pub mod mesh;
+pub mod picking;
 pub mod primitives;
 pub mod quality;
 pub mod scene_renderer;

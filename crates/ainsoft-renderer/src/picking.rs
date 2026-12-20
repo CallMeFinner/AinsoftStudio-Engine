@@ -1,0 +1,158 @@
+//! Tap picking and gizmo axis math (Step 6).
+//!
+//! Pure math, unit-tested: screen tap to world ray, ray vs
+//! object bounds, and dragging along one world axis.
+
+use glam::Vec3;
+
+use crate::camera::OrbitCamera;
+
+/// World ray through a screen point (pixels, origin top-left).
+pub fn screen_ray(camera: &OrbitCamera, x: f32, y: f32, width: f32, height: f32) -> (Vec3, Vec3) {
+    let aspect = (width / height.max(1.0)).max(0.01);
+    let inverse = camera.view_projection(aspect).inverse();
+    let ndc_x = 2.0 * x / width.max(1.0) - 1.0;
+    let ndc_y = 1.0 - 2.0 * y / height.max(1.0);
+    let near = inverse * glam::Vec4::new(ndc_x, ndc_y, 0.0, 1.0);
+    let far = inverse * glam::Vec4::new(ndc_x, ndc_y, 1.0, 1.0);
+    let near = near.truncate() / near.w;
+    let far = far.truncate() / far.w;
+    (near, (far - near).normalize())
+}
+
+/// Nearest hit distance of a ray against an axis-aligned box.
+pub fn ray_box(origin: Vec3, dir: Vec3, center: Vec3, half: Vec3) -> Option<f32> {
+    let min = center - half;
+    let max = center + half;
+    let mut t_min = 0.0f32;
+    let mut t_max = f32::MAX;
+    for axis in 0..3 {
+        let (o, d) = (origin[axis], dir[axis]);
+        if d.abs() < 1e-8 {
+            if o < min[axis] || o > max[axis] {
+                return None;
+            }
+        } else {
+            let mut t1 = (min[axis] - o) / d;
+            let mut t2 = (max[axis] - o) / d;
+            if t1 > t2 {
+                std::mem::swap(&mut t1, &mut t2);
+            }
+            t_min = t_min.max(t1);
+            t_max = t_max.min(t2);
+            if t_min > t_max {
+                return None;
+            }
+        }
+    }
+    Some(t_min)
+}
+
+/// Which gizmo axis a tap grabs: the axis whose segment
+/// (center to center+axis*length) passes nearest the ray,
+/// within `threshold` meters. Returns axis index 0/1/2.
+pub fn gizmo_axis(
+    origin: Vec3,
+    dir: Vec3,
+    center: Vec3,
+    length: f32,
+    threshold: f32,
+) -> Option<usize> {
+    let mut best: Option<(usize, f32)> = None;
+    for axis in 0..3 {
+        let end = center + Vec3::AXES[axis] * length;
+        let distance = segment_ray_distance(center, end, origin, dir);
+        if distance < threshold && best.is_none_or(|(_, d)| distance < d) {
+            best = Some((axis, distance));
+        }
+    }
+    best.map(|(axis, _)| axis)
+}
+
+fn segment_ray_distance(a: Vec3, b: Vec3, origin: Vec3, dir: Vec3) -> f32 {
+    // Sample the segment; gizmo arrows are short and taps are
+    // rare, so 16 samples are plenty and obviously correct.
+    let mut best = f32::MAX;
+    for i in 0..=16 {
+        let point = a.lerp(b, i as f32 / 16.0);
+        let to_point = point - origin;
+        let along = to_point.dot(dir).max(0.0);
+        best = best.min((origin + dir * along - point).length());
+    }
+    best
+}
+
+/// Move amount along `axis` for a screen drag: project the
+/// axis direction to screen, then map drag pixels onto it.
+/// `world_per_pixel` scales pixels to meters at the object.
+pub fn axis_drag_amount(
+    camera: &OrbitCamera,
+    center: Vec3,
+    axis: usize,
+    drag_pixels: (f32, f32),
+    width: f32,
+    height: f32,
+) -> f32 {
+    let aspect = (width / height.max(1.0)).max(0.01);
+    let vp = camera.view_projection(aspect);
+    let project = |point: Vec3| {
+        let clip = vp * point.extend(1.0);
+        let ndc = clip.truncate() / clip.w;
+        glam::Vec2::new((ndc.x + 1.0) * 0.5 * width, (1.0 - ndc.y) * 0.5 * height)
+    };
+    let start = project(center);
+    let end = project(center + Vec3::AXES[axis]);
+    let axis_screen = end - start;
+    let length_sq = axis_screen.length_squared();
+    if length_sq < 1.0 {
+        return 0.0; // axis points at the camera; ignore drag
+    }
+    // Drag projected onto the axis, in meters (1 unit = axis).
+    glam::Vec2::new(drag_pixels.0, drag_pixels.1).dot(axis_screen) / length_sq
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn center_tap_ray_hits_origin_box() {
+        let camera = OrbitCamera::starter();
+        let (origin, dir) = screen_ray(&camera, 800.0, 360.0, 1600.0, 720.0);
+        let hit = ray_box(origin, dir, Vec3::new(0.0, 0.5, 0.0), Vec3::splat(0.5));
+        assert!(hit.is_some(), "center tap must hit the cube");
+    }
+
+    #[test]
+    fn corner_tap_misses_all_objects() {
+        let camera = OrbitCamera::starter();
+        let (origin, dir) = screen_ray(&camera, 10.0, 10.0, 1600.0, 720.0);
+        for center in [
+            Vec3::new(0.0, 0.5, 0.0),
+            Vec3::new(1.7, 0.5, 0.0),
+            Vec3::new(-1.7, 0.5, 0.0),
+        ] {
+            assert!(ray_box(origin, dir, center, Vec3::splat(0.5)).is_none());
+        }
+    }
+
+    #[test]
+    fn gizmo_axis_picks_nearest_arrow() {
+        let camera = OrbitCamera::starter();
+        let center = Vec3::new(0.0, 0.5, 0.0);
+        // Ray aimed at the Y arrow tip.
+        let tip = center + Vec3::Y * 0.9;
+        let origin = camera.position();
+        let dir = (tip - origin).normalize();
+        assert_eq!(gizmo_axis(origin, dir, center, 1.0, 0.25), Some(1));
+    }
+
+    #[test]
+    fn drag_along_screen_axis_moves_positive() {
+        let camera = OrbitCamera::starter();
+        let center = Vec3::new(0.0, 0.5, 0.0);
+        // Dragging up on screen should raise Y.
+        let amount = axis_drag_amount(&camera, center, 1, (0.0, -50.0), 1600.0, 720.0);
+        assert!(amount > 0.0, "up drag must move +Y, got {amount}");
+    }
+}

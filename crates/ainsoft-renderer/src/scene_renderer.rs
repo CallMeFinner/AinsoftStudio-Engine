@@ -1,10 +1,10 @@
-//! Step 5: grid and primitives scene.
+//! Steps 5-6: grid, primitives, tap selection and gizmo.
 //!
 //! Owns the triangle and grid-line pipelines, merged primitive
 //! buffers, and the MVP uniform. Depth testing makes nearer
 //! faces win; the grid draws without depth writes.
 
-use glam::Mat4;
+use glam::{Mat4, Vec3};
 use wgpu::util::DeviceExt;
 
 use crate::camera::OrbitCamera;
@@ -25,7 +25,30 @@ pub struct SceneRenderer {
     grid_count: u32,
     uniform_buffer: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
+    overlay_buffer: wgpu::Buffer,
+    overlay_count: u32,
+    objects: Vec<SceneObject>,
+    selected: Option<usize>,
+    scene_dirty: bool,
 }
+
+/// One selectable primitive: kind, center, half extents.
+#[derive(Clone, Copy)]
+pub struct SceneObject {
+    pub kind: ObjectKind,
+    pub center: Vec3,
+    pub half: Vec3,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum ObjectKind {
+    Cube,
+    Sphere,
+    Cylinder,
+}
+
+/// Gizmo arrow length in meters.
+pub const GIZMO_LENGTH: f32 = 1.0;
 
 impl SceneRenderer {
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
@@ -141,7 +164,7 @@ impl SceneRenderer {
             multiview_mask: None,
             cache: None,
         });
-        let (vertices, indices) = starter_scene();
+        let (vertices, indices) = build_scene(&starter_objects());
         let index_count = indices.len() as u32;
         let grid_vertices = primitives::grid(10);
         let grid_count = grid_vertices.len() as u32;
@@ -153,12 +176,18 @@ impl SceneRenderer {
         let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("ainsoft scene vertices"),
             contents: bytemuck::cast_slice(&vertices),
-            usage: wgpu::BufferUsages::VERTEX,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
         });
         let index_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("ainsoft scene indices"),
             contents: bytemuck::cast_slice(&indices),
             usage: wgpu::BufferUsages::INDEX,
+        });
+        let overlay_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ainsoft selection overlay"),
+            size: (64 * std::mem::size_of::<Vertex>()) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
         });
         Self {
             pipeline,
@@ -170,17 +199,141 @@ impl SceneRenderer {
             grid_count,
             uniform_buffer,
             bind_group,
+            overlay_buffer,
+            overlay_count: 0,
+            objects: starter_objects(),
+            selected: None,
+            scene_dirty: false,
         }
     }
 
-    /// Upload this frame's MVP from the orbit camera.
-    pub fn update(&self, queue: &wgpu::Queue, camera: &OrbitCamera, aspect: f32) {
+    /// Upload this frame's MVP; rebuild scene/overlay buffers
+    /// when selection or positions changed.
+    pub fn update(&mut self, queue: &wgpu::Queue, camera: &OrbitCamera, aspect: f32) {
         let mvp = camera.view_projection(aspect);
         queue.write_buffer(
             &self.uniform_buffer,
             0,
             bytemuck::bytes_of(&mvp.to_cols_array()),
         );
+        if self.scene_dirty {
+            let (vertices, _) = build_scene(&self.objects);
+            queue.write_buffer(&self.vertex_buffer, 0, bytemuck::cast_slice(&vertices));
+            self.scene_dirty = false;
+        }
+        let overlay = self.overlay_vertices();
+        self.overlay_count = overlay.len() as u32;
+        if !overlay.is_empty() {
+            queue.write_buffer(&self.overlay_buffer, 0, bytemuck::cast_slice(&overlay));
+        }
+    }
+
+    pub fn selected(&self) -> Option<usize> {
+        self.selected
+    }
+
+    pub fn object_center(&self, index: usize) -> Option<Vec3> {
+        self.objects.get(index).map(|object| object.center)
+    }
+
+    /// Tap at screen pixels: select nearest object or clear.
+    pub fn tap(&mut self, camera: &OrbitCamera, x: f32, y: f32, width: f32, height: f32) {
+        let (origin, dir) = crate::picking::screen_ray(camera, x, y, width, height);
+        let mut best: Option<(usize, f32)> = None;
+        for (index, object) in self.objects.iter().enumerate() {
+            if let Some(distance) = crate::picking::ray_box(origin, dir, object.center, object.half)
+            {
+                if best.is_none_or(|(_, d)| distance < d) {
+                    best = Some((index, distance));
+                }
+            }
+        }
+        self.selected = best.map(|(index, _)| index);
+    }
+
+    /// Gizmo axis grabbed by a touch starting at screen pixels.
+    pub fn gizmo_grab(
+        &self,
+        camera: &OrbitCamera,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+    ) -> Option<usize> {
+        let center = self.object_center(self.selected?)?;
+        let (origin, dir) = crate::picking::screen_ray(camera, x, y, width, height);
+        crate::picking::gizmo_axis(origin, dir, center, GIZMO_LENGTH, 0.3)
+    }
+
+    /// Move the selected object along one axis by meters.
+    pub fn move_selected(&mut self, axis: usize, amount: f32) {
+        if let Some(object) = self.selected.and_then(|i| self.objects.get_mut(i)) {
+            object.center[axis] += amount;
+            self.scene_dirty = true;
+        }
+    }
+
+    fn overlay_vertices(&self) -> Vec<Vertex> {
+        let Some(object) = self.selected.and_then(|i| self.objects.get(i)) else {
+            return Vec::new();
+        };
+        let mut vertices = Vec::new();
+        let orange = [0.9551, 0.1706, 0.0100];
+        // Selection box: 12 edges of the object's bounds.
+        let (c, h) = (object.center, object.half);
+        let corner = |sx: f32, sy: f32, sz: f32| [c.x + sx * h.x, c.y + sy * h.y, c.z + sz * h.z];
+        let edges = [
+            ((-1., -1., -1.), (1., -1., -1.)),
+            ((-1., 1., -1.), (1., 1., -1.)),
+            ((-1., -1., 1.), (1., -1., 1.)),
+            ((-1., 1., 1.), (1., 1., 1.)),
+            ((-1., -1., -1.), (-1., 1., -1.)),
+            ((1., -1., -1.), (1., 1., -1.)),
+            ((-1., -1., 1.), (-1., 1., 1.)),
+            ((1., -1., 1.), (1., 1., 1.)),
+            ((-1., -1., -1.), (-1., -1., 1.)),
+            ((1., -1., -1.), (1., -1., 1.)),
+            ((-1., 1., -1.), (-1., 1., 1.)),
+            ((1., 1., -1.), (1., 1., 1.)),
+        ];
+        for (a, b) in edges {
+            vertices.push(Vertex {
+                position: corner(a.0, a.1, a.2),
+                color: orange,
+            });
+            vertices.push(Vertex {
+                position: corner(b.0, b.1, b.2),
+                color: orange,
+            });
+        }
+        // Gizmo arrows: shaft plus two head ticks per axis.
+        let axis_colors = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.2, 1.0]];
+        for (axis, color) in axis_colors.iter().enumerate() {
+            let color = *color;
+            let tip = c + Vec3::AXES[axis] * GIZMO_LENGTH;
+            vertices.push(Vertex {
+                position: c.into(),
+                color,
+            });
+            vertices.push(Vertex {
+                position: tip.into(),
+                color,
+            });
+            for side in [Vec3::AXES[(axis + 1) % 3], Vec3::AXES[(axis + 2) % 3]] {
+                for sign in [1.0, -1.0] {
+                    let base = tip - Vec3::AXES[axis] * 0.18 + side * sign * 0.07;
+                    vertices.push(Vertex {
+                        position: tip.into(),
+                        color,
+                    });
+                    vertices.push(Vertex {
+                        position: base.into(),
+                        color,
+                    });
+                }
+            }
+        }
+        vertices
     }
 
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
@@ -194,42 +347,57 @@ impl SceneRenderer {
         pass.set_pipeline(&self.grid_pipeline);
         pass.set_vertex_buffer(0, self.grid_buffer.slice(..));
         pass.draw(0..self.grid_count, 0..1);
+        if self.overlay_count > 0 {
+            pass.set_vertex_buffer(0, self.overlay_buffer.slice(..));
+            pass.draw(0..self.overlay_count, 0..1);
+        }
     }
 }
 
-/// Starter primitives on the ground plane: cube center, sphere
-/// right, cylinder left. Step 6 selection addresses these.
-fn starter_scene() -> (Vec<Vertex>, Vec<u32>) {
+fn starter_objects() -> Vec<SceneObject> {
+    vec![
+        SceneObject {
+            kind: ObjectKind::Cube,
+            center: Vec3::new(0.0, 0.5, 0.0),
+            half: Vec3::splat(0.5),
+        },
+        SceneObject {
+            kind: ObjectKind::Sphere,
+            center: Vec3::new(1.7, 0.5, 0.0),
+            half: Vec3::splat(0.5),
+        },
+        SceneObject {
+            kind: ObjectKind::Cylinder,
+            center: Vec3::new(-1.7, 0.5, 0.0),
+            half: Vec3::new(0.4, 0.5, 0.4),
+        },
+    ]
+}
+
+fn build_scene(objects: &[SceneObject]) -> (Vec<Vertex>, Vec<u32>) {
     let mut vertices = Vec::new();
     let mut indices = Vec::new();
-    let mut add = |mesh: MeshData, offset: [f32; 3]| {
+    for object in objects {
+        let mesh = match object.kind {
+            ObjectKind::Cube => MeshData {
+                vertices: cube_vertices().to_vec(),
+                indices: cube_indices().iter().map(|&i| i as u32).collect(),
+            },
+            ObjectKind::Sphere => primitives::sphere(0.5, [0.0331, 0.1706, 0.8900]),
+            ObjectKind::Cylinder => primitives::cylinder(0.4, 1.0, [0.9551, 0.1706, 0.0100]),
+        };
         let base = vertices.len() as u32;
         for vertex in mesh.vertices {
             vertices.push(Vertex {
                 position: [
-                    vertex.position[0] + offset[0],
-                    vertex.position[1] + offset[1],
-                    vertex.position[2] + offset[2],
+                    vertex.position[0] + object.center.x,
+                    vertex.position[1] + object.center.y,
+                    vertex.position[2] + object.center.z,
                 ],
                 color: vertex.color,
             });
         }
         indices.extend(mesh.indices.iter().map(|i| i + base));
-    };
-    add(
-        MeshData {
-            vertices: cube_vertices().to_vec(),
-            indices: cube_indices().iter().map(|&i| i as u32).collect(),
-        },
-        [0.0, 0.5, 0.0],
-    );
-    add(
-        primitives::sphere(0.5, [0.0331, 0.1706, 0.8900]),
-        [1.7, 0.5, 0.0],
-    );
-    add(
-        primitives::cylinder(0.4, 1.0, [0.9551, 0.1706, 0.0100]),
-        [-1.7, 0.5, 0.0],
-    );
+    }
     (vertices, indices)
 }

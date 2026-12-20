@@ -27,6 +27,8 @@ pub(crate) struct App {
     last_frame: Instant,
     camera: OrbitCamera,
     touches: HashMap<u64, (f64, f64)>,
+    touch_start: HashMap<u64, ((f64, f64), Instant)>,
+    gizmo_drag: Option<(u64, usize)>,
     pinch_distance: Option<f64>,
     mouse_drag: Option<(f64, f64)>,
     cursor: (f64, f64),
@@ -43,6 +45,8 @@ impl Default for App {
             last_frame: Instant::now(),
             camera: OrbitCamera::starter(),
             touches: HashMap::new(),
+            touch_start: HashMap::new(),
+            gizmo_drag: None,
             pinch_distance: None,
             mouse_drag: None,
             cursor: (0.0, 0.0),
@@ -79,7 +83,7 @@ impl App {
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
 
-        // Transparent diagnostics text, bottom-left (Step 5).
+        // Transparent diagnostics text, bottom-right (Step 6).
         let raw_input = egui_state.take_egui_input(&window);
         let info = CheckerInfo {
             fps: self.fps.fps(),
@@ -218,6 +222,8 @@ impl ApplicationHandler for App {
         // Fingers lifted while suspended never send Ended; stale
         // touches would make one finger look like a pinch.
         self.touches.clear();
+        self.touch_start.clear();
+        self.gizmo_drag = None;
         self.pinch_distance = None;
         self.mouse_drag = None;
     }
@@ -240,14 +246,58 @@ impl ApplicationHandler for App {
             }
             WindowEvent::Touch(touch) => {
                 let pos = (touch.location.x, touch.location.y);
+                let size = self
+                    .window
+                    .as_ref()
+                    .map(|window| window.inner_size())
+                    .unwrap_or_default();
+                let (width, height) = (size.width as f32, size.height as f32);
                 match touch.phase {
                     TouchPhase::Started => {
                         self.touches.insert(touch.id, pos);
+                        self.touch_start.insert(touch.id, (pos, Instant::now()));
                         self.pinch_distance = None;
+                        // Grab a gizmo arrow before orbiting.
+                        if self.touches.len() == 1 {
+                            if let Some(gpu) = self.gpu.as_ref() {
+                                if let Some(axis) = gpu.scene.gizmo_grab(
+                                    &self.camera,
+                                    pos.0 as f32,
+                                    pos.1 as f32,
+                                    width,
+                                    height,
+                                ) {
+                                    self.gizmo_drag = Some((touch.id, axis));
+                                }
+                            }
+                        }
                     }
                     TouchPhase::Moved => {
                         if let Some(previous) = self.touches.insert(touch.id, pos) {
-                            if self.touches.len() == 1 {
+                            if let Some((drag_id, axis)) = self.gizmo_drag {
+                                if drag_id == touch.id && self.touches.len() == 1 {
+                                    let center = self
+                                        .gpu
+                                        .as_ref()
+                                        .and_then(|gpu| {
+                                            gpu.scene
+                                                .selected()
+                                                .and_then(|i| gpu.scene.object_center(i))
+                                        })
+                                        .unwrap_or_default();
+                                    let amount = ainsoft_renderer::picking::axis_drag_amount(
+                                        &self.camera,
+                                        center,
+                                        axis,
+                                        ((pos.0 - previous.0) as f32, (pos.1 - previous.1) as f32),
+                                        width,
+                                        height,
+                                    );
+                                    if let Some(gpu) = self.gpu.as_mut() {
+                                        gpu.scene.move_selected(axis, amount);
+                                    }
+                                }
+                            } else if self.touches.len() == 1 {
                                 self.camera.orbit(
                                     (pos.0 - previous.0) as f32,
                                     (pos.1 - previous.1) as f32,
@@ -269,6 +319,32 @@ impl ApplicationHandler for App {
                     TouchPhase::Ended | TouchPhase::Cancelled => {
                         self.touches.remove(&touch.id);
                         self.pinch_distance = None;
+                        let was_gizmo = self
+                            .gizmo_drag
+                            .is_some_and(|(drag_id, _)| drag_id == touch.id);
+                        if was_gizmo {
+                            self.gizmo_drag = None;
+                        }
+                        // Short, still touch = tap select.
+                        if !was_gizmo && touch.phase == TouchPhase::Ended {
+                            if let Some((start, when)) = self.touch_start.remove(&touch.id) {
+                                let moved =
+                                    ((pos.0 - start.0).powi(2) + (pos.1 - start.1).powi(2)).sqrt();
+                                if moved < 24.0 && when.elapsed().as_millis() < 350 {
+                                    if let Some(gpu) = self.gpu.as_mut() {
+                                        gpu.scene.tap(
+                                            &self.camera,
+                                            pos.0 as f32,
+                                            pos.1 as f32,
+                                            width,
+                                            height,
+                                        );
+                                    }
+                                }
+                            }
+                        } else {
+                            self.touch_start.remove(&touch.id);
+                        }
                     }
                 }
             }
