@@ -23,7 +23,8 @@ pub(crate) struct Gpu {
     pub(crate) queue: wgpu::Queue,
     pub(crate) config: wgpu::SurfaceConfiguration,
     pub(crate) egui_renderer: egui_wgpu::Renderer,
-    pub(crate) triangle: ainsoft_renderer::TriangleRenderer,
+    pub(crate) cube: ainsoft_renderer::CubeRenderer,
+    pub(crate) depth_view: wgpu::TextureView,
     pub(crate) backend_name: String,
     pub(crate) adapter_name: String,
     pub(crate) device_type: String,
@@ -65,7 +66,8 @@ impl Gpu {
         config.present_mode = wgpu::PresentMode::Fifo;
         surface.configure(&device, &config);
 
-        let triangle = ainsoft_renderer::TriangleRenderer::new(&device, config.format);
+        let cube = ainsoft_renderer::CubeRenderer::new(&device, config.format);
+        let depth_view = create_depth_view(&device, config.width, config.height);
         let egui_renderer = egui_wgpu::Renderer::new(
             &device,
             config.format,
@@ -78,7 +80,8 @@ impl Gpu {
             queue,
             config,
             egui_renderer,
-            triangle,
+            cube,
+            depth_view,
             backend_name,
             adapter_name,
             device_type,
@@ -92,5 +95,26 @@ impl Gpu {
         self.config.width = width;
         self.config.height = height;
         self.surface.configure(&self.device, &self.config);
+        self.depth_view = create_depth_view(&self.device, width, height);
     }
+}
+
+/// Depth buffer matching the surface size; recreated on resize
+/// so nearer cube faces correctly cover farther ones.
+fn create_depth_view(device: &wgpu::Device, width: u32, height: u32) -> wgpu::TextureView {
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("ainsoft depth"),
+        size: wgpu::Extent3d {
+            width: width.max(1),
+            height: height.max(1),
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: ainsoft_renderer::DEPTH_FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+    });
+    texture.create_view(&wgpu::TextureViewDescriptor::default())
 }

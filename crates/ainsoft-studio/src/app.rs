@@ -23,6 +23,7 @@ pub(crate) struct App {
     egui_state: Option<egui_winit::State>,
     fps: FpsCounter,
     last_frame: Instant,
+    started: Instant,
     scene_name: String,
 }
 
@@ -35,6 +36,7 @@ impl Default for App {
             egui_state: None,
             fps: FpsCounter::new(),
             last_frame: Instant::now(),
+            started: Instant::now(),
             // Starter scene data exists from day one, even though
             // Step 1 does not draw it yet.
             scene_name: ainsoft_core::Scene::starter().name,
@@ -131,28 +133,25 @@ impl App {
                         },
                         depth_slice: None,
                     })],
-                    depth_stencil_attachment: None,
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &gpu.depth_view,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(1.0),
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
                     timestamp_writes: None,
                     occlusion_query_set: None,
                     multiview_mask: None,
                 })
                 .forget_lifetime();
-            // Step 2 triangle in a centered square viewport, so
-            // it keeps its shape on a portrait phone screen.
-            let side = gpu.config.width.min(gpu.config.height) as f32;
-            let x = (gpu.config.width as f32 - side) / 2.0;
-            let y = (gpu.config.height as f32 - side) / 2.0;
-            pass.set_viewport(x, y, side, side, 0.0, 1.0);
-            gpu.triangle.draw(&mut pass);
-            // Back to full screen for the checker overlay.
-            pass.set_viewport(
-                0.0,
-                0.0,
-                gpu.config.width as f32,
-                gpu.config.height as f32,
-                0.0,
-                1.0,
-            );
+            // Step 3 cube, full-screen viewport; the checker
+            // overlay draws after it in the same pass.
+            let aspect = gpu.config.width as f32 / gpu.config.height.max(1) as f32;
+            gpu.cube
+                .update(&gpu.queue, aspect, self.started.elapsed().as_secs_f32());
+            gpu.cube.draw(&mut pass);
             gpu.egui_renderer.render(&mut pass, &paint_jobs, &screen);
         }
         gpu.queue.submit(
