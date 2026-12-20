@@ -17,9 +17,22 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
             let rect = ui.max_rect();
             st.viewport_rect = rect;
 
-            // The gizmo is static for now; drive `dirs` from the camera
-            // orientation when the orbit camera exposes it.
-            let dirs = [vec2(-34.0, -10.0), vec2(0.0, -44.0), vec2(-46.0, 12.0)];
+            // Axis gizmo follows camera orbit.
+            let (sy, cy) = st.camera_yaw.sin_cos();
+            let (sp, cp) = st.camera_pitch.sin_cos();
+            let right = [cy, 0.0, -sy];
+            let up = [-sy * sp, cp, -cy * sp];
+            let project = |axis: [f32; 3]| {
+                vec2(
+                    (axis[0] * right[0] + axis[1] * right[1] + axis[2] * right[2]) * 44.0,
+                    -(axis[0] * up[0] + axis[1] * up[1] + axis[2] * up[2]) * 44.0,
+                )
+            };
+            let dirs = [
+                project([1.0, 0.0, 0.0]),
+                project([0.0, 1.0, 0.0]),
+                project([0.0, 0.0, 1.0]),
+            ];
             axes_gizmo(ui.painter(), rect.left_top() + vec2(82.0, 72.0), dirs);
 
             st.ui_rects.clear();
