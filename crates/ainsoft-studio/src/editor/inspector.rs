@@ -29,7 +29,13 @@ fn content(ui: &mut egui::Ui, st: &mut EditorState) {
         ui.add_space(12.0);
         let width = (ui.available_width() - 12.0 - 48.0).max(60.0);
         ui.allocate_ui(vec2(width, 38.0), |ui| {
-            widgets::search_field(ui, &mut st.inspector_filter, "Filter", Icon::Filter);
+            widgets::search_field(
+                ui,
+                &mut st.inspector_filter,
+                "Filter...",
+                Icon::Filter,
+                38.0,
+            );
         });
         widgets::icon_button(
             ui,
@@ -52,6 +58,13 @@ fn content(ui: &mut egui::Ui, st: &mut EditorState) {
     let filter = st.inspector_filter.trim().to_lowercase();
     let wants = |title: &str| filter.is_empty() || title.to_lowercase().contains(&filter);
 
+    if !["transform", "material", "mesh"].iter().any(|t| wants(t)) {
+        ui.horizontal(|ui| {
+            ui.add_space(16.0);
+            ui.label(RichText::new("No matching sections.").color(theme::MUTED));
+        });
+        return;
+    }
     let Some(node) = st.scene.node_mut(id) else {
         return;
     };

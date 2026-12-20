@@ -58,7 +58,7 @@ fn explorer_tab(ui: &mut egui::Ui, st: &mut EditorState) {
         ui.add_space(12.0);
         let width = ui.available_width() - 12.0;
         ui.allocate_ui(vec2(width, 34.0), |ui| {
-            widgets::search_field(ui, &mut st.explorer_search, "Search...", Icon::Search);
+            widgets::search_field(ui, &mut st.explorer_search, "Search...", Icon::Search, 34.0);
         });
     });
     ui.add_space(8.0);

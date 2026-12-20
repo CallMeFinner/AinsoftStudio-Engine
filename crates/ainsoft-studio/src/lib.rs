@@ -21,8 +21,8 @@ use winit::event_loop::{ControlFlow, EventLoop};
 
 use app::App;
 
-fn run_with_event_loop(event_loop: EventLoop<()>) {
-    let mut app = App::default();
+fn run_with_event_loop(event_loop: EventLoop<()>, data_dir: Option<std::path::PathBuf>) {
+    let mut app = App::new(data_dir);
     event_loop.set_control_flow(ControlFlow::Poll);
     if let Err(error) = event_loop.run_app(&mut app) {
         log::error!("event loop error: {error}");
@@ -32,7 +32,7 @@ fn run_with_event_loop(event_loop: EventLoop<()>) {
 /// Desktop entry (development). Android uses `android_main` below.
 pub fn run() {
     match EventLoop::new() {
-        Ok(event_loop) => run_with_event_loop(event_loop),
+        Ok(event_loop) => run_with_event_loop(event_loop, std::env::current_dir().ok()),
         Err(error) => log::error!("event loop creation failed: {error}"),
     }
 }
@@ -53,8 +53,9 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
             | winit::platform::android::activity::WindowManagerFlags::LAYOUT_IN_SCREEN,
         winit::platform::android::activity::WindowManagerFlags::empty(),
     );
+    let data_dir = app.internal_data_path();
     match EventLoop::builder().with_android_app(app).build() {
-        Ok(event_loop) => run_with_event_loop(event_loop),
+        Ok(event_loop) => run_with_event_loop(event_loop, data_dir),
         Err(error) => log::error!("event loop creation failed: {error}"),
     }
 }

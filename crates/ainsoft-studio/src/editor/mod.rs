@@ -240,8 +240,50 @@ impl EditorState {
         let id = self.scene.add_node(name, node.parent, transform);
         if let Some(copy) = self.scene.node_mut(id) {
             copy.material = node.material.clone();
+            copy.visible = node.visible;
         }
         self.selected = Some(id);
+    }
+
+    /// Replaces the scene with the one stored at `path`. A missing file is
+    /// normal on first run; a damaged one is logged and ignored.
+    pub(crate) fn load_scene_file(&mut self, path: &std::path::Path) {
+        let text = match std::fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+            Err(error) => {
+                log::warn!("cannot read {}: {error}", path.display());
+                return;
+            }
+        };
+        match Scene::from_json(&text) {
+            Ok(scene) => {
+                self.selected = scene.nodes().first().map(|n| n.id);
+                self.last_seen = scene.clone();
+                self.scene = scene;
+                self.undo_stack.clear();
+                self.redo_stack.clear();
+            }
+            Err(error) => log::warn!("ignoring damaged scene {}: {error}", path.display()),
+        }
+    }
+
+    /// Writes the scene next to `path` first, then renames it over the old
+    /// file, so a crash mid-write cannot destroy the previous save.
+    pub(crate) fn save_scene_file(&self, path: &std::path::Path) {
+        let result = self
+            .scene
+            .to_json()
+            .map_err(std::io::Error::other)
+            .and_then(|json| {
+                let tmp = path.with_extension("json.tmp");
+                std::fs::write(&tmp, json)?;
+                std::fs::rename(&tmp, path)
+            });
+        match result {
+            Ok(()) => log::info!("scene saved to {}", path.display()),
+            Err(error) => log::error!("saving {} failed: {error}", path.display()),
+        }
     }
 
     pub(crate) fn delete_selected(&mut self) {
@@ -294,20 +336,6 @@ pub(crate) fn show(ctx: &egui::Context, state: &mut EditorState, info: &FrameInf
     state.checkpoint();
 }
 
-fn fit_layout(ctx: &egui::Context, info: &FrameInfo) {
-    let [w, h] = info.surface_px;
-    if w == 0 || h == 0 || info.native_ppp <= 0.0 {
-        return;
-    }
-    let target = (w as f32 / DESIGN_W)
-        .min(h as f32 / DESIGN_H)
-        .clamp(0.5, 4.0);
-    let zoom = target / info.native_ppp;
-    if (ctx.zoom_factor() - zoom).abs() > 0.01 {
-        ctx.set_zoom_factor(zoom);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -348,6 +376,25 @@ mod tests {
             state.scene.node(copy).expect("exists").material.roughness,
             0.35
         );
+    }
+
+    #[test]
+    fn save_then_load_round_trips() {
+        let dir = std::env::temp_dir().join(format!("ainsoft-save-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("scene.ainsoft.json");
+        let mut state = EditorState::default();
+        state.add_cube();
+        state.save_scene_file(&path);
+        let mut loaded = EditorState::default();
+        loaded.load_scene_file(&path);
+        assert_eq!(loaded.scene, state.scene);
+        // A missing or damaged file leaves the scene untouched.
+        std::fs::write(&path, "not json").expect("write");
+        let before = loaded.scene.clone();
+        loaded.load_scene_file(&path);
+        assert_eq!(loaded.scene, before);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

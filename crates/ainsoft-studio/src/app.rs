@@ -5,6 +5,7 @@
 //! paced by vsync in `present`.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -19,6 +20,9 @@ use winit::window::{Window, WindowId};
 use crate::checker::{self, CheckerInfo};
 use crate::editor::{self, EditorState, FrameInfo};
 use crate::gpu::{Gpu, CLEAR_COLOR};
+
+/// File name of the saved scene inside the app's data folder.
+const SCENE_FILE: &str = "scene.ainsoft.json";
 
 pub(crate) struct App {
     window: Option<Arc<Window>>,
@@ -39,10 +43,24 @@ pub(crate) struct App {
     object_ids: Vec<ainsoft_core::NodeId>,
     /// 3D viewport in physical pixels (x, y, w, h).
     viewport_px: (f32, f32, f32, f32),
+    /// Where the Save button writes the scene (None: no writable folder).
+    scene_path: Option<PathBuf>,
 }
 
 impl Default for App {
     fn default() -> Self {
+        Self::new(None)
+    }
+}
+
+impl App {
+    /// `data_dir` is the app's writable folder; the scene is stored in it.
+    pub(crate) fn new(data_dir: Option<PathBuf>) -> Self {
+        let scene_path = data_dir.map(|dir| dir.join(SCENE_FILE));
+        let mut editor = EditorState::default();
+        if let Some(path) = &scene_path {
+            editor.load_scene_file(path);
+        }
         Self {
             window: None,
             gpu: None,
@@ -51,7 +69,7 @@ impl Default for App {
             fps: FpsCounter::new(),
             last_frame: Instant::now(),
             camera: OrbitCamera::starter(),
-            editor: EditorState::default(),
+            editor,
             touches: HashMap::new(),
             touch_start: HashMap::new(),
             gizmo_drag: None,
@@ -60,6 +78,7 @@ impl Default for App {
             cursor: (0.0, 0.0),
             object_ids: Vec::new(),
             viewport_px: (0.0, 0.0, 1.0, 1.0),
+            scene_path,
         }
     }
 }
@@ -118,6 +137,12 @@ impl App {
                 checker::show(ctx, &info);
             }
         });
+        if std::mem::take(&mut self.editor.save_requested) {
+            match &self.scene_path {
+                Some(path) => self.editor.save_scene_file(path),
+                None => log::warn!("save requested but no writable folder is available"),
+            }
+        }
         // Dynamic objects: every visible node except Ground is a
         // renderer object; kind from its name (Cube/Sphere/Cylinder,
         // copies included). Add/duplicate/delete show immediately.
@@ -529,16 +554,14 @@ impl ApplicationHandler for App {
                 };
                 self.camera.zoom(1.0 + lines * 0.1);
             }
-            WindowEvent::RedrawRequested => {
-                // No GPU means suspended (or init failed): stop the loop
-                // instead of spinning the CPU. `resumed` restarts it.
-                if self.gpu.is_some() {
-                    self.render();
-                    // Continuous redraw: this is the frame loop. Vsync
-                    // in present() paces it to the display refresh.
-                    if let Some(window) = &self.window {
-                        window.request_redraw();
-                    }
+            // No GPU means suspended (or init failed): stop the loop
+            // instead of spinning the CPU. `resumed` restarts it.
+            WindowEvent::RedrawRequested if self.gpu.is_some() => {
+                self.render();
+                // Continuous redraw: this is the frame loop. Vsync
+                // in present() paces it to the display refresh.
+                if let Some(window) = &self.window {
+                    window.request_redraw();
                 }
             }
             _ => {}

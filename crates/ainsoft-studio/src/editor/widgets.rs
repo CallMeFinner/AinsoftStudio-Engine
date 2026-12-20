@@ -194,24 +194,52 @@ pub(crate) fn icon_button(
     resp
 }
 
-/// Rounded text field with a leading icon. Fills the available width.
-pub(crate) fn search_field(ui: &mut Ui, text: &mut String, hint: &str, icon: Icon) {
-    field_frame().inner_margin(4.0).show(ui, |ui| {
-        ui.set_min_width(ui.available_width());
-        ui.set_height(24.0);
-        ui.horizontal_centered(|ui| {
-            let (r, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
-            icon.paint(ui.painter(), r.center(), 18.0, theme::MUTED);
-            ui.add(
-                egui::TextEdit::singleline(text)
-                    .hint_text(hint)
-                    .font(FontId::proportional(14.0))
-                    .margin(egui::vec2(2.0, 4.0))
-                    .frame(egui::Frame::NONE)
-                    .desired_width(f32::INFINITY),
-            );
-        });
-    });
+/// Rounded text field with a leading icon. Fills the available width and
+/// is exactly `height` tall.
+///
+/// Everything is laid out from one fixed rectangle. egui's `TextEdit`
+/// enforces the theme's `interact_size` as a minimum height, so letting it
+/// size itself inside a smaller frame made the text overflow and sit off
+/// centre. Here the edit area is pinned to the field's inner height and its
+/// text is centered vertically inside it.
+pub(crate) fn search_field(
+    ui: &mut Ui,
+    text: &mut String,
+    hint: &str,
+    icon: Icon,
+    height: f32,
+) -> Response {
+    let width = ui.available_width().max(60.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(rect, 8.0, theme::FIELD_BG);
+    p.rect_stroke(rect, 8.0, Stroke::new(1.0, theme::LINE), StrokeKind::Inside);
+    icon.paint(
+        p,
+        pos2(rect.left() + 20.0, rect.center().y),
+        18.0,
+        theme::MUTED,
+    );
+
+    let edit_rect = egui::Rect::from_min_max(
+        pos2(rect.left() + 36.0, rect.top() + 1.0),
+        pos2(rect.right() - 8.0, rect.bottom() - 1.0),
+    );
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(edit_rect)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    child.spacing_mut().interact_size = edit_rect.size();
+    child.add_sized(
+        edit_rect.size(),
+        egui::TextEdit::singleline(text)
+            .hint_text(RichText::new(hint).color(theme::MUTED))
+            .font(FontId::proportional(14.0))
+            .margin(egui::Margin::ZERO)
+            .align(Align2::LEFT_CENTER)
+            .frame(egui::Frame::NONE),
+    )
 }
 
 /// Tab with an accent underline when selected (Explorer / Files).
@@ -435,4 +463,37 @@ pub(crate) fn section(
 pub(crate) fn separator(ui: &mut Ui, height: f32) {
     let (r, _) = ui.allocate_exact_size(vec2(1.0, height), Sense::hover());
     ui.painter().rect_filled(r, 0.0, theme::LINE);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The text area must stay inside the field and be centered on it,
+    /// whatever the theme's minimum interactive height is.
+    #[test]
+    fn search_field_text_area_is_centered() {
+        let ctx = egui::Context::default();
+        theme::apply_once(&ctx);
+        for height in [34.0_f32, 38.0] {
+            let mut text = String::new();
+            let mut checked = false;
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let top = ui.cursor().min.y;
+                    let resp = search_field(ui, &mut text, "Search...", Icon::Search, height);
+                    let center = top + height / 2.0;
+                    assert!(
+                        (resp.rect.center().y - center).abs() < 0.5,
+                        "text area center {} != field center {center}",
+                        resp.rect.center().y
+                    );
+                    assert!(resp.rect.height() <= height, "text area taller than field");
+                    checked = true;
+                });
+            });
+            out.textures_delta.clear();
+            assert!(checked);
+        }
+    }
 }
