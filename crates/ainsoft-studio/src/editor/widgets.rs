@@ -395,11 +395,11 @@ pub(crate) fn slider_row(ui: &mut Ui, label: &str, value: &mut f32, enabled: boo
     let mut changed = false;
     ui.horizontal(|ui| {
         ui.add_sized(
-            [76.0, 32.0],
-            egui::Label::new(RichText::new(label).size(15.0)),
+            [84.0, 32.0],
+            egui::Label::new(RichText::new(label).size(14.0)),
         );
         let gap = ui.spacing().item_spacing.x;
-        let width = (ui.available_width() - 52.0 - gap).max(40.0);
+        let width = (ui.available_width() - 52.0 - gap * 2.0).max(40.0);
         changed = slider(ui, value, width, enabled);
         let (r, _) = ui.allocate_exact_size(vec2(52.0, 32.0), Sense::hover());
         let p = ui.painter();
@@ -490,6 +490,22 @@ pub(crate) fn vertical_tab(ui: &mut Ui, name: &str) -> bool {
     let mut shape = egui::epaint::TextShape::new(rect.center(), galley, theme::TEXT);
     shape.angle = -std::f32::consts::FRAC_PI_2;
     ui.painter().add(shape);
+    response.clicked()
+}
+
+/// Drawn X close button (font has no ✕ glyph, it showed as tofu).
+pub(crate) fn close_button(ui: &mut Ui) -> bool {
+    let (rect, response) = ui.allocate_exact_size(vec2(32.0, 32.0), egui::Sense::click());
+    if response.hovered() {
+        ui.painter().rect_filled(rect, 8.0, theme::PANEL_2);
+    }
+    let c = rect.center();
+    let s = 6.0;
+    let stroke = Stroke::new(1.8, theme::TEXT);
+    ui.painter()
+        .line_segment([c + vec2(-s, -s), c + vec2(s, s)], stroke);
+    ui.painter()
+        .line_segment([c + vec2(s, -s), c + vec2(-s, s)], stroke);
     response.clicked()
 }
 
