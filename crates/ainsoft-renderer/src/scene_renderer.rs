@@ -581,11 +581,32 @@ impl SceneRenderer {
                 }
                 GizmoMode::Move => {
                     push_thick_line(&mut gizmo, c, tip, arrow_color, eye, 0.0);
-                    for side in [Vec3::AXES[(axis + 1) % 3], Vec3::AXES[(axis + 2) % 3]] {
-                        for sign in [1.0, -1.0] {
-                            let base = tip - Vec3::AXES[axis] * 0.18 + side * sign * 0.07;
-                            push_thick_line(&mut gizmo, tip, base, arrow_color, eye, 0.0);
-                        }
+                    // Box handle at the end point.
+                    let h = 0.07;
+                    let corners: Vec<Vec3> = (0..8)
+                        .map(|i| {
+                            tip + Vec3::new(
+                                if i & 1 == 0 { -h } else { h },
+                                if i & 2 == 0 { -h } else { h },
+                                if i & 4 == 0 { -h } else { h },
+                            )
+                        })
+                        .collect();
+                    for (a, b) in [
+                        (0, 1),
+                        (1, 3),
+                        (3, 2),
+                        (2, 0),
+                        (4, 5),
+                        (5, 7),
+                        (7, 6),
+                        (6, 4),
+                        (0, 4),
+                        (1, 5),
+                        (2, 6),
+                        (3, 7),
+                    ] {
+                        push_thick_line(&mut gizmo, corners[a], corners[b], arrow_color, eye, 0.0);
                     }
                 }
             }
