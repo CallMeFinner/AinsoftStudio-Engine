@@ -177,6 +177,15 @@ impl Scene {
         // so clamp them here, the same way editor input is clamped.
         for node in &mut self.nodes {
             node.material = std::mem::take(&mut node.material).sanitized();
+            // A saved scale of 129 made the cylinder fill the viewport
+            // and broke picking; clamp transforms on load too.
+            node.transform.scale = node
+                .transform
+                .scale
+                .clamp(glam::Vec3::splat(0.1), glam::Vec3::splat(10.0));
+            if !node.transform.position.is_finite() {
+                node.transform.position = glam::Vec3::ZERO;
+            }
         }
         // A parent cycle leaves nodes unreachable from the root list.
         // Following parents from any node must end within `len` steps.

@@ -89,7 +89,7 @@ fn content(ui: &mut egui::Ui, st: &mut EditorState) {
             }
 
             let mut scale = node.transform.scale.to_array();
-            if widgets::vec3_row(ui, "Scale", &mut scale, 0.01, Some(0.001..=1000.0)) {
+            if widgets::vec3_row(ui, "Scale", &mut scale, 0.01, Some(0.1..=10.0)) {
                 node.transform.scale = scale.into();
             }
         });
