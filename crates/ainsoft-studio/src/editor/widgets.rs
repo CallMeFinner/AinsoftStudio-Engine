@@ -278,21 +278,13 @@ pub(crate) fn axis_field(
     let color = theme::AXIS[axis];
     let letter = ["X", "Y", "Z"][axis];
     let mut changed = false;
-    // Frame = 3 px margin + 1 px stroke per side, so the field is exactly `width`.
-    let inner = (width - 8.0).max(36.0);
-    field_frame().inner_margin(3.0).show(ui, |ui| {
-        ui.set_min_width(inner);
-        ui.set_max_width(inner);
-        ui.spacing_mut().item_spacing.x = 2.0;
-        // Compact spacing so DragValue does not inherit the theme's wide
-        // button padding (12 px/side) and min interact width (40 px), which
-        // pushed the 3 axis fields wider than the 360 px inspector panel.
-        ui.spacing_mut().button_padding = vec2(2.0, 2.0);
-        ui.spacing_mut().interact_size = vec2(0.0, 24.0);
-        let drag_width = (inner - 18.0 - 2.0).max(16.0);
-        ui.spacing_mut().text_edit_width = drag_width;
+    // Frame = 4 px margin + 1 px stroke per side, so the field is exactly `width`.
+    let inner = (width - 10.0).max(36.0);
+    field_frame().inner_margin(4.0).show(ui, |ui| {
+        ui.set_width(inner);
+        ui.spacing_mut().item_spacing.x = 4.0;
         ui.horizontal(|ui| {
-            let (r, _) = ui.allocate_exact_size(vec2(18.0, 24.0), Sense::hover());
+            let (r, _) = ui.allocate_exact_size(vec2(20.0, 24.0), Sense::hover());
             let p = ui.painter();
             p.rect_filled(r, 5.0, color.linear_multiply(0.18));
             p.rect_stroke(
@@ -333,6 +325,7 @@ pub(crate) fn axis_field(
             if let Some(range) = range {
                 drag = drag.range(range);
             }
+            let drag_width = (inner - 20.0 - 4.0).max(16.0);
             changed = ui.add_sized([drag_width, 24.0], drag).changed();
         });
     });
@@ -349,15 +342,12 @@ pub(crate) fn vec3_row(
 ) -> bool {
     let mut changed = false;
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
         ui.add_sized(
-            [66.0, 38.0],
+            [70.0, 38.0],
             egui::Label::new(RichText::new(label).size(15.0)),
         );
         let gap = ui.spacing().item_spacing.x;
-        let width = ((ui.available_width() - 2.0 * gap) / 3.0)
-            .floor()
-            .max(44.0);
+        let width = ((ui.available_width() - 2.0 * gap) / 3.0).floor();
         for (i, value) in v.iter_mut().enumerate() {
             changed |= axis_field(ui, i, value, width, speed, range.clone());
         }
