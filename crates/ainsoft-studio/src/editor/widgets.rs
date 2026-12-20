@@ -247,10 +247,13 @@ pub(crate) fn axis_field(
     let color = theme::AXIS[axis];
     let letter = ["X", "Y", "Z"][axis];
     let mut changed = false;
-    field_frame().inner_margin(5.0).show(ui, |ui| {
-        ui.set_width((width - 12.0).max(40.0));
+    // Frame = 4 px margin + 1 px stroke per side, so the field is exactly `width`.
+    let inner = (width - 10.0).max(36.0);
+    field_frame().inner_margin(4.0).show(ui, |ui| {
+        ui.set_width(inner);
+        ui.spacing_mut().item_spacing.x = 4.0;
         ui.horizontal(|ui| {
-            let (r, _) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::hover());
+            let (r, _) = ui.allocate_exact_size(vec2(20.0, 24.0), Sense::hover());
             let p = ui.painter();
             p.rect_filled(r, 5.0, color.linear_multiply(0.18));
             p.rect_stroke(
@@ -277,11 +280,22 @@ pub(crate) fn axis_field(
                 w.weak_bg_fill = Color32::TRANSPARENT;
                 w.bg_stroke = Stroke::NONE;
             }
-            let mut drag = egui::DragValue::new(value).speed(speed).fixed_decimals(1);
+            let mut drag = egui::DragValue::new(value)
+                .speed(speed)
+                .fixed_decimals(1)
+                .custom_formatter(|n, _| {
+                    let text = format!("{n:.1}");
+                    if text == "-0.0" {
+                        "0.0".to_owned()
+                    } else {
+                        text
+                    }
+                });
             if let Some(range) = range {
                 drag = drag.range(range);
             }
-            changed = ui.add(drag).changed();
+            let drag_width = (inner - 20.0 - 4.0).max(16.0);
+            changed = ui.add_sized([drag_width, 24.0], drag).changed();
         });
     });
     changed
@@ -298,7 +312,7 @@ pub(crate) fn vec3_row(
     let mut changed = false;
     ui.horizontal(|ui| {
         ui.add_sized(
-            [76.0, 38.0],
+            [70.0, 38.0],
             egui::Label::new(RichText::new(label).size(15.0)),
         );
         let gap = ui.spacing().item_spacing.x;

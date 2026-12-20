@@ -68,7 +68,9 @@ pub const GIZMO_LENGTH: f32 = 0.75;
 /// the app on release builds, so every part is truncated to its cap.
 pub const MAX_OBJECTS: usize = 64;
 const OUTLINE_MAX_VERTICES: usize = 1536;
-const GIZMO_MAX_VERTICES: usize = 512;
+/// Rotate mode is the largest gizmo: 3 rings x CIRCLE_SEGMENTS thick lines.
+/// (It used to be 512, which cut the Z ring off: 3 * 32 * 6 = 576.)
+const GIZMO_MAX_VERTICES: usize = 3 * CIRCLE_SEGMENTS * VERTS_PER_THICK_LINE;
 const OVERLAY_MAX_VERTICES: usize = OUTLINE_MAX_VERTICES + GIZMO_MAX_VERTICES;
 const CIRCLE_SEGMENTS: usize = 32;
 const OUTLINE_PAD: f32 = 1.0; // exact object size (user rule)
@@ -76,6 +78,8 @@ const OUTLINE_PAD: f32 = 1.0; // exact object size (user rule)
 const PIXEL_PER_UNIT: f32 = 0.0010;
 /// Extra strands on each side of a line (2 gives 5 in total).
 const STRANDS: i32 = 1;
+/// Vertices one thick line emits: (2 * STRANDS + 1) strands, 2 vertices each.
+const VERTS_PER_THICK_LINE: usize = (2 * STRANDS as usize + 1) * 2;
 /// The outline is pulled this far toward the camera so it
 /// never z-fights with the surface it lies on.
 const OUTLINE_LIFT: f32 = 0.012;
@@ -678,4 +682,29 @@ fn line_pipeline(
         multiview_mask: None,
         cache: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gizmo_buffer_fits_three_full_rings() {
+        let ring = CIRCLE_SEGMENTS * VERTS_PER_THICK_LINE;
+        assert!(GIZMO_MAX_VERTICES >= 3 * ring);
+    }
+
+    #[test]
+    fn thick_line_vertex_count_matches_constant() {
+        let mut out = Vec::new();
+        push_thick_line(
+            &mut out,
+            Vec3::ZERO,
+            Vec3::X,
+            [1.0; 3],
+            Vec3::new(0.0, 2.0, 5.0),
+            0.0,
+        );
+        assert_eq!(out.len(), VERTS_PER_THICK_LINE);
+    }
 }
