@@ -16,6 +16,19 @@ enum Act {
 }
 
 pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
+    if !st.show_explorer {
+        egui::Panel::left("ainsoft_explorer_tab")
+            .exact_size(44.0)
+            .resizable(false)
+            .frame(widgets::gutter_frame())
+            .show(ui, |ui| {
+                ui.add_space(24.0);
+                if widgets::vertical_tab(ui, "Explorer") {
+                    st.show_explorer = true;
+                }
+            });
+        return;
+    }
     egui::Panel::left("ainsoft_explorer")
         .default_size(240.0)
         .size_range(180.0..=420.0)
@@ -35,6 +48,11 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
                             st.left_tab = tab;
                         }
                     }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("✕").clicked() {
+                            st.show_explorer = false;
+                        }
+                    });
                 });
                 let y = ui.min_rect().bottom();
                 ui.painter()
