@@ -14,15 +14,10 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
         .frame(widgets::gutter_frame())
         .show(ui, |ui| {
             widgets::panel_frame().show(ui, |ui| {
-                let avail = ui.available_size();
-                ui.set_min_size(avail);
-                ui.set_max_width(avail.x);
+                ui.set_min_size(ui.available_size());
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        ui.set_max_width(ui.available_width());
-                        content(ui, st);
-                    });
+                    .show(ui, |ui| content(ui, st));
             });
         });
 }
