@@ -43,6 +43,7 @@ pub struct SceneObject {
     pub half: Vec3,
     pub rotation: Quat,
     pub scale: Vec3,
+    pub tint: [f32; 3],
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -74,7 +75,7 @@ const OUTLINE_PAD: f32 = 1.0; // exact object size (user rule)
 /// Meters per pixel per meter of camera distance.
 const PIXEL_PER_UNIT: f32 = 0.0010;
 /// Extra strands on each side of a line (2 gives 5 in total).
-const STRANDS: i32 = 2;
+const STRANDS: i32 = 1;
 /// The outline is pulled this far toward the camera so it
 /// never z-fights with the surface it lies on.
 const OUTLINE_LIFT: f32 = 0.012;
@@ -532,6 +533,7 @@ fn starter_objects() -> Vec<SceneObject> {
             half: Vec3::splat(0.5),
             rotation: Quat::IDENTITY,
             scale: Vec3::ONE,
+            tint: [1.0, 1.0, 1.0],
         },
         SceneObject {
             kind: ObjectKind::Sphere,
@@ -539,6 +541,7 @@ fn starter_objects() -> Vec<SceneObject> {
             half: Vec3::splat(0.5),
             rotation: Quat::IDENTITY,
             scale: Vec3::ONE,
+            tint: [1.0, 1.0, 1.0],
         },
         SceneObject {
             kind: ObjectKind::Cylinder,
@@ -546,6 +549,7 @@ fn starter_objects() -> Vec<SceneObject> {
             half: Vec3::new(0.4, 0.5, 0.4),
             rotation: Quat::IDENTITY,
             scale: Vec3::ONE,
+            tint: [1.0, 1.0, 1.0],
         },
     ]
 }
@@ -568,7 +572,11 @@ fn build_scene(objects: &[SceneObject]) -> (Vec<Vertex>, Vec<u32>) {
                 position: (object.center
                     + object.rotation * (Vec3::from_array(vertex.position) * object.scale))
                     .to_array(),
-                color: vertex.color,
+                color: [
+                    vertex.color[0] * object.tint[0],
+                    vertex.color[1] * object.tint[1],
+                    vertex.color[2] * object.tint[2],
+                ],
             });
         }
         indices.extend(mesh.indices.iter().map(|i| i + base));

@@ -143,6 +143,11 @@ impl App {
                 half,
                 rotation: node.transform.rotation,
                 scale: node.transform.scale,
+                tint: [
+                    node.material.base_color[0].powf(2.2),
+                    node.material.base_color[1].powf(2.2),
+                    node.material.base_color[2].powf(2.2),
+                ],
             });
             ids.push(node.id);
         }

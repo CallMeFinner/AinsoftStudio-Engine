@@ -221,7 +221,7 @@ impl EditorState {
         let id = self.scene.add_node(
             name,
             None,
-            Transform::from_position(Vec3::new(0.0, 0.5, 0.0)),
+            Transform::from_position(Vec3::new(self.scene.nodes().len() as f32 * 0.3, 0.5, 0.0)),
         );
         self.selected = Some(id);
     }
