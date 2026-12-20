@@ -32,7 +32,7 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
         .resizable(true)
         .frame(widgets::gutter_frame())
         .show(ui, |ui| {
-            widgets::drag_handle(ui, ui.max_rect().left());
+            widgets::drag_handle(ui, ui.max_rect().left() + 6.0);
             widgets::panel_frame().show(ui, |ui| {
                 ui.set_min_size(ui.available_size());
                 egui::ScrollArea::vertical()
