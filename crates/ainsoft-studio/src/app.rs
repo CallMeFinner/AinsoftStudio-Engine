@@ -420,10 +420,16 @@ impl ApplicationHandler for App {
                                 ) {
                                     self.gizmo_drag = Some((touch.id, axis));
                                 } else if self.editor.tool == editor::Tool::Rotate
-                                    && self.editor.selected.is_some()
+                                    && gpu.scene.selected_hit(
+                                        &self.camera,
+                                        pos.0 as f32,
+                                        pos.1 as f32,
+                                        width,
+                                        height,
+                                    )
                                 {
-                                    // Rotate tool: viewport drag turns the
-                                    // object, never the camera/layout grid.
+                                    // Drag on object spins it; drag on empty
+                                    // space still orbits the camera.
                                     self.free_drag = Some(touch.id);
                                 }
                             }
@@ -539,7 +545,7 @@ impl ApplicationHandler for App {
                                             .sqrt()
                                     })
                                     .unwrap_or(0.0);
-                                if moved > 10.0 && self.editor.tool != editor::Tool::Rotate {
+                                if moved > 10.0 {
                                     self.camera.orbit(
                                         (pos.0 - previous.0) as f32,
                                         (pos.1 - previous.1) as f32,
