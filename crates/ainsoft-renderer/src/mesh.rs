@@ -11,12 +11,16 @@ pub struct Vertex {
     pub color: [f32; 3],
 }
 
-const GREEN: [f32; 3] = [0.35, 0.95, 0.25];
-const ORANGE: [f32; 3] = [0.98, 0.45, 0.10];
-const RED: [f32; 3] = [0.90, 0.15, 0.15];
-const BLUE: [f32; 3] = [0.20, 0.45, 0.95];
-const YELLOW: [f32; 3] = [0.95, 0.85, 0.25];
-const PURPLE: [f32; 3] = [0.60, 0.35, 0.90];
+/// Face colors, authored in sRGB and stored linear: the GPU
+/// sRGB-encodes the surface, so linear vertex colors are what
+/// make the authored color appear. Values precomputed with the
+/// sRGB transfer function, e.g. GREEN = sRGB(0.35, 0.95, 0.25).
+const GREEN: [f32; 3] = [0.1005, 0.8900, 0.0509];
+const ORANGE: [f32; 3] = [0.9551, 0.1706, 0.0100];
+const RED: [f32; 3] = [0.7874, 0.0196, 0.0196];
+const BLUE: [f32; 3] = [0.0331, 0.1706, 0.8900];
+const YELLOW: [f32; 3] = [0.8900, 0.6921, 0.0509];
+const PURPLE: [f32; 3] = [0.3185, 0.1005, 0.7874];
 
 /// Unit cube centered on origin, one color per face:
 /// +Z green, -Z orange, +X red, -X blue, +Y yellow, -Y purple.
@@ -74,6 +78,14 @@ pub fn cube_indices() -> [u16; 36] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn face_colors_are_linear_not_srgb() {
+        // sRGB 0.95 must darken to roughly 0.89 linear; if this
+        // regresses to identity the cube washes out on device.
+        assert!((GREEN[1] - 0.89).abs() < 0.02);
+        const { assert!(GREEN[1] < 0.95) };
+    }
 
     #[test]
     fn cube_has_24_vertices_and_36_indices() {
