@@ -36,6 +36,8 @@ pub(crate) struct App {
     touches: HashMap<u64, (f64, f64)>,
     touch_start: HashMap<u64, ((f64, f64), Instant)>,
     gizmo_drag: Option<(u64, usize)>,
+    /// Touch that is spinning the selected object directly (Rotate tool).
+    free_drag: Option<u64>,
     pinch_distance: Option<f64>,
     mouse_drag: Option<(f64, f64)>,
     cursor: (f64, f64),
@@ -73,6 +75,7 @@ impl App {
             touches: HashMap::new(),
             touch_start: HashMap::new(),
             gizmo_drag: None,
+            free_drag: None,
             pinch_distance: None,
             mouse_drag: None,
             cursor: (0.0, 0.0),
@@ -96,6 +99,14 @@ impl App {
         let now = Instant::now();
         self.fps.tick(now.duration_since(self.last_frame));
         self.last_frame = now;
+
+        let window_size = window.inner_size();
+        if window_size.width > 0
+            && window_size.height > 0
+            && (window_size.width != gpu.config.width || window_size.height != gpu.config.height)
+        {
+            gpu.resize(window_size.width, window_size.height);
+        }
 
         let window_size = window.inner_size();
         if window_size.width > 0
@@ -353,6 +364,7 @@ impl ApplicationHandler for App {
         self.gizmo_drag = None;
         self.pinch_distance = None;
         self.mouse_drag = None;
+        self.free_drag = None;
     }
 
     fn window_event(
@@ -407,13 +419,44 @@ impl ApplicationHandler for App {
                                     height,
                                 ) {
                                     self.gizmo_drag = Some((touch.id, axis));
+                                } else if self.editor.tool == editor::Tool::Rotate
+                                    && gpu.scene.selected_hit(
+                                        &self.camera,
+                                        pos.0 as f32,
+                                        pos.1 as f32,
+                                        width,
+                                        height,
+                                    )
+                                {
+                                    self.free_drag = Some(touch.id);
                                 }
                             }
                         }
                     }
                     TouchPhase::Moved => {
                         if let Some(previous) = self.touches.insert(touch.id, pos) {
-                            if let Some((drag_id, axis)) = self.gizmo_drag {
+                            if self.free_drag == Some(touch.id) {
+                                if self.touches.len() == 1 {
+                                    let dx = (pos.0 - previous.0) as f32;
+                                    let dy = (pos.1 - previous.1) as f32;
+                                    if let Some(gpu) = self.gpu.as_mut() {
+                                        gpu.scene.rotate_selected_free(&self.camera, dx, dy);
+                                        if let Some((center, rotation, scale)) =
+                                            gpu.scene.selected_transform()
+                                        {
+                                            if let Some(node) = self
+                                                .editor
+                                                .selected
+                                                .and_then(|id| self.editor.scene.node_mut(id))
+                                            {
+                                                node.transform.position = center;
+                                                node.transform.rotation = rotation;
+                                                node.transform.scale = scale;
+                                            }
+                                        }
+                                    }
+                                }
+                            } else if let Some((drag_id, axis)) = self.gizmo_drag {
                                 if drag_id == touch.id && self.touches.len() == 1 {
                                     let center = self
                                         .gpu
@@ -439,14 +482,17 @@ impl ApplicationHandler for App {
                                         }
                                     };
                                     let amount = if self.editor.tool == editor::Tool::Rotate {
-                                        ainsoft_renderer::picking::rotate_angle(
+                                        ainsoft_renderer::picking::rotate_drag(
                                             &self.camera,
                                             center,
                                             axis,
-                                            (previous.0 as f32, previous.1 as f32),
+                                            ainsoft_renderer::scene_renderer::GIZMO_LENGTH,
                                             (pos.0 as f32, pos.1 as f32),
-                                            width,
-                                            height,
+                                            (
+                                                (pos.0 - previous.0) as f32,
+                                                (pos.1 - previous.1) as f32,
+                                            ),
+                                            (width, height),
                                         )
                                     } else {
                                         ainsoft_renderer::picking::axis_drag_amount_dir(
@@ -518,6 +564,9 @@ impl ApplicationHandler for App {
                         }
                     }
                     TouchPhase::Ended | TouchPhase::Cancelled => {
+                        if self.free_drag == Some(touch.id) {
+                            self.free_drag = None;
+                        }
                         self.touches.remove(&touch.id);
                         self.pinch_distance = None;
                         let was_gizmo = self

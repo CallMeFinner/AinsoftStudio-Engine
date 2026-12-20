@@ -187,6 +187,88 @@ pub fn axis_drag_amount(
     axis_drag_amount_dir(camera, center, Vec3::AXES[axis], drag_pixels, width, height)
 }
 
+/// Rotation (radians about +axis) for a finger drag on a rotate ring.
+///
+/// The finger is matched to the nearest point on the ring, and its drag is
+/// projected onto the ring's on-screen tangent there. Unlike intersecting
+/// the ring plane, this works at every camera angle (even edge-on rings)
+/// and the object turns the way the finger moves.
+pub fn rotate_drag(
+    camera: &OrbitCamera,
+    center: Vec3,
+    axis: usize,
+    radius: f32,
+    pos: (f32, f32),
+    drag: (f32, f32),
+    view: (f32, f32),
+) -> f32 {
+    let (width, height) = view;
+    let aspect = (width / height.max(1.0)).max(0.01);
+    let vp = camera.view_projection(aspect);
+    let project = |point: Vec3| -> Option<glam::Vec2> {
+        let clip = vp * point.extend(1.0);
+        if clip.w <= 1e-6 {
+            return None;
+        }
+        let ndc = clip.truncate() / clip.w;
+        Some(glam::Vec2::new(
+            (ndc.x + 1.0) * 0.5 * width,
+            (1.0 - ndc.y) * 0.5 * height,
+        ))
+    };
+    let u = Vec3::AXES[(axis + 1) % 3];
+    let v = Vec3::AXES[(axis + 2) % 3];
+    let ring = |a: f32| center + (u * a.cos() + v * a.sin()) * radius;
+
+    // Ring point nearest the finger.
+    let finger = glam::Vec2::new(pos.0, pos.1);
+    let mut best: Option<(f32, f32)> = None;
+    for i in 0..64 {
+        let a = i as f32 / 64.0 * std::f32::consts::TAU;
+        if let Some(screen) = project(ring(a)) {
+            let d = screen.distance(finger);
+            if best.is_none_or(|(_, best_d)| d < best_d) {
+                best = Some((a, d));
+            }
+        }
+    }
+    let Some((angle, _)) = best else {
+        return 0.0;
+    };
+
+    // Screen motion per radian of rotation at that point.
+    const STEP: f32 = 0.05;
+    let (Some(s0), Some(s1)) = (project(ring(angle)), project(ring(angle + STEP))) else {
+        return 0.0;
+    };
+    let tangent = s1 - s0;
+    let tangent_dir = tangent.normalize_or_zero();
+    if tangent_dir == glam::Vec2::ZERO {
+        return 0.0;
+    }
+
+    // Floor the speed so an edge-on ring cannot spin the object wildly:
+    // never faster than 2x the face-on feel.
+    let forward = (camera.target - camera.position()).normalize_or_zero();
+    let mut right = forward.cross(Vec3::Y).normalize_or_zero();
+    if right == Vec3::ZERO {
+        right = Vec3::X;
+    }
+    let nominal = match (project(center), project(center + right * radius)) {
+        (Some(a), Some(b)) => (b - a).length(),
+        _ => 100.0,
+    };
+    let px_per_rad = (tangent.length() / STEP).max(nominal * 0.5).max(1.0);
+
+    let along = glam::Vec2::new(drag.0, drag.1).dot(tangent_dir);
+    let radians = along / px_per_rad;
+    if radians.is_finite() {
+        radians
+    } else {
+        0.0
+    }
+}
+
 /// Like `axis_drag_amount`, along any unit world direction
 /// (e.g. an object's rotated local axis).
 pub fn axis_drag_amount_dir(

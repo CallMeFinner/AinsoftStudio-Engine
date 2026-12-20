@@ -384,6 +384,57 @@ impl SceneRenderer {
         }
     }
 
+    /// True when a touch at screen pixels lands on the selected object.
+    pub fn selected_hit(
+        &self,
+        camera: &OrbitCamera,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+    ) -> bool {
+        let Some(object) = self.selected.and_then(|i| self.objects.get(i)) else {
+            return false;
+        };
+        let (origin, dir) = crate::picking::screen_ray(camera, x, y, width, height);
+        crate::picking::ray_obb(
+            origin,
+            dir,
+            object.center,
+            object.half,
+            object.rotation,
+            object.scale,
+        )
+        .is_some()
+    }
+
+    /// Rotate the selected object by a world-space quaternion.
+    pub fn rotate_selected_by(&mut self, delta: Quat) {
+        if !delta.is_finite() {
+            return;
+        }
+        if let Some(object) = self.selected.and_then(|i| self.objects.get_mut(i)) {
+            object.rotation = (delta * object.rotation).normalize();
+            self.scene_dirty = true;
+        }
+    }
+
+    /// Trackball-style turn from a finger drag on the object: sideways
+    /// spins it around world Y, up/down around the camera's right axis.
+    pub fn rotate_selected_free(&mut self, camera: &OrbitCamera, dx: f32, dy: f32) {
+        if !dx.is_finite() || !dy.is_finite() {
+            return;
+        }
+        let forward = (camera.target - camera.position()).normalize_or_zero();
+        let mut right = forward.cross(Vec3::Y).normalize_or_zero();
+        if right == Vec3::ZERO {
+            right = Vec3::X;
+        }
+        let yaw = Quat::from_axis_angle(Vec3::Y, (dx * 0.01).clamp(-0.6, 0.6));
+        let pitch = Quat::from_axis_angle(right, (dy * 0.01).clamp(-0.6, 0.6));
+        self.rotate_selected_by(pitch * yaw);
+    }
+
     pub fn scale_selected(&mut self, axis: usize, amount: f32) {
         if axis > 2 || !amount.is_finite() {
             return;
