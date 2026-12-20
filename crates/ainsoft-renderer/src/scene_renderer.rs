@@ -52,7 +52,7 @@ pub const GIZMO_LENGTH: f32 = 1.0;
 
 /// Overlay buffer capacity; uploads truncate to this so extra
 /// gizmo detail can never overflow into a panic-abort.
-const OVERLAY_MAX_VERTICES: usize = 256;
+const OVERLAY_MAX_VERTICES: usize = 512;
 
 impl SceneRenderer {
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
@@ -225,7 +225,7 @@ impl SceneRenderer {
             queue.write_buffer(&self.vertex_buffer, 0, bytemuck::cast_slice(&vertices));
             self.scene_dirty = false;
         }
-        let mut overlay = self.overlay_vertices();
+        let mut overlay = self.overlay_vertices(camera.position());
         overlay.truncate(OVERLAY_MAX_VERTICES);
         self.overlay_count = overlay.len() as u32;
         if !overlay.is_empty() {
@@ -281,16 +281,33 @@ impl SceneRenderer {
         }
     }
 
-    fn overlay_vertices(&self) -> Vec<Vertex> {
+    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &self.bind_group, &[]);
+        pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
+        // MeshData indices are u32; reading them as Uint16 would
+        // split each index into two garbage halves.
+        pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+        pass.draw_indexed(0..self.index_count, 0, 0..1);
+        pass.set_pipeline(&self.grid_pipeline);
+        pass.set_vertex_buffer(0, self.grid_buffer.slice(..));
+        pass.draw(0..self.grid_count, 0..1);
+        if self.overlay_count > 0 {
+            pass.set_vertex_buffer(0, self.overlay_buffer.slice(..));
+            pass.draw(0..self.overlay_count, 0..1);
+        }
+    }
+
+    fn overlay_vertices(&self, eye: Vec3) -> Vec<Vertex> {
         let Some(object) = self.selected.and_then(|i| self.objects.get(i)) else {
             return Vec::new();
         };
         let mut vertices = Vec::new();
-        let orange = [0.9551, 0.1706, 0.0100];
-        // Shape-specific outline, exact object size (user
-        // rule): box for cube, three circles for sphere,
-        // two rings plus four verticals for cylinder.
-        let (c, h) = (object.center, object.half);
+        // Exact object size (user rule), white so it reads
+        // against every primitive color.
+        let c = object.center;
+        let h = object.half;
+        let color = OUTLINE_COLOR;
         match object.kind {
             ObjectKind::Cube => {
                 let corner =
@@ -310,77 +327,51 @@ impl SceneRenderer {
                     ((1., 1., -1.), (1., 1., 1.)),
                 ];
                 for (a, b) in edges {
-                    push_line(
+                    push_thick_line(
                         &mut vertices,
                         corner(a.0, a.1, a.2),
                         corner(b.0, b.1, b.2),
-                        orange,
+                        color,
+                        eye,
                     );
                 }
             }
             ObjectKind::Sphere => {
-                let (x, y, z) = (Vec3::X * h.x, Vec3::Y * h.y, Vec3::Z * h.z);
-                push_ellipse(&mut vertices, c, x, y, orange);
-                push_ellipse(&mut vertices, c, x, z, orange);
-                push_ellipse(&mut vertices, c, y, z, orange);
+                // One circle facing the camera: the silhouette.
+                let view = (eye - c).normalize_or_zero();
+                let mut u = view.cross(Vec3::Y);
+                if u.length_squared() < 1e-6 {
+                    u = view.cross(Vec3::X);
+                }
+                let u = u.normalize_or_zero();
+                let v = view.cross(u).normalize_or_zero();
+                push_ellipse(&mut vertices, c, u * h.x, v * h.x, color, eye);
             }
             ObjectKind::Cylinder => {
                 let (x, z) = (Vec3::X * h.x, Vec3::Z * h.z);
                 let top = c + Vec3::Y * h.y;
                 let bottom = c - Vec3::Y * h.y;
-                push_ellipse(&mut vertices, top, x, z, orange);
-                push_ellipse(&mut vertices, bottom, x, z, orange);
-                for (dx, dz) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
-                    let offset = x * dx + z * dz;
-                    push_line(&mut vertices, top + offset, bottom + offset, orange);
+                push_ellipse(&mut vertices, top, x, z, color, eye);
+                push_ellipse(&mut vertices, bottom, x, z, color, eye);
+                for offset in [x, -x, z, -z] {
+                    push_thick_line(&mut vertices, top + offset, bottom + offset, color, eye);
                 }
             }
         }
         // Gizmo arrows: shaft plus two head ticks per axis.
         let axis_colors = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.2, 1.0]];
-        for (axis, color) in axis_colors.iter().enumerate() {
-            let color = *color;
+        for (axis, arrow_color) in axis_colors.iter().enumerate() {
+            let arrow_color = *arrow_color;
             let tip = c + Vec3::AXES[axis] * GIZMO_LENGTH;
-            vertices.push(Vertex {
-                position: c.into(),
-                color,
-            });
-            vertices.push(Vertex {
-                position: tip.into(),
-                color,
-            });
+            push_thick_line(&mut vertices, c, tip, arrow_color, eye);
             for side in [Vec3::AXES[(axis + 1) % 3], Vec3::AXES[(axis + 2) % 3]] {
                 for sign in [1.0, -1.0] {
                     let base = tip - Vec3::AXES[axis] * 0.18 + side * sign * 0.07;
-                    vertices.push(Vertex {
-                        position: tip.into(),
-                        color,
-                    });
-                    vertices.push(Vertex {
-                        position: base.into(),
-                        color,
-                    });
+                    push_thick_line(&mut vertices, tip, base, arrow_color, eye);
                 }
             }
         }
         vertices
-    }
-
-    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
-        pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &self.bind_group, &[]);
-        pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
-        // MeshData indices are u32; reading them as Uint16 would
-        // split each index into two garbage halves.
-        pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-        pass.draw_indexed(0..self.index_count, 0, 0..1);
-        pass.set_pipeline(&self.grid_pipeline);
-        pass.set_vertex_buffer(0, self.grid_buffer.slice(..));
-        pass.draw(0..self.grid_count, 0..1);
-        if self.overlay_count > 0 {
-            pass.set_vertex_buffer(0, self.overlay_buffer.slice(..));
-            pass.draw(0..self.overlay_count, 0..1);
-        }
     }
 }
 
@@ -432,7 +423,10 @@ fn build_scene(objects: &[SceneObject]) -> (Vec<Vertex>, Vec<u32>) {
     (vertices, indices)
 }
 
-const CIRCLE_SEGMENTS: usize = 32;
+const CIRCLE_SEGMENTS: usize = 24;
+/// World size of one pixel per meter of camera distance.
+const PIXEL_PER_UNIT: f32 = 0.0012;
+const OUTLINE_COLOR: [f32; 3] = [1.0, 1.0, 1.0];
 
 fn push_line(out: &mut Vec<Vertex>, a: Vec3, b: Vec3, color: [f32; 3]) {
     out.push(Vertex {
@@ -445,13 +439,24 @@ fn push_line(out: &mut Vec<Vertex>, a: Vec3, b: Vec3, color: [f32; 3]) {
     });
 }
 
+/// Line as 3 parallel strands offset camera-sideways,
+/// about 3px thick (GPU lines are always 1px).
+fn push_thick_line(out: &mut Vec<Vertex>, a: Vec3, b: Vec3, color: [f32; 3], eye: Vec3) {
+    let to_eye = eye - (a + b) * 0.5;
+    let side = (b - a).cross(to_eye).normalize_or_zero();
+    let offset = side * (to_eye.length() * PIXEL_PER_UNIT);
+    for k in [-1.0, 0.0, 1.0] {
+        push_line(out, a + offset * k, b + offset * k, color);
+    }
+}
+
 /// Ellipse around `center`; `u` and `v` are the two semi-axes.
-fn push_ellipse(out: &mut Vec<Vertex>, center: Vec3, u: Vec3, v: Vec3, color: [f32; 3]) {
+fn push_ellipse(out: &mut Vec<Vertex>, center: Vec3, u: Vec3, v: Vec3, color: [f32; 3], eye: Vec3) {
     let point = |i: usize| {
         let angle = std::f32::consts::TAU * i as f32 / CIRCLE_SEGMENTS as f32;
         center + u * angle.cos() + v * angle.sin()
     };
     for i in 0..CIRCLE_SEGMENTS {
-        push_line(out, point(i), point(i + 1), color);
+        push_thick_line(out, point(i), point(i + 1), color, eye);
     }
 }
