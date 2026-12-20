@@ -19,36 +19,6 @@ Kotlin or Java code: entry is through NativeActivity, and the
 Gradle project exists only to package the native library into an
 APK.
 
-## Development status
-
-Development proceeds in gated steps. Each step must be verified on
-physical hardware before work on the next step begins. Current
-reference device: OPPO A3x (Adreno 610, Android 14).
-
-| Step | Scope | Status |
-|---|---|---|
-| 1 | Application shell, frame loop, diagnostics panel | Verified on device |
-| 2 | First rendered geometry (WGSL triangle) | Verified on device |
-| 3 | 3D cube, perspective camera, depth buffer | Implemented; device verification pending |
-| 4 | Touch camera controls (orbit, zoom) | Planned |
-| 5 | Viewport grid and primitive objects | Planned |
-| 6 | Object selection and transform gizmo | Planned |
-| 7 | Editor panels (hierarchy, inspector) | Planned |
-
-Subsequent work — materials and lighting, model import, scene
-save/load, physics, play mode, and on-device export — is sequenced
-after the editor foundation is complete.
-
-The diagnostics panel reports frame rate, frame time, graphics
-backend, GPU, resolution, build ABI, and Android API level. It is
-retained during development as the primary on-device verification
-tool.
-
-Known limitations at this stage: quality-tier resolution scaling
-and explicit backend selection are implemented as tested policy
-logic but are not yet wired to the render surface; the editor UI
-does not yet exist beyond the diagnostics panel.
-
 ## Repository layout
 
 | Path | Contents |
