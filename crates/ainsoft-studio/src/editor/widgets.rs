@@ -478,6 +478,21 @@ pub(crate) fn drag_handle(ui: &Ui, x: f32) {
     ui.painter().rect_filled(pill, 3.0, theme::LINE_2);
 }
 
+/// Thin vertical strip with rotated panel name; click reopens.
+pub(crate) fn vertical_tab(ui: &mut Ui, name: &str) -> bool {
+    let (rect, response) = ui.allocate_exact_size(vec2(36.0, 150.0), egui::Sense::click());
+    ui.painter().rect_filled(rect, 8.0, theme::PANEL_2);
+    let galley = ui.painter().layout_no_wrap(
+        name.to_owned(),
+        egui::FontId::proportional(14.0),
+        theme::TEXT,
+    );
+    let mut shape = egui::epaint::TextShape::new(rect.center(), galley, theme::TEXT);
+    shape.angle = -std::f32::consts::FRAC_PI_2;
+    ui.painter().add(shape);
+    response.clicked()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
