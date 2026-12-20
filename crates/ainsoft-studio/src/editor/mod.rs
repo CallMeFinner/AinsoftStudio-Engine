@@ -112,6 +112,10 @@ pub(crate) struct EditorState {
     pub(crate) open_transform: bool,
     pub(crate) open_material: bool,
     pub(crate) open_mesh: bool,
+    undo_stack: Vec<Scene>,
+    redo_stack: Vec<Scene>,
+    last_seen: Scene,
+    last_checkpoint: std::time::Instant,
 }
 
 impl Default for EditorState {
@@ -139,6 +143,10 @@ impl Default for EditorState {
             open_transform: true,
             open_material: true,
             open_mesh: false,
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+            last_seen: Scene::starter(),
+            last_checkpoint: std::time::Instant::now() - std::time::Duration::from_secs(2),
         }
     }
 }
@@ -153,6 +161,59 @@ impl EditorState {
             .map(|i| format!("{base} {i}"))
             .find(|name| !taken(name))
             .expect("unbounded range always yields a free name")
+    }
+
+    /// Snapshot before a change; coalesces rapid edits (sliders,
+    /// gizmo drags) into one undo step per 800 ms burst.
+    pub(crate) fn checkpoint(&mut self) {
+        if self.scene == self.last_seen {
+            return;
+        }
+        if self.last_checkpoint.elapsed().as_millis() > 800 {
+            self.undo_stack.push(self.last_seen.clone());
+            if self.undo_stack.len() > 50 {
+                self.undo_stack.remove(0);
+            }
+            self.redo_stack.clear();
+            self.last_checkpoint = std::time::Instant::now();
+        }
+        self.last_seen = self.scene.clone();
+    }
+
+    pub(crate) fn can_undo(&self) -> bool {
+        !self.undo_stack.is_empty()
+    }
+
+    pub(crate) fn can_redo(&self) -> bool {
+        !self.redo_stack.is_empty()
+    }
+
+    pub(crate) fn undo(&mut self) {
+        if let Some(previous) = self.undo_stack.pop() {
+            self.redo_stack.push(self.scene.clone());
+            self.scene = previous;
+            self.last_seen = self.scene.clone();
+            if self
+                .selected
+                .is_some_and(|id| self.scene.node(id).is_none())
+            {
+                self.selected = None;
+            }
+        }
+    }
+
+    pub(crate) fn redo(&mut self) {
+        if let Some(next) = self.redo_stack.pop() {
+            self.undo_stack.push(self.scene.clone());
+            self.scene = next;
+            self.last_seen = self.scene.clone();
+            if self
+                .selected
+                .is_some_and(|id| self.scene.node(id).is_none())
+            {
+                self.selected = None;
+            }
+        }
     }
 
     pub(crate) fn add_cube(&mut self) {
@@ -200,6 +261,7 @@ pub(crate) fn show(ctx: &egui::Context, state: &mut EditorState, info: &FrameInf
         inspector::show(ui, state);
         viewport::show(ui, state);
     });
+    state.checkpoint();
 }
 
 fn fit_layout(ctx: &egui::Context, info: &FrameInfo) {

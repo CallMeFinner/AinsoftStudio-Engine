@@ -26,8 +26,16 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState, info: &FrameInfo) {
                 ui.add_space(10.0);
 
                 let btn = vec2(40.0, 40.0);
-                widgets::icon_button(ui, Icon::Undo, btn, Tone::Plain, false, false);
-                widgets::icon_button(ui, Icon::Redo, btn, Tone::Plain, false, false);
+                if widgets::icon_button(ui, Icon::Undo, btn, Tone::Plain, false, st.can_undo())
+                    .clicked()
+                {
+                    st.undo();
+                }
+                if widgets::icon_button(ui, Icon::Redo, btn, Tone::Plain, false, st.can_redo())
+                    .clicked()
+                {
+                    st.redo();
+                }
                 if Pill::new("Save")
                     .icon(Icon::Save)
                     .style(PillStyle::Outlined)
