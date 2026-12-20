@@ -291,7 +291,8 @@ impl SceneRenderer {
         let (origin, dir) = crate::picking::screen_ray(camera, x, y, width, height);
         let mut best: Option<(usize, f32)> = None;
         for (index, object) in self.objects.iter().enumerate() {
-            if let Some(distance) = crate::picking::ray_box(origin, dir, object.center, object.half)
+            if let Some(distance) =
+                crate::picking::ray_box(origin, dir, object.center, object.half * object.scale)
             {
                 if best.is_none_or(|(_, d)| distance < d) {
                     best = Some((index, distance));
@@ -312,7 +313,12 @@ impl SceneRenderer {
     ) -> Option<usize> {
         let center = self.object_center(self.selected?)?;
         let (origin, dir) = crate::picking::screen_ray(camera, x, y, width, height);
-        crate::picking::gizmo_axis(origin, dir, center, GIZMO_LENGTH, 0.3)
+        match self.gizmo_mode {
+            GizmoMode::Rotate => {
+                crate::picking::gizmo_ring(origin, dir, center, GIZMO_LENGTH, 0.18)
+            }
+            _ => crate::picking::gizmo_axis(origin, dir, center, GIZMO_LENGTH, 0.18),
+        }
     }
 
     /// Move the selected object along one axis by meters.
@@ -337,8 +343,11 @@ impl SceneRenderer {
             return;
         }
         if let Some(object) = self.selected.and_then(|i| self.objects.get_mut(i)) {
+            // Drag amount arrives in meters; convert gently and
+            // clamp per event so one swipe cannot spin many turns.
+            let step = (radians * 0.6).clamp(-0.08, 0.08);
             object.rotation =
-                (Quat::from_axis_angle(Vec3::AXES[axis], radians) * object.rotation).normalize();
+                (Quat::from_axis_angle(Vec3::AXES[axis], step) * object.rotation).normalize();
             self.scene_dirty = true;
         }
     }
@@ -348,7 +357,8 @@ impl SceneRenderer {
             return;
         }
         if let Some(object) = self.selected.and_then(|i| self.objects.get_mut(i)) {
-            object.scale[axis] = (object.scale[axis] + amount).clamp(0.1, 10.0);
+            let factor = (amount * 0.6).clamp(-0.08, 0.08).exp();
+            object.scale[axis] = (object.scale[axis] * factor).clamp(0.1, 10.0);
             self.scene_dirty = true;
         }
     }

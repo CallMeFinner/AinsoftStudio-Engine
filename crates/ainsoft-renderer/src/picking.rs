@@ -69,6 +69,33 @@ pub fn gizmo_axis(
     best.map(|(axis, _)| axis)
 }
 
+/// Which rotate ring a tap grabs: nearest ring circle within
+/// threshold. Rings lie in the plane perpendicular to their axis.
+pub fn gizmo_ring(
+    origin: Vec3,
+    dir: Vec3,
+    center: Vec3,
+    radius: f32,
+    threshold: f32,
+) -> Option<usize> {
+    let mut best: Option<(usize, f32)> = None;
+    for axis in 0..3 {
+        let u = Vec3::AXES[(axis + 1) % 3];
+        let v = Vec3::AXES[(axis + 2) % 3];
+        let mut distance = f32::MAX;
+        for i in 0..32 {
+            let a = i as f32 / 32.0 * std::f32::consts::TAU;
+            let point = center + (u * a.cos() + v * a.sin()) * radius;
+            let along = (point - origin).dot(dir).max(0.0);
+            distance = distance.min((origin + dir * along - point).length());
+        }
+        if distance < threshold && best.is_none_or(|(_, d)| distance < d) {
+            best = Some((axis, distance));
+        }
+    }
+    best.map(|(axis, _)| axis)
+}
+
 fn segment_ray_distance(a: Vec3, b: Vec3, origin: Vec3, dir: Vec3) -> f32 {
     // Sample the segment; gizmo arrows are short and taps are
     // rare, so 16 samples are plenty and obviously correct.
@@ -160,6 +187,16 @@ mod tests {
         let origin = camera.position();
         let dir = (tip - origin).normalize();
         assert_eq!(gizmo_axis(origin, dir, center, 1.0, 0.25), Some(1));
+    }
+
+    #[test]
+    fn ring_grab_picks_y_ring_at_its_edge() {
+        let camera = OrbitCamera::starter();
+        let center = Vec3::new(0.0, 0.5, 0.0);
+        let point = center + Vec3::X; // on Y ring (XZ plane)
+        let origin = camera.position();
+        let dir = (point - origin).normalize();
+        assert_eq!(gizmo_ring(origin, dir, center, 1.0, 0.2), Some(1));
     }
 
     #[test]
