@@ -196,14 +196,16 @@ pub(crate) fn icon_button(
 
 /// Rounded text field with a leading icon. Fills the available width.
 pub(crate) fn search_field(ui: &mut Ui, text: &mut String, hint: &str, icon: Icon) {
-    field_frame().inner_margin(6.0).show(ui, |ui| {
+    field_frame().inner_margin(8.0).show(ui, |ui| {
         ui.set_min_width(ui.available_width());
-        ui.horizontal(|ui| {
+        ui.set_min_height(36.0);
+        ui.horizontal_centered(|ui| {
             let (r, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
             icon.paint(ui.painter(), r.center(), 18.0, theme::MUTED);
             ui.add(
                 egui::TextEdit::singleline(text)
                     .hint_text(hint)
+                    .font(FontId::proportional(15.0))
                     .frame(egui::Frame::NONE)
                     .desired_width(f32::INFINITY),
             );

@@ -26,8 +26,8 @@ use ainsoft_core::glam::Vec3;
 use ainsoft_core::{NodeId, Scene, Transform};
 
 /// Layout is designed at 1600 x 720 points (landscape phone).
-const DESIGN_W: f32 = 1920.0;
-const DESIGN_H: f32 = 864.0;
+const DESIGN_W: f32 = 1600.0;
+const DESIGN_H: f32 = 720.0;
 
 /// Per-frame facts the editor shows but does not own.
 pub(crate) struct FrameInfo<'a> {
@@ -104,6 +104,7 @@ pub(crate) struct EditorState {
     /// Rect (egui points) the 3D scene should be drawn into.
     pub(crate) viewport_rect: egui::Rect,
     pub(crate) ui_rects: Vec<egui::Rect>,
+    locked_zoom: Option<f32>,
     /// Scale the whole UI so the 1600 x 720 layout fits the screen.
     pub(crate) fit_layout: bool,
     /// Show the old bottom-right diagnostics text as well.
@@ -138,6 +139,7 @@ impl Default for EditorState {
             save_requested: false,
             viewport_rect: egui::Rect::NOTHING,
             ui_rects: Vec::new(),
+            locked_zoom: None,
             fit_layout: true,
             show_diagnostics: false,
             explorer_search: String::new(),
@@ -252,12 +254,16 @@ impl EditorState {
 /// Draws the whole editor for one egui pass.
 pub(crate) fn show(ctx: &egui::Context, state: &mut EditorState, info: &FrameInfo) {
     theme::apply_once(ctx);
-    if state.fit_layout {
+    // Compute zoom once, then re-apply the same value every frame.
+    // Surface size wobbles (system bars, tool switches) must never
+    // rescale the layout.
+    if state.locked_zoom.is_none() {
         fit_layout(ctx, info);
-        // Lock zoom after first fit: surface size wobbles when
-        // system bars show/hide, which made the whole layout
-        // scale in/out while tapping.
-        state.fit_layout = false;
+        state.locked_zoom = Some(ctx.zoom_factor());
+    } else if let Some(zoom) = state.locked_zoom {
+        if (ctx.zoom_factor() - zoom).abs() > 0.001 {
+            ctx.set_zoom_factor(zoom);
+        }
     }
     // Panel order matters: top/bottom, then sides, then the center.
     ctx.root_ui(|ui| {
