@@ -8,6 +8,19 @@ use super::widgets;
 use super::{theme, EditorState};
 
 pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
+    if !st.show_inspector {
+        egui::Panel::right("ainsoft_inspector_tab")
+            .exact_size(44.0)
+            .resizable(false)
+            .frame(widgets::gutter_frame())
+            .show(ui, |ui| {
+                ui.add_space(24.0);
+                if widgets::vertical_tab(ui, "Inspector") {
+                    st.show_inspector = true;
+                }
+            });
+        return;
+    }
     egui::Panel::right("ainsoft_inspector")
         .default_size(360.0)
         .size_range(280.0..=520.0)
@@ -39,6 +52,9 @@ fn content(ui: &mut egui::Ui, st: &mut EditorState) {
                 38.0,
             );
         });
+        if ui.button("✕").clicked() {
+            st.show_inspector = false;
+        }
         widgets::icon_button(
             ui,
             Icon::Sliders,
