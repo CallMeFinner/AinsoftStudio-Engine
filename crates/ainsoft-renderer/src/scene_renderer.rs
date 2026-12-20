@@ -35,7 +35,7 @@ pub struct SceneRenderer {
 }
 
 /// One selectable primitive: kind, center, half extents.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct SceneObject {
     pub kind: ObjectKind,
     pub center: Vec3,
@@ -55,6 +55,7 @@ pub const GIZMO_LENGTH: f32 = 1.0;
 /// Overlay buffer layout: depth-tested outline first, gizmo after.
 /// Writing past the buffer is a wgpu validation error, which aborts
 /// the app on release builds, so every part is truncated to its cap.
+pub const MAX_OBJECTS: usize = 64;
 const OUTLINE_MAX_VERTICES: usize = 1536;
 const GIZMO_MAX_VERTICES: usize = 512;
 const OVERLAY_MAX_VERTICES: usize = OUTLINE_MAX_VERTICES + GIZMO_MAX_VERTICES;
@@ -170,15 +171,21 @@ impl SceneRenderer {
             contents: bytemuck::cast_slice(&grid_vertices),
             usage: wgpu::BufferUsages::VERTEX,
         });
-        let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        // Capacity for MAX_OBJECTS spheres (largest primitive), so
+        // add/duplicate/delete never reallocates GPU buffers.
+        let max_vertices = vertices.len() * MAX_OBJECTS;
+        let max_indices = indices.len() * MAX_OBJECTS;
+        let vertex_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("ainsoft scene vertices"),
-            contents: bytemuck::cast_slice(&vertices),
+            size: (max_vertices * std::mem::size_of::<Vertex>()) as u64,
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
         });
-        let index_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        let index_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("ainsoft scene indices"),
-            contents: bytemuck::cast_slice(&indices),
-            usage: wgpu::BufferUsages::INDEX,
+            size: (max_indices * std::mem::size_of::<u32>()) as u64,
+            usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
         });
         let overlay_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("ainsoft selection overlay"),
@@ -202,7 +209,7 @@ impl SceneRenderer {
             gizmo_pipeline,
             objects: starter_objects(),
             selected: None,
-            scene_dirty: false,
+            scene_dirty: true,
         }
     }
 
@@ -216,8 +223,12 @@ impl SceneRenderer {
             bytemuck::bytes_of(&mvp.to_cols_array()),
         );
         if self.scene_dirty {
-            let (vertices, _) = build_scene(&self.objects);
-            queue.write_buffer(&self.vertex_buffer, 0, bytemuck::cast_slice(&vertices));
+            let (vertices, indices) = build_scene(&self.objects);
+            if !vertices.is_empty() {
+                queue.write_buffer(&self.vertex_buffer, 0, bytemuck::cast_slice(&vertices));
+                queue.write_buffer(&self.index_buffer, 0, bytemuck::cast_slice(&indices));
+            }
+            self.index_count = indices.len() as u32;
             self.scene_dirty = false;
         }
         let (mut outline, mut gizmo) = self.overlay_vertices(camera.position());
@@ -228,6 +239,18 @@ impl SceneRenderer {
         outline.extend(gizmo);
         if !outline.is_empty() {
             queue.write_buffer(&self.overlay_buffer, 0, bytemuck::cast_slice(&outline));
+        }
+    }
+
+    /// Replace all objects (editor add/duplicate/delete/visibility).
+    pub fn set_objects(&mut self, objects: Vec<SceneObject>) {
+        let objects: Vec<_> = objects.into_iter().take(MAX_OBJECTS).collect();
+        if objects != self.objects {
+            self.objects = objects;
+            self.scene_dirty = true;
+            if self.selected.is_some_and(|i| i >= self.objects.len()) {
+                self.selected = None;
+            }
         }
     }
 

@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use ainsoft_renderer::camera::OrbitCamera;
+use ainsoft_renderer::scene_renderer::{ObjectKind, SceneObject};
 use ainsoft_renderer::FpsCounter;
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent};
@@ -34,6 +35,10 @@ pub(crate) struct App {
     pinch_distance: Option<f64>,
     mouse_drag: Option<(f64, f64)>,
     cursor: (f64, f64),
+    /// Editor node ids in renderer object order (tap mapping).
+    object_ids: Vec<ainsoft_core::NodeId>,
+    /// 3D viewport in physical pixels (x, y, w, h).
+    viewport_px: (f32, f32, f32, f32),
 }
 
 impl Default for App {
@@ -53,6 +58,8 @@ impl Default for App {
             pinch_distance: None,
             mouse_drag: None,
             cursor: (0.0, 0.0),
+            object_ids: Vec::new(),
+            viewport_px: (0.0, 0.0, 1.0, 1.0),
         }
     }
 }
@@ -111,22 +118,48 @@ impl App {
                 checker::show(ctx, &info);
             }
         });
-        // Bridge editor scene to renderer objects (Cube/Sphere/
-        // Cylinder by name) until the renderer draws the scene
-        // graph directly.
-        for (index, name) in ["Cube", "Sphere", "Cylinder"].iter().enumerate() {
-            if let Some(node) = self.editor.scene.nodes().iter().find(|n| &n.name == name) {
-                gpu.scene.set_object_center(index, node.transform.position);
+        // Dynamic objects: every visible node except Ground is a
+        // renderer object; kind from its name (Cube/Sphere/Cylinder,
+        // copies included). Add/duplicate/delete show immediately.
+        let mut objects = Vec::new();
+        let mut ids = Vec::new();
+        for node in self.editor.scene.nodes() {
+            if !node.visible || node.name == "Ground" {
+                continue;
             }
+            let (kind, half) = if node.name.starts_with("Sphere") {
+                (ObjectKind::Sphere, ainsoft_core::glam::Vec3::splat(0.5))
+            } else if node.name.starts_with("Cylinder") {
+                (
+                    ObjectKind::Cylinder,
+                    ainsoft_core::glam::Vec3::new(0.4, 0.5, 0.4),
+                )
+            } else {
+                (ObjectKind::Cube, ainsoft_core::glam::Vec3::splat(0.5))
+            };
+            objects.push(SceneObject {
+                kind,
+                center: node.transform.position,
+                half,
+            });
+            ids.push(node.id);
         }
-        let selected_index = self.editor.selected.and_then(|id| {
-            self.editor.scene.node(id).and_then(|node| {
-                ["Cube", "Sphere", "Cylinder"]
-                    .iter()
-                    .position(|n| *n == node.name)
-            })
-        });
+        let selected_index = self
+            .editor
+            .selected
+            .and_then(|id| ids.iter().position(|n| *n == id));
+        gpu.scene.set_objects(objects);
         gpu.scene.select_index(selected_index);
+        self.object_ids = ids;
+        // Viewport rect: egui points -> physical pixels.
+        let rect = self.editor.viewport_rect;
+        let ppp = full_output.pixels_per_point;
+        self.viewport_px = (
+            rect.min.x * ppp,
+            rect.min.y * ppp,
+            (rect.width() * ppp).max(1.0),
+            (rect.height() * ppp).max(1.0),
+        );
         egui_state.handle_platform_output(&window, full_output.platform_output);
 
         let paint_jobs = self
@@ -187,9 +220,21 @@ impl App {
                 .forget_lifetime();
             // Step 4: cube under the orbit camera, full-screen
             // viewport; egui overlay draws after it.
-            let aspect = gpu.config.width as f32 / gpu.config.height.max(1) as f32;
-            gpu.scene.update(&gpu.queue, &self.camera, aspect);
+            let (vx, vy, vw, vh) = self.viewport_px;
+            pass.set_viewport(vx, vy, vw, vh, 0.0, 1.0);
+            pass.set_scissor_rect(vx.max(0.0) as u32, vy.max(0.0) as u32, vw as u32, vh as u32);
+            gpu.scene.update(&gpu.queue, &self.camera, vw / vh);
             gpu.scene.draw(&mut pass);
+            // egui draws full-screen again.
+            pass.set_viewport(
+                0.0,
+                0.0,
+                gpu.config.width as f32,
+                gpu.config.height as f32,
+                0.0,
+                1.0,
+            );
+            pass.set_scissor_rect(0, 0, gpu.config.width, gpu.config.height);
             gpu.egui_renderer.render(&mut pass, &paint_jobs, &screen);
         }
         gpu.queue.submit(
@@ -282,7 +327,9 @@ impl ApplicationHandler for App {
                     .as_ref()
                     .map(|window| window.inner_size())
                     .unwrap_or_default();
-                let (width, height) = (size.width as f32, size.height as f32);
+                let _ = size;
+                let (vx, vy, width, height) = self.viewport_px;
+                let pos = (pos.0 - vx as f64, pos.1 - vy as f64);
                 match touch.phase {
                     TouchPhase::Started => {
                         if self.egui_ctx.egui_wants_pointer_input() {
@@ -386,18 +433,10 @@ impl ApplicationHandler for App {
                                             width,
                                             height,
                                         );
-                                        let name = gpu
+                                        self.editor.selected = gpu
                                             .scene
                                             .selected()
-                                            .and_then(|i| ["Cube", "Sphere", "Cylinder"].get(i));
-                                        self.editor.selected = name.and_then(|name| {
-                                            self.editor
-                                                .scene
-                                                .nodes()
-                                                .iter()
-                                                .find(|n| &n.name == name)
-                                                .map(|n| n.id)
-                                        });
+                                            .and_then(|i| self.object_ids.get(i).copied());
                                     }
                                 }
                             }
