@@ -95,20 +95,33 @@ pub fn axis_drag_amount(
 ) -> f32 {
     let aspect = (width / height.max(1.0)).max(0.01);
     let vp = camera.view_projection(aspect);
-    let project = |point: Vec3| {
+    let project = |point: Vec3| -> Option<glam::Vec2> {
         let clip = vp * point.extend(1.0);
+        if clip.w <= 1e-6 {
+            return None; // on/behind camera plane: no screen point
+        }
         let ndc = clip.truncate() / clip.w;
-        glam::Vec2::new((ndc.x + 1.0) * 0.5 * width, (1.0 - ndc.y) * 0.5 * height)
+        Some(glam::Vec2::new(
+            (ndc.x + 1.0) * 0.5 * width,
+            (1.0 - ndc.y) * 0.5 * height,
+        ))
     };
-    let start = project(center);
-    let end = project(center + Vec3::AXES[axis]);
+    let (Some(start), Some(end)) = (project(center), project(center + Vec3::AXES[axis])) else {
+        return 0.0;
+    };
     let axis_screen = end - start;
     let length_sq = axis_screen.length_squared();
     if length_sq < 1.0 {
         return 0.0; // axis points at the camera; ignore drag
     }
     // Drag projected onto the axis, in meters (1 unit = axis).
-    glam::Vec2::new(drag_pixels.0, drag_pixels.1).dot(axis_screen) / length_sq
+    // Never hand NaN to the object's position.
+    let amount = glam::Vec2::new(drag_pixels.0, drag_pixels.1).dot(axis_screen) / length_sq;
+    if amount.is_finite() {
+        amount
+    } else {
+        0.0
+    }
 }
 
 #[cfg(test)]
@@ -145,6 +158,14 @@ mod tests {
         let origin = camera.position();
         let dir = (tip - origin).normalize();
         assert_eq!(gizmo_axis(origin, dir, center, 1.0, 0.25), Some(1));
+    }
+
+    #[test]
+    fn drag_ignores_points_behind_the_camera() {
+        let camera = OrbitCamera::starter();
+        let behind = camera.position() + (camera.position() - camera.target).normalize() * 2.0;
+        let amount = axis_drag_amount(&camera, behind, 1, (0.0, -50.0), 1600.0, 720.0);
+        assert_eq!(amount, 0.0);
     }
 
     #[test]

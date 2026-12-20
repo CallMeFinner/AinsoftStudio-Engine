@@ -1,4 +1,4 @@
-//! Ainsoft Studio application (currently Step 5: grid and primitives).
+//! Ainsoft Studio application (currently Step 6: tap select and gizmo).
 //!
 //! A 3D viewport (grid and primitives, touch orbit) with an
 //! egui overlay pass reserved for the Step 7 editor panels:

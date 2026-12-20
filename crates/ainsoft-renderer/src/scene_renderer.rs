@@ -50,6 +50,10 @@ pub enum ObjectKind {
 /// Gizmo arrow length in meters.
 pub const GIZMO_LENGTH: f32 = 1.0;
 
+/// Overlay buffer capacity; uploads truncate to this so extra
+/// gizmo detail can never overflow into a panic-abort.
+const OVERLAY_MAX_VERTICES: usize = 64;
+
 impl SceneRenderer {
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -185,7 +189,7 @@ impl SceneRenderer {
         });
         let overlay_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("ainsoft selection overlay"),
-            size: (64 * std::mem::size_of::<Vertex>()) as u64,
+            size: (OVERLAY_MAX_VERTICES * std::mem::size_of::<Vertex>()) as u64,
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -221,7 +225,8 @@ impl SceneRenderer {
             queue.write_buffer(&self.vertex_buffer, 0, bytemuck::cast_slice(&vertices));
             self.scene_dirty = false;
         }
-        let overlay = self.overlay_vertices();
+        let mut overlay = self.overlay_vertices();
+        overlay.truncate(OVERLAY_MAX_VERTICES);
         self.overlay_count = overlay.len() as u32;
         if !overlay.is_empty() {
             queue.write_buffer(&self.overlay_buffer, 0, bytemuck::cast_slice(&overlay));
@@ -267,6 +272,9 @@ impl SceneRenderer {
 
     /// Move the selected object along one axis by meters.
     pub fn move_selected(&mut self, axis: usize, amount: f32) {
+        if axis > 2 || !amount.is_finite() {
+            return;
+        }
         if let Some(object) = self.selected.and_then(|i| self.objects.get_mut(i)) {
             object.center[axis] += amount;
             self.scene_dirty = true;

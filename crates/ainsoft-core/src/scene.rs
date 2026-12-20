@@ -145,6 +145,11 @@ impl Scene {
     /// Checks the invariants the rest of the engine relies on. Run on
     /// load, because JSON can be damaged or edited by hand.
     fn validate(&mut self) -> Result<(), SceneError> {
+        // Hand-edited files can carry out-of-range material
+        // values; clamp them before they reach the renderer.
+        for node in &mut self.nodes {
+            node.material = std::mem::take(&mut node.material).sanitized();
+        }
         let mut seen = HashSet::new();
         for node in &self.nodes {
             if !seen.insert(node.id) {
@@ -230,6 +235,17 @@ mod tests {
     fn starter_scene_has_three_root_nodes() {
         let scene = Scene::starter();
         assert_eq!(scene.children_of(None).count(), 3);
+    }
+
+    #[test]
+    fn from_json_clamps_material_values() {
+        let scene = Scene::starter();
+        let json = scene
+            .to_json()
+            .expect("serialize")
+            .replace("\"roughness\": 0.8", "\"roughness\": 5.0");
+        let loaded = Scene::from_json(&json).expect("scene loads");
+        assert!(loaded.nodes().iter().all(|n| n.material.roughness <= 1.0));
     }
 
     #[test]
