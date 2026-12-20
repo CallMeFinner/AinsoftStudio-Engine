@@ -7,12 +7,14 @@
 //!
 //! Modules: `app` owns state and the frame loop, `gpu` owns the
 //! wgpu surface, `checker` draws the panel, `android_log` routes
-//! logs and panics to logcat.
+//! logs and panics to logcat, `frame_rate` requests the
+//! panel's high refresh rate on Android.
 
 #[cfg(target_os = "android")]
 mod android_log;
 mod app;
 mod checker;
+mod frame_rate;
 mod gpu;
 
 use winit::event_loop::{ControlFlow, EventLoop};

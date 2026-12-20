@@ -65,6 +65,9 @@ impl Gpu {
         // never capped below it.
         config.present_mode = wgpu::PresentMode::Fifo;
         surface.configure(&device, &config);
+        // Vsync paces to the surface rate; ask Android for the
+        // panel's high mode or a 90 Hz phone still runs at 60.
+        crate::frame_rate::request_high_refresh_rate(&window);
 
         let cube = ainsoft_renderer::CubeRenderer::new(&device, config.format);
         let depth_view = create_depth_view(&device, config.width, config.height);
