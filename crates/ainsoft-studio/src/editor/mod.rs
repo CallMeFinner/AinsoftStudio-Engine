@@ -254,15 +254,33 @@ impl EditorState {
 /// Draws the whole editor for one egui pass.
 pub(crate) fn show(ctx: &egui::Context, state: &mut EditorState, info: &FrameInfo) {
     theme::apply_once(ctx);
-    // Compute zoom once, then re-apply the same value every frame.
-    // Surface size wobbles (system bars, tool switches) must never
-    // rescale the layout.
-    if state.locked_zoom.is_none() {
-        fit_layout(ctx, info);
-        state.locked_zoom = Some(ctx.zoom_factor());
-    } else if let Some(zoom) = state.locked_zoom {
-        if (ctx.zoom_factor() - zoom).abs() > 0.001 {
-            ctx.set_zoom_factor(zoom);
+    // Fit the 1600 x 720 design to the screen, then hold that zoom so
+    // small surface wobbles (system bars, tool switches) never rescale
+    // the layout. Two rules make the lock safe:
+    // - never lock from an invalid first frame (surface not ready yet),
+    //   or the UI stays at native size forever and the viewport gets
+    //   squeezed between the two side panels;
+    // - re-fit when the screen really changes (rotation, split screen):
+    //   more than 12% away from the wanted zoom.
+    if state.fit_layout {
+        let [w, h] = info.surface_px;
+        if w > 0 && h > 0 && info.native_ppp > 0.0 {
+            let target = (w as f32 / DESIGN_W)
+                .min(h as f32 / DESIGN_H)
+                .clamp(0.5, 4.0);
+            let wanted = target / info.native_ppp;
+            let refit = match state.locked_zoom {
+                None => true,
+                Some(locked) => (wanted / locked - 1.0).abs() > 0.12,
+            };
+            if refit {
+                state.locked_zoom = Some(wanted);
+            }
+        }
+        if let Some(zoom) = state.locked_zoom {
+            if (ctx.zoom_factor() - zoom).abs() > 0.001 {
+                ctx.set_zoom_factor(zoom);
+            }
         }
     }
     // Panel order matters: top/bottom, then sides, then the center.

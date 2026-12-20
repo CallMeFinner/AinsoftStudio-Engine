@@ -30,13 +30,20 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
             axes_gizmo(ui.painter(), rect.left_top() + vec2(82.0, 72.0), dirs);
 
             st.ui_rects.clear();
-            tool_bar(&ctx, st, pos2(rect.center().x, rect.top() + 24.0));
-            persp_button(&ctx, st, pos2(rect.right() - 16.0, rect.top() + 26.0));
+            let bar = tool_bar(&ctx, st, pos2(rect.center().x, rect.top() + 24.0));
+            // Persp is ~140 wide. If the viewport is too narrow to fit it
+            // beside the tool bar, put it under the bar, not on top of it.
+            let persp_y = if bar.right() + 156.0 > rect.right() {
+                bar.bottom() + 8.0
+            } else {
+                rect.top() + 26.0
+            };
+            persp_button(&ctx, st, pos2(rect.right() - 16.0, persp_y));
             action_bar(&ctx, st, pos2(rect.center().x, rect.bottom() - 24.0));
         });
 }
 
-fn tool_bar(ctx: &egui::Context, st: &mut EditorState, pos: Pos2) {
+fn tool_bar(ctx: &egui::Context, st: &mut EditorState, pos: Pos2) -> egui::Rect {
     let shown = Area::new(Id::unique("ainsoft_vp_tools"))
         .order(Order::Foreground)
         .fixed_pos(pos)
@@ -60,6 +67,7 @@ fn tool_bar(ctx: &egui::Context, st: &mut EditorState, pos: Pos2) {
             });
         });
     st.ui_rects.push(shown.response.rect);
+    shown.response.rect
 }
 
 fn persp_button(ctx: &egui::Context, st: &mut EditorState, pos: Pos2) {
