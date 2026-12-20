@@ -95,10 +95,13 @@ pub fn axis_drag_amount(
 ) -> f32 {
     let aspect = (width / height.max(1.0)).max(0.01);
     let vp = camera.view_projection(aspect);
+    // A point on or behind the camera plane (w <= 0) has no valid
+    // screen position; dividing by it gives inf/NaN or a mirrored
+    // result, and a NaN drag would poison the object's position.
     let project = |point: Vec3| -> Option<glam::Vec2> {
         let clip = vp * point.extend(1.0);
         if clip.w <= 1e-6 {
-            return None; // on/behind camera plane: no screen point
+            return None;
         }
         let ndc = clip.truncate() / clip.w;
         Some(glam::Vec2::new(
@@ -115,7 +118,6 @@ pub fn axis_drag_amount(
         return 0.0; // axis points at the camera; ignore drag
     }
     // Drag projected onto the axis, in meters (1 unit = axis).
-    // Never hand NaN to the object's position.
     let amount = glam::Vec2::new(drag_pixels.0, drag_pixels.1).dot(axis_screen) / length_sq;
     if amount.is_finite() {
         amount
@@ -163,9 +165,11 @@ mod tests {
     #[test]
     fn drag_ignores_points_behind_the_camera() {
         let camera = OrbitCamera::starter();
-        let behind = camera.position() + (camera.position() - camera.target).normalize() * 2.0;
-        let amount = axis_drag_amount(&camera, behind, 1, (0.0, -50.0), 1600.0, 720.0);
-        assert_eq!(amount, 0.0);
+        let behind = camera.position() * 2.0 - camera.target;
+        for axis in 0..3 {
+            let amount = axis_drag_amount(&camera, behind, axis, (30.0, -20.0), 1600.0, 720.0);
+            assert_eq!(amount, 0.0);
+        }
     }
 
     #[test]

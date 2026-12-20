@@ -26,7 +26,9 @@ pub struct SceneRenderer {
     uniform_buffer: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
     overlay_buffer: wgpu::Buffer,
-    overlay_count: u32,
+    outline_count: u32,
+    gizmo_count: u32,
+    gizmo_pipeline: wgpu::RenderPipeline,
     objects: Vec<SceneObject>,
     selected: Option<usize>,
     scene_dirty: bool,
@@ -50,9 +52,22 @@ pub enum ObjectKind {
 /// Gizmo arrow length in meters.
 pub const GIZMO_LENGTH: f32 = 1.0;
 
-/// Overlay buffer capacity; uploads truncate to this so extra
-/// gizmo detail can never overflow into a panic-abort.
-const OVERLAY_MAX_VERTICES: usize = 512;
+/// Overlay buffer layout: depth-tested outline first, gizmo after.
+/// Writing past the buffer is a wgpu validation error, which aborts
+/// the app on release builds, so every part is truncated to its cap.
+const OUTLINE_MAX_VERTICES: usize = 1536;
+const GIZMO_MAX_VERTICES: usize = 512;
+const OVERLAY_MAX_VERTICES: usize = OUTLINE_MAX_VERTICES + GIZMO_MAX_VERTICES;
+const CIRCLE_SEGMENTS: usize = 32;
+const OUTLINE_PAD: f32 = 1.0; // exact object size (user rule)
+/// Meters per pixel per meter of camera distance.
+const PIXEL_PER_UNIT: f32 = 0.0010;
+/// Extra strands on each side of a line (2 gives 5 in total).
+const STRANDS: i32 = 2;
+/// The outline is pulled this far toward the camera so it
+/// never z-fights with the surface it lies on.
+const OUTLINE_LIFT: f32 = 0.012;
+const OUTLINE_COLOR: [f32; 3] = [1.0, 1.0, 1.0];
 
 impl SceneRenderer {
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
@@ -130,44 +145,22 @@ impl SceneRenderer {
             multiview_mask: None,
             cache: None,
         });
-        let grid_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("ainsoft grid pipeline"),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: std::mem::size_of::<Vertex>() as u64,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
-                })],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::LineList,
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH_FORMAT,
-                depth_write_enabled: Some(false),
-                depth_compare: Some(wgpu::CompareFunction::LessEqual),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
+        let grid_pipeline = line_pipeline(
+            device,
+            &layout,
+            &shader,
+            format,
+            "ainsoft grid pipeline",
+            wgpu::CompareFunction::LessEqual,
+        );
+        let gizmo_pipeline = line_pipeline(
+            device,
+            &layout,
+            &shader,
+            format,
+            "ainsoft gizmo pipeline",
+            wgpu::CompareFunction::Always,
+        );
         let (vertices, indices) = build_scene(&starter_objects());
         let index_count = indices.len() as u32;
         let grid_vertices = primitives::grid(10);
@@ -204,7 +197,9 @@ impl SceneRenderer {
             uniform_buffer,
             bind_group,
             overlay_buffer,
-            overlay_count: 0,
+            outline_count: 0,
+            gizmo_count: 0,
+            gizmo_pipeline,
             objects: starter_objects(),
             selected: None,
             scene_dirty: false,
@@ -225,11 +220,14 @@ impl SceneRenderer {
             queue.write_buffer(&self.vertex_buffer, 0, bytemuck::cast_slice(&vertices));
             self.scene_dirty = false;
         }
-        let mut overlay = self.overlay_vertices(camera.position());
-        overlay.truncate(OVERLAY_MAX_VERTICES);
-        self.overlay_count = overlay.len() as u32;
-        if !overlay.is_empty() {
-            queue.write_buffer(&self.overlay_buffer, 0, bytemuck::cast_slice(&overlay));
+        let (mut outline, mut gizmo) = self.overlay_vertices(camera.position());
+        outline.truncate(OUTLINE_MAX_VERTICES);
+        gizmo.truncate(GIZMO_MAX_VERTICES);
+        self.outline_count = outline.len() as u32;
+        self.gizmo_count = gizmo.len() as u32;
+        outline.extend(gizmo);
+        if !outline.is_empty() {
+            queue.write_buffer(&self.overlay_buffer, 0, bytemuck::cast_slice(&outline));
         }
     }
 
@@ -272,6 +270,8 @@ impl SceneRenderer {
 
     /// Move the selected object along one axis by meters.
     pub fn move_selected(&mut self, axis: usize, amount: f32) {
+        // A NaN/inf amount would permanently corrupt the center and
+        // the vertex buffer, leaving an object that cannot be tapped.
         if axis > 2 || !amount.is_finite() {
             return;
         }
@@ -281,32 +281,15 @@ impl SceneRenderer {
         }
     }
 
-    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
-        pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &self.bind_group, &[]);
-        pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
-        // MeshData indices are u32; reading them as Uint16 would
-        // split each index into two garbage halves.
-        pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-        pass.draw_indexed(0..self.index_count, 0, 0..1);
-        pass.set_pipeline(&self.grid_pipeline);
-        pass.set_vertex_buffer(0, self.grid_buffer.slice(..));
-        pass.draw(0..self.grid_count, 0..1);
-        if self.overlay_count > 0 {
-            pass.set_vertex_buffer(0, self.overlay_buffer.slice(..));
-            pass.draw(0..self.overlay_count, 0..1);
-        }
-    }
-
-    fn overlay_vertices(&self, eye: Vec3) -> Vec<Vertex> {
+    /// Returns (outline, gizmo). The outline is depth-tested; the
+    /// gizmo is drawn on top of everything.
+    fn overlay_vertices(&self, eye: Vec3) -> (Vec<Vertex>, Vec<Vertex>) {
         let Some(object) = self.selected.and_then(|i| self.objects.get(i)) else {
-            return Vec::new();
+            return (Vec::new(), Vec::new());
         };
-        let mut vertices = Vec::new();
-        // Exact object size (user rule), white so it reads
-        // against every primitive color.
+        let mut outline = Vec::new();
         let c = object.center;
-        let h = object.half;
+        let h = object.half * OUTLINE_PAD;
         let color = OUTLINE_COLOR;
         match object.kind {
             ObjectKind::Cube => {
@@ -328,50 +311,105 @@ impl SceneRenderer {
                 ];
                 for (a, b) in edges {
                     push_thick_line(
-                        &mut vertices,
+                        &mut outline,
                         corner(a.0, a.1, a.2),
                         corner(b.0, b.1, b.2),
                         color,
                         eye,
+                        OUTLINE_LIFT,
                     );
                 }
             }
             ObjectKind::Sphere => {
-                // One circle facing the camera: the silhouette.
-                let view = (eye - c).normalize_or_zero();
-                let mut u = view.cross(Vec3::Y);
-                if u.length_squared() < 1e-6 {
-                    u = view.cross(Vec3::X);
+                // Exact silhouette: the circle where the camera's
+                // tangent cone touches the sphere.
+                let radius = object.half.x;
+                let to_eye = eye - c;
+                let dist = to_eye.length().max(radius * 1.05);
+                let view = to_eye.normalize_or_zero();
+                if view != Vec3::ZERO {
+                    let ring_center = c + view * (radius * radius / dist);
+                    let ring_radius = radius * (1.0 - (radius / dist).powi(2)).sqrt() * OUTLINE_PAD;
+                    let mut u = view.cross(Vec3::Y);
+                    if u.length_squared() < 1e-6 {
+                        u = view.cross(Vec3::X);
+                    }
+                    let u = u.normalize_or_zero();
+                    let v = view.cross(u).normalize_or_zero();
+                    push_ellipse(
+                        &mut outline,
+                        ring_center,
+                        u * ring_radius,
+                        v * ring_radius,
+                        color,
+                        eye,
+                        OUTLINE_LIFT,
+                    );
                 }
-                let u = u.normalize_or_zero();
-                let v = view.cross(u).normalize_or_zero();
-                push_ellipse(&mut vertices, c, u * h.x, v * h.x, color, eye);
             }
             ObjectKind::Cylinder => {
                 let (x, z) = (Vec3::X * h.x, Vec3::Z * h.z);
-                let top = c + Vec3::Y * h.y;
-                let bottom = c - Vec3::Y * h.y;
-                push_ellipse(&mut vertices, top, x, z, color, eye);
-                push_ellipse(&mut vertices, bottom, x, z, color, eye);
-                for offset in [x, -x, z, -z] {
-                    push_thick_line(&mut vertices, top + offset, bottom + offset, color, eye);
+                let top = c + Vec3::Y * object.half.y;
+                let bottom = c - Vec3::Y * object.half.y;
+                push_ellipse(&mut outline, top, x, z, color, eye, OUTLINE_LIFT);
+                push_ellipse(&mut outline, bottom, x, z, color, eye, OUTLINE_LIFT);
+                // Two side lines at the silhouette, no seam in the middle.
+                let flat = Vec3::new(eye.x - c.x, 0.0, eye.z - c.z);
+                let radius = object.half.x * OUTLINE_PAD;
+                if flat.length() > radius * 1.05 {
+                    let dir = flat.normalize();
+                    let perp = Vec3::new(-dir.z, 0.0, dir.x);
+                    let cos = radius / flat.length();
+                    let sin = (1.0 - cos * cos).sqrt();
+                    for sign in [1.0, -1.0] {
+                        let offset = (dir * cos + perp * sin * sign) * radius;
+                        push_thick_line(
+                            &mut outline,
+                            top + offset,
+                            bottom + offset,
+                            color,
+                            eye,
+                            OUTLINE_LIFT,
+                        );
+                    }
                 }
             }
         }
-        // Gizmo arrows: shaft plus two head ticks per axis.
+        // Gizmo arrows: always on top, so no lift is needed.
+        let mut gizmo = Vec::new();
         let axis_colors = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.2, 1.0]];
         for (axis, arrow_color) in axis_colors.iter().enumerate() {
             let arrow_color = *arrow_color;
             let tip = c + Vec3::AXES[axis] * GIZMO_LENGTH;
-            push_thick_line(&mut vertices, c, tip, arrow_color, eye);
+            push_thick_line(&mut gizmo, c, tip, arrow_color, eye, 0.0);
             for side in [Vec3::AXES[(axis + 1) % 3], Vec3::AXES[(axis + 2) % 3]] {
                 for sign in [1.0, -1.0] {
                     let base = tip - Vec3::AXES[axis] * 0.18 + side * sign * 0.07;
-                    push_thick_line(&mut vertices, tip, base, arrow_color, eye);
+                    push_thick_line(&mut gizmo, tip, base, arrow_color, eye, 0.0);
                 }
             }
         }
-        vertices
+        (outline, gizmo)
+    }
+
+    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &self.bind_group, &[]);
+        pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
+        // MeshData indices are u32; reading them as Uint16 would
+        // split each index into two garbage halves.
+        pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+        pass.draw_indexed(0..self.index_count, 0, 0..1);
+        pass.set_pipeline(&self.grid_pipeline);
+        pass.set_vertex_buffer(0, self.grid_buffer.slice(..));
+        pass.draw(0..self.grid_count, 0..1);
+        let total = self.outline_count + self.gizmo_count;
+        if total > 0 {
+            pass.set_vertex_buffer(0, self.overlay_buffer.slice(..));
+            pass.draw(0..self.outline_count, 0..1);
+            pass.set_pipeline(&self.gizmo_pipeline);
+            pass.draw(self.outline_count..total, 0..1);
+        }
     }
 }
 
@@ -423,11 +461,6 @@ fn build_scene(objects: &[SceneObject]) -> (Vec<Vertex>, Vec<u32>) {
     (vertices, indices)
 }
 
-const CIRCLE_SEGMENTS: usize = 24;
-/// World size of one pixel per meter of camera distance.
-const PIXEL_PER_UNIT: f32 = 0.0012;
-const OUTLINE_COLOR: [f32; 3] = [1.0, 1.0, 1.0];
-
 fn push_line(out: &mut Vec<Vertex>, a: Vec3, b: Vec3, color: [f32; 3]) {
     out.push(Vertex {
         position: a.into(),
@@ -439,24 +472,82 @@ fn push_line(out: &mut Vec<Vertex>, a: Vec3, b: Vec3, color: [f32; 3]) {
     });
 }
 
-/// Line as 3 parallel strands offset camera-sideways,
-/// about 3px thick (GPU lines are always 1px).
-fn push_thick_line(out: &mut Vec<Vertex>, a: Vec3, b: Vec3, color: [f32; 3], eye: Vec3) {
+/// A line drawn as several parallel strands, offset sideways relative
+/// to the camera, so it looks a few pixels thick at any zoom.
+fn push_thick_line(out: &mut Vec<Vertex>, a: Vec3, b: Vec3, color: [f32; 3], eye: Vec3, lift: f32) {
+    let a = a + (eye - a).normalize_or_zero() * lift;
+    let b = b + (eye - b).normalize_or_zero() * lift;
     let to_eye = eye - (a + b) * 0.5;
     let side = (b - a).cross(to_eye).normalize_or_zero();
-    let offset = side * (to_eye.length() * PIXEL_PER_UNIT);
-    for k in [-1.0, 0.0, 1.0] {
-        push_line(out, a + offset * k, b + offset * k, color);
+    let step = side * (to_eye.length() * PIXEL_PER_UNIT);
+    for k in -STRANDS..=STRANDS {
+        push_line(out, a + step * k as f32, b + step * k as f32, color);
     }
 }
 
 /// Ellipse around `center`; `u` and `v` are the two semi-axes.
-fn push_ellipse(out: &mut Vec<Vertex>, center: Vec3, u: Vec3, v: Vec3, color: [f32; 3], eye: Vec3) {
+fn push_ellipse(
+    out: &mut Vec<Vertex>,
+    center: Vec3,
+    u: Vec3,
+    v: Vec3,
+    color: [f32; 3],
+    eye: Vec3,
+    lift: f32,
+) {
     let point = |i: usize| {
         let angle = std::f32::consts::TAU * i as f32 / CIRCLE_SEGMENTS as f32;
         center + u * angle.cos() + v * angle.sin()
     };
     for i in 0..CIRCLE_SEGMENTS {
-        push_thick_line(out, point(i), point(i + 1), color, eye);
+        push_thick_line(out, point(i), point(i + 1), color, eye, lift);
     }
+}
+
+fn line_pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    shader: &wgpu::ShaderModule,
+    format: wgpu::TextureFormat,
+    label: &str,
+    depth_compare: wgpu::CompareFunction,
+) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(label),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_main"),
+            compilation_options: Default::default(),
+            buffers: &[Some(wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<Vertex>() as u64,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
+            })],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some("fs_main"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::LineList,
+            ..Default::default()
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(depth_compare),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: wgpu::MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
+    })
 }

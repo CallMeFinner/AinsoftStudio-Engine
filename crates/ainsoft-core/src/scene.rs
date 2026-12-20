@@ -145,11 +145,6 @@ impl Scene {
     /// Checks the invariants the rest of the engine relies on. Run on
     /// load, because JSON can be damaged or edited by hand.
     fn validate(&mut self) -> Result<(), SceneError> {
-        // Hand-edited files can carry out-of-range material
-        // values; clamp them before they reach the renderer.
-        for node in &mut self.nodes {
-            node.material = std::mem::take(&mut node.material).sanitized();
-        }
         let mut seen = HashSet::new();
         for node in &self.nodes {
             if !seen.insert(node.id) {
@@ -171,6 +166,12 @@ impl Scene {
             if node.parent.is_some_and(|parent| !ids.contains(&parent)) {
                 node.parent = None;
             }
+        }
+        // Material values come straight from the file. Out-of-range
+        // roughness/metallic/color would reach the renderer unchecked,
+        // so clamp them here, the same way editor input is clamped.
+        for node in &mut self.nodes {
+            node.material = std::mem::take(&mut node.material).sanitized();
         }
         // A parent cycle leaves nodes unreachable from the root list.
         // Following parents from any node must end within `len` steps.
@@ -235,17 +236,6 @@ mod tests {
     fn starter_scene_has_three_root_nodes() {
         let scene = Scene::starter();
         assert_eq!(scene.children_of(None).count(), 3);
-    }
-
-    #[test]
-    fn from_json_clamps_material_values() {
-        let scene = Scene::starter();
-        let json = scene
-            .to_json()
-            .expect("serialize")
-            .replace("\"roughness\": 0.8", "\"roughness\": 5.0");
-        let loaded = Scene::from_json(&json).expect("scene loads");
-        assert!(loaded.nodes().iter().all(|n| n.material.roughness <= 1.0));
     }
 
     #[test]
@@ -329,6 +319,20 @@ mod tests {
             Scene::from_json(&json),
             Err(SceneError::Invalid(_))
         ));
+    }
+
+    #[test]
+    fn out_of_range_material_values_are_clamped_on_load() {
+        let json = damaged_json(|v| {
+            v["nodes"][0]["material"]["roughness"] = serde_json::json!(5.0);
+            v["nodes"][0]["material"]["metallic"] = serde_json::json!(-2.0);
+            v["nodes"][0]["material"]["base_color"] = serde_json::json!([3.0, 0.5, -1.0, 1.0]);
+        });
+        let scene = Scene::from_json(&json).expect("loads");
+        let material = &scene.nodes()[0].material;
+        assert_eq!(material.roughness, 1.0);
+        assert_eq!(material.metallic, 0.0);
+        assert_eq!(material.base_color, [1.0, 0.5, 0.0, 1.0]);
     }
 
     #[test]
