@@ -332,7 +332,7 @@ impl SceneRenderer {
                 GIZMO_LENGTH,
                 (camera.distance * 0.055).max(0.16),
             ),
-            GizmoMode::Scale => {
+            GizmoMode::Move => {
                 let rotation = self
                     .selected
                     .and_then(|i| self.objects.get(i))
@@ -579,7 +579,7 @@ impl SceneRenderer {
                         );
                     }
                 }
-                GizmoMode::Move => {
+                GizmoMode::Scale => {
                     push_thick_line(&mut gizmo, c, tip, arrow_color, eye, 0.0);
                     // Box handle at the end point.
                     let h = 0.07;
