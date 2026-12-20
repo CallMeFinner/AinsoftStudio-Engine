@@ -19,30 +19,31 @@ unit-testable anywhere. Node ids are never reused inside a scene,
 so a stale editor selection cannot point at a different node.
 
 ### ainsoft-renderer
-Renderer *policy* as plain logic: `QualityTier` (resolution scale,
-auto choice from frame time), backend choice (Vulkan vs GLES
-fallback), and the smoothed `FpsCounter`. GPU work itself (wgpu)
-currently lives in the studio app; it moves here when the viewport
-grows past clear-color (Step 2-3). Honest status: the tier and
-backend policy is unit-tested but not wired to the surface yet —
-Step 1 enables Vulkan and GLES, lets wgpu pick, and reports the
-result in the checker panel. Wiring lands with device-class
+Rendering: `camera` (perspective projection, Vulkan depth
+convention), `mesh` (vertex/index geometry), and GPU pipelines
+such as the Step 3 `cube` renderer with its WGSL shader. Renderer
+policy is kept as plain, unit-tested logic beside the GPU code:
+`QualityTier` (resolution scale, automatic choice from frame
+time), backend choice (Vulkan vs GLES fallback), and the smoothed
+`FpsCounter`. The tier and backend policy is not yet wired to the
+surface; wgpu currently selects the backend and the diagnostics
+panel reports the result. Wiring lands with device-class
 detection, so the choice is based on the real phone, not a guess.
 
 ### ainsoft-studio
 The application, split by job: `app` (state and frame loop),
 `gpu` (wgpu surface, recreated on Android resume), `checker`
-(the Step 1 panel). winit owns the window/input/lifecycle loop,
+(the diagnostics panel). winit owns the window/input/lifecycle loop,
 wgpu owns the GPU surface, egui draws the overlay UI in the same
 pass. Android entry is `android_main` via NativeActivity (no
 Java/Kotlin); desktop uses a normal `main`. Both call the same
 `run` path.
 
-Frame flow (Step 1):
+Frame flow:
 
 ```
-winit event -> request redraw -> wgpu clear pass -> egui overlay
-            -> present (vsync, follows display refresh)
+winit event -> request redraw -> cube pass (color + depth)
+            -> egui overlay -> present (vsync, display refresh)
 ```
 
 Android lifecycle: the GPU surface is created on `resumed` and
@@ -52,7 +53,7 @@ at any time. The app must survive rotation and backgrounding.
 ## Dependency choices
 
 - **wgpu 30** — one Rust API over Vulkan (first-class on Android)
-  and GLES 3.0+ (fallback). WGSL shaders when 3D arrives.
+  and GLES 3.0+ (fallback). Shaders are written in WGSL.
 - **winit 0.30** — window/input; Android via android-activity
   NativeActivity. We use winit's re-export of android-activity;
   a direct dependency would risk a version mismatch at link time.
