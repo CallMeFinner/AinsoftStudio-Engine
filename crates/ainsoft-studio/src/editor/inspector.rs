@@ -8,14 +8,19 @@ use super::widgets;
 use super::{theme, EditorState};
 
 pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
-    if !st.show_inspector {
+    let anim = ui.ctx().animate_value_with_time(
+        egui::Id::unique("inspector_anim"),
+        if st.show_inspector { 1.0 } else { 0.0 },
+        0.25,
+    );
+    if anim < 0.99 {
         egui::Panel::right("ainsoft_inspector_tab")
-            .exact_size(44.0)
+            .exact_size(44.0 + anim * 316.0)
             .resizable(false)
             .frame(widgets::gutter_frame())
             .show(ui, |ui| {
                 ui.add_space(24.0);
-                if widgets::vertical_tab(ui, "Inspector") {
+                if anim < 0.5 && widgets::vertical_tab(ui, "Inspector") {
                     st.show_inspector = true;
                 }
             });
@@ -52,7 +57,7 @@ fn content(ui: &mut egui::Ui, st: &mut EditorState) {
                 38.0,
             );
         });
-        if ui.button("✕").clicked() {
+        if widgets::close_button(ui) {
             st.show_inspector = false;
         }
         widgets::icon_button(
