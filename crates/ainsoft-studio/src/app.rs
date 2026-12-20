@@ -419,46 +419,13 @@ impl ApplicationHandler for App {
                                     height,
                                 ) {
                                     self.gizmo_drag = Some((touch.id, axis));
-                                } else if self.editor.tool == editor::Tool::Rotate
-                                    && gpu.scene.selected_hit(
-                                        &self.camera,
-                                        pos.0 as f32,
-                                        pos.1 as f32,
-                                        width,
-                                        height,
-                                    )
-                                {
-                                    // Drag on object spins it; drag on empty
-                                    // space still orbits the camera.
-                                    self.free_drag = Some(touch.id);
                                 }
                             }
                         }
                     }
                     TouchPhase::Moved => {
                         if let Some(previous) = self.touches.insert(touch.id, pos) {
-                            if self.free_drag == Some(touch.id) {
-                                if self.touches.len() == 1 {
-                                    let dx = (pos.0 - previous.0) as f32;
-                                    let dy = (pos.1 - previous.1) as f32;
-                                    if let Some(gpu) = self.gpu.as_mut() {
-                                        gpu.scene.rotate_selected_free(&self.camera, dx, dy);
-                                        if let Some((center, rotation, scale)) =
-                                            gpu.scene.selected_transform()
-                                        {
-                                            if let Some(node) = self
-                                                .editor
-                                                .selected
-                                                .and_then(|id| self.editor.scene.node_mut(id))
-                                            {
-                                                node.transform.position = center;
-                                                node.transform.rotation = rotation;
-                                                node.transform.scale = scale;
-                                            }
-                                        }
-                                    }
-                                }
-                            } else if let Some((drag_id, axis)) = self.gizmo_drag {
+                            if let Some((drag_id, axis)) = self.gizmo_drag {
                                 if drag_id == touch.id && self.touches.len() == 1 {
                                     let center = self
                                         .gpu
