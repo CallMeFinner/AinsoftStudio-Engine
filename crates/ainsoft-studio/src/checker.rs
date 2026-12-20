@@ -20,7 +20,7 @@ pub(crate) fn show(ctx: &egui::Context, info: &CheckerInfo) {
         .resizable(false)
         .show(ctx, |ui| {
             ui.label(format!(
-                "Engine: AinsoftStudio {} (Step 3)",
+                "Engine: AinsoftStudio {} (Step 4)",
                 env!("CARGO_PKG_VERSION")
             ));
             ui.label(format!("Scene: {}", info.scene_name));

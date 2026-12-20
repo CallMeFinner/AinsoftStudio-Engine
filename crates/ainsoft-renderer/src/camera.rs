@@ -40,9 +40,79 @@ impl Camera {
     }
 }
 
+/// Orbit camera: yaw/pitch/distance around a target, driven by
+/// touch drag (orbit) and pinch (zoom) in Step 4.
+pub struct OrbitCamera {
+    pub target: Vec3,
+    pub yaw: f32,
+    pub pitch: f32,
+    pub distance: f32,
+    pub fov_y_degrees: f32,
+}
+
+impl OrbitCamera {
+    pub fn starter() -> Self {
+        Self {
+            target: Vec3::ZERO,
+            yaw: 0.61,
+            pitch: 0.42,
+            distance: 4.6,
+            fov_y_degrees: 45.0,
+        }
+    }
+
+    /// Drag delta in pixels. Pitch clamps short of the poles so
+    /// the view never flips upside down.
+    pub fn orbit(&mut self, dx_pixels: f32, dy_pixels: f32) {
+        self.yaw -= dx_pixels * 0.008;
+        self.pitch = (self.pitch + dy_pixels * 0.008).clamp(-1.45, 1.45);
+    }
+
+    /// Pinch ratio > 1 zooms in. Distance clamps keep the cube
+    /// out of the near plane and inside the far plane.
+    pub fn zoom(&mut self, ratio: f32) {
+        if ratio > 0.0 {
+            self.distance = (self.distance / ratio).clamp(1.6, 20.0);
+        }
+    }
+
+    pub fn position(&self) -> Vec3 {
+        let (sin_yaw, cos_yaw) = self.yaw.sin_cos();
+        let (sin_pitch, cos_pitch) = self.pitch.sin_cos();
+        self.target
+            + Vec3::new(
+                self.distance * cos_pitch * sin_yaw,
+                self.distance * sin_pitch,
+                self.distance * cos_pitch * cos_yaw,
+            )
+    }
+
+    pub fn view_projection(&self, aspect: f32) -> Mat4 {
+        Camera {
+            position: self.position(),
+            target: self.target,
+            fov_y_degrees: self.fov_y_degrees,
+        }
+        .view_projection(aspect)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn orbit_pitch_clamps_and_zoom_clamps() {
+        let mut camera = OrbitCamera::starter();
+        camera.orbit(0.0, 10_000.0);
+        assert!(camera.pitch <= 1.45);
+        camera.orbit(0.0, -20_000.0);
+        assert!(camera.pitch >= -1.45);
+        camera.zoom(1_000.0);
+        assert!(camera.distance >= 1.6);
+        camera.zoom(0.0001);
+        assert!(camera.distance <= 20.0);
+    }
 
     #[test]
     fn origin_projects_inside_clip_space() {

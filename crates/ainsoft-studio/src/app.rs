@@ -4,12 +4,14 @@
 //! one frame (3D cube + checker overlay) and asks for the next,
 //! paced by vsync in `present`.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
 
+use ainsoft_renderer::camera::OrbitCamera;
 use ainsoft_renderer::FpsCounter;
 use winit::application::ApplicationHandler;
-use winit::event::WindowEvent;
+use winit::event::{ElementState, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent};
 use winit::event_loop::ActiveEventLoop;
 use winit::window::{Window, WindowId};
 
@@ -23,7 +25,11 @@ pub(crate) struct App {
     egui_state: Option<egui_winit::State>,
     fps: FpsCounter,
     last_frame: Instant,
-    started: Instant,
+    camera: OrbitCamera,
+    touches: HashMap<u64, (f64, f64)>,
+    pinch_distance: Option<f64>,
+    mouse_drag: Option<(f64, f64)>,
+    cursor: (f64, f64),
     scene_name: String,
 }
 
@@ -36,7 +42,11 @@ impl Default for App {
             egui_state: None,
             fps: FpsCounter::new(),
             last_frame: Instant::now(),
-            started: Instant::now(),
+            camera: OrbitCamera::starter(),
+            touches: HashMap::new(),
+            pinch_distance: None,
+            mouse_drag: None,
+            cursor: (0.0, 0.0),
             // Starter scene data exists from day one, even though
             // Step 1 does not draw it yet.
             scene_name: ainsoft_core::Scene::starter().name,
@@ -149,11 +159,10 @@ impl App {
                     multiview_mask: None,
                 })
                 .forget_lifetime();
-            // Step 3 cube, full-screen viewport; the checker
-            // overlay draws after it in the same pass.
+            // Step 4: cube under the orbit camera, full-screen
+            // viewport; checker overlay draws after it.
             let aspect = gpu.config.width as f32 / gpu.config.height.max(1) as f32;
-            gpu.cube
-                .update(&gpu.queue, aspect, self.started.elapsed().as_secs_f32());
+            gpu.cube.update(&gpu.queue, &self.camera, aspect);
             gpu.cube.draw(&mut pass);
             gpu.egui_renderer.render(&mut pass, &paint_jobs, &screen);
         }
@@ -232,6 +241,69 @@ impl ApplicationHandler for App {
                 if let Some(gpu) = self.gpu.as_mut() {
                     gpu.resize(size.width, size.height);
                 }
+            }
+            WindowEvent::Touch(touch) => {
+                let pos = (touch.location.x, touch.location.y);
+                match touch.phase {
+                    TouchPhase::Started => {
+                        self.touches.insert(touch.id, pos);
+                        self.pinch_distance = None;
+                    }
+                    TouchPhase::Moved => {
+                        if let Some(previous) = self.touches.insert(touch.id, pos) {
+                            if self.touches.len() == 1 {
+                                self.camera.orbit(
+                                    (pos.0 - previous.0) as f32,
+                                    (pos.1 - previous.1) as f32,
+                                );
+                            } else if self.touches.len() == 2 {
+                                let points: Vec<_> = self.touches.values().collect();
+                                let distance = ((points[0].0 - points[1].0).powi(2)
+                                    + (points[0].1 - points[1].1).powi(2))
+                                .sqrt();
+                                if let Some(previous_distance) = self.pinch_distance {
+                                    if previous_distance > 0.0 {
+                                        self.camera.zoom((distance / previous_distance) as f32);
+                                    }
+                                }
+                                self.pinch_distance = Some(distance);
+                            }
+                        }
+                    }
+                    TouchPhase::Ended | TouchPhase::Cancelled => {
+                        self.touches.remove(&touch.id);
+                        self.pinch_distance = None;
+                    }
+                }
+            }
+            WindowEvent::MouseInput {
+                state,
+                button: MouseButton::Left,
+                ..
+            } => {
+                self.mouse_drag = match state {
+                    ElementState::Pressed => Some(self.cursor),
+                    ElementState::Released => None,
+                };
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                self.cursor = (position.x, position.y);
+                if let Some(previous) = self.mouse_drag {
+                    self.camera.orbit(
+                        (position.x - previous.0) as f32,
+                        (position.y - previous.1) as f32,
+                    );
+                }
+                if self.mouse_drag.is_some() {
+                    self.mouse_drag = Some((position.x, position.y));
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let lines = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => y,
+                    MouseScrollDelta::PixelDelta(pos) => pos.y as f32 * 0.01,
+                };
+                self.camera.zoom(1.0 + lines * 0.1);
             }
             WindowEvent::RedrawRequested => {
                 // No GPU means suspended (or init failed): stop the loop

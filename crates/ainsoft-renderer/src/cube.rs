@@ -7,20 +7,19 @@
 use glam::Mat4;
 use wgpu::util::DeviceExt;
 
-use crate::camera::Camera;
+use crate::camera::OrbitCamera;
 use crate::mesh::{cube_indices, cube_vertices, Vertex};
 
 /// Depth format shared by the pipeline and the studio surface.
 pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
-/// Draws one rotating unit cube at the origin.
+/// Draws one unit cube at the origin.
 pub struct CubeRenderer {
     pipeline: wgpu::RenderPipeline,
     vertex_buffer: wgpu::Buffer,
     index_buffer: wgpu::Buffer,
     uniform_buffer: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
-    camera: Camera,
 }
 
 impl CubeRenderer {
@@ -115,15 +114,12 @@ impl CubeRenderer {
             index_buffer,
             uniform_buffer,
             bind_group,
-            camera: Camera::starter(),
         }
     }
 
-    /// Upload this frame's MVP. Rotation is slow enough to
-    /// inspect every face; touch orbit replaces it in Step 4.
-    pub fn update(&self, queue: &wgpu::Queue, aspect: f32, elapsed_seconds: f32) {
-        let model = Mat4::from_rotation_y(elapsed_seconds * 0.6) * Mat4::from_rotation_x(0.4);
-        let mvp = self.camera.view_projection(aspect) * model;
+    /// Upload this frame's MVP from the orbit camera.
+    pub fn update(&self, queue: &wgpu::Queue, camera: &OrbitCamera, aspect: f32) {
+        let mvp = camera.view_projection(aspect);
         queue.write_buffer(
             &self.uniform_buffer,
             0,
