@@ -306,7 +306,7 @@ pub(crate) fn show(ctx: &egui::Context, state: &mut EditorState, info: &FrameInf
     //   more than 12% away from the wanted zoom.
     if state.fit_layout {
         let [w, h] = info.surface_px;
-        if w > 0 && h > 0 && info.native_ppp > 0.0 {
+        if w > h && h > 0 && info.native_ppp > 0.0 {
             let target = (w as f32 / DESIGN_W)
                 .min(h as f32 / DESIGN_H)
                 .clamp(0.5, 4.0);
