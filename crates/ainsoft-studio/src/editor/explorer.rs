@@ -16,14 +16,19 @@ enum Act {
 }
 
 pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
-    if !st.show_explorer {
+    let anim = ui.ctx().animate_value_with_time(
+        egui::Id::unique("explorer_anim"),
+        if st.show_explorer { 1.0 } else { 0.0 },
+        0.25,
+    );
+    if anim < 0.99 {
         egui::Panel::left("ainsoft_explorer_tab")
-            .exact_size(44.0)
+            .exact_size(44.0 + anim * 196.0)
             .resizable(false)
             .frame(widgets::gutter_frame())
             .show(ui, |ui| {
                 ui.add_space(24.0);
-                if widgets::vertical_tab(ui, "Explorer") {
+                if anim < 0.5 && widgets::vertical_tab(ui, "Explorer") {
                     st.show_explorer = true;
                 }
             });
@@ -49,7 +54,7 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
                         }
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("✕").clicked() {
+                        if widgets::close_button(ui) {
                             st.show_explorer = false;
                         }
                     });
