@@ -224,6 +224,11 @@ impl ApplicationHandler for App {
         // egui context must start over too or the UI renders blank.
         self.egui_ctx = egui::Context::default();
         self.egui_state = None;
+        // Fingers lifted while suspended never send Ended; stale
+        // touches would make one finger look like a pinch.
+        self.touches.clear();
+        self.pinch_distance = None;
+        self.mouse_drag = None;
     }
 
     fn window_event(

@@ -64,7 +64,7 @@ pub fn sphere(radius: f32, color: [f32; 3]) -> MeshData {
             let a = (ring * (SECTORS + 1) + sector) as u32;
             let b = a + (SECTORS + 1) as u32;
             mesh.indices
-                .extend_from_slice(&[a, b, a + 1, a + 1, b, b + 1]);
+                .extend_from_slice(&[a, a + 1, b, a + 1, b + 1, b]);
         }
     }
     mesh
@@ -88,9 +88,9 @@ pub fn cylinder(radius: f32, height: f32, color: [f32; 3]) -> MeshData {
             &mut mesh,
             [
                 [x0, -half, z0],
-                [x1, -half, z1],
-                [x1, half, z1],
                 [x0, half, z0],
+                [x1, half, z1],
+                [x1, -half, z1],
             ],
             color,
         );
@@ -98,11 +98,11 @@ pub fn cylinder(radius: f32, height: f32, color: [f32; 3]) -> MeshData {
         let base = mesh.vertices.len() as u32;
         for position in [
             [0.0, half, 0.0],
-            [x0, half, z0],
             [x1, half, z1],
+            [x0, half, z0],
             [0.0, -half, 0.0],
-            [x1, -half, z1],
             [x0, -half, z0],
+            [x1, -half, z1],
         ] {
             mesh.vertices.push(Vertex { position, color });
         }
@@ -162,6 +162,35 @@ mod tests {
                 .indices
                 .iter()
                 .all(|&i| (i as usize) < mesh.vertices.len()));
+        }
+    }
+
+    #[test]
+    fn sphere_and_cylinder_faces_point_outward() {
+        // Back-face culling hides inward-wound triangles, so
+        // every face normal must point away from the center.
+        for mesh in [sphere(0.5, [0.1; 3]), cylinder(0.4, 1.0, [0.1; 3])] {
+            for tri in mesh.indices.chunks(3) {
+                let p: Vec<[f32; 3]> = tri
+                    .iter()
+                    .map(|&i| mesh.vertices[i as usize].position)
+                    .collect();
+                let u = [p[1][0] - p[0][0], p[1][1] - p[0][1], p[1][2] - p[0][2]];
+                let v = [p[2][0] - p[0][0], p[2][1] - p[0][1], p[2][2] - p[0][2]];
+                let normal = [
+                    u[1] * v[2] - u[2] * v[1],
+                    u[2] * v[0] - u[0] * v[2],
+                    u[0] * v[1] - u[1] * v[0],
+                ];
+                let centroid = [
+                    (p[0][0] + p[1][0] + p[2][0]) / 3.0,
+                    (p[0][1] + p[1][1] + p[2][1]) / 3.0,
+                    (p[0][2] + p[1][2] + p[2][2]) / 3.0,
+                ];
+                let dot =
+                    normal[0] * centroid[0] + normal[1] * centroid[1] + normal[2] * centroid[2];
+                assert!(dot > -1e-6, "inward face: dot={dot}");
+            }
         }
     }
 

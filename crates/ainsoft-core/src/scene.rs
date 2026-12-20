@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use glam::Mat4;
 use serde::{Deserialize, Serialize};
@@ -159,8 +159,21 @@ impl Scene {
         if let Some(highest) = self.nodes.iter().map(|node| node.id.0).max() {
             self.next_id = self.next_id.max(highest.saturating_add(1));
         }
+        // A dangling parent id would hide the node from the
+        // hierarchy; repair it to a root instead of dropping it.
+        let ids: HashSet<NodeId> = self.nodes.iter().map(|node| node.id).collect();
+        for node in &mut self.nodes {
+            if node.parent.is_some_and(|parent| !ids.contains(&parent)) {
+                node.parent = None;
+            }
+        }
         // A parent cycle leaves nodes unreachable from the root list.
         // Following parents from any node must end within `len` steps.
+        let parents: HashMap<NodeId, Option<NodeId>> = self
+            .nodes
+            .iter()
+            .map(|node| (node.id, node.parent))
+            .collect();
         for start in &self.nodes {
             let mut current = start.parent;
             let mut steps = 0;
@@ -172,7 +185,7 @@ impl Scene {
                         start.id.0
                     )));
                 }
-                current = self.node(parent_id).and_then(|parent| parent.parent);
+                current = parents.get(&parent_id).copied().flatten();
             }
         }
         Ok(())

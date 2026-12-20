@@ -187,7 +187,9 @@ impl SceneRenderer {
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.bind_group, &[]);
         pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
-        pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint16);
+        // MeshData indices are u32; reading them as Uint16 would
+        // split each index into two garbage halves.
+        pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
         pass.draw_indexed(0..self.index_count, 0, 0..1);
         pass.set_pipeline(&self.grid_pipeline);
         pass.set_vertex_buffer(0, self.grid_buffer.slice(..));
