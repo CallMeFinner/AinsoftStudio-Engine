@@ -13,6 +13,7 @@
 mod android_log;
 mod app;
 mod checker;
+mod editor;
 mod frame_rate;
 mod gpu;
 

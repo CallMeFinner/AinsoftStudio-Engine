@@ -231,6 +231,19 @@ impl SceneRenderer {
         }
     }
 
+    pub fn select_index(&mut self, index: Option<usize>) {
+        self.selected = index.filter(|i| *i < self.objects.len());
+    }
+
+    pub fn set_object_center(&mut self, index: usize, center: Vec3) {
+        if let Some(object) = self.objects.get_mut(index) {
+            if object.center != center && center.is_finite() {
+                object.center = center;
+                self.scene_dirty = true;
+            }
+        }
+    }
+
     pub fn selected(&self) -> Option<usize> {
         self.selected
     }

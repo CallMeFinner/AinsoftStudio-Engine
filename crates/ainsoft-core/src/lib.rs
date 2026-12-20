@@ -7,6 +7,9 @@ pub mod material;
 pub mod scene;
 pub mod transform;
 
+/// Re-exported so editor/renderer code uses the exact glam
+/// version the scene types are built with.
+pub use glam;
 pub use material::Material;
 pub use scene::{Node, NodeId, Scene, SCENE_FORMAT_VERSION};
 pub use transform::Transform;

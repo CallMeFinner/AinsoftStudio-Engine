@@ -1,0 +1,143 @@
+//! Center panel: transparent over the wgpu viewport, with the tool
+//! bar, Persp button, Delete/Add/Duplicate bar and the axis gizmo.
+
+use egui::{
+    pos2, vec2, Align2, Area, FontId, Frame, Id, Order, Painter, Pos2, Shape, Stroke, StrokeKind,
+    Vec2,
+};
+
+use super::icons::Icon;
+use super::widgets::{self, Pill, PillStyle};
+use super::{theme, EditorState, Tool};
+
+pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
+    let ctx = ui.ctx().clone();
+    egui::CentralPanel::default()
+        .frame(Frame::new().inner_margin(6.0))
+        .show(ui, |ui| {
+            let rect = ui.max_rect();
+            st.viewport_rect = rect;
+            ui.painter().rect_stroke(
+                rect,
+                12.0,
+                Stroke::new(1.0, theme::LINE),
+                StrokeKind::Inside,
+            );
+
+            // The gizmo is static for now; drive `dirs` from the camera
+            // orientation when the orbit camera exposes it.
+            let dirs = [vec2(-34.0, -10.0), vec2(0.0, -44.0), vec2(-46.0, 12.0)];
+            axes_gizmo(ui.painter(), rect.left_top() + vec2(82.0, 72.0), dirs);
+
+            tool_bar(&ctx, st, pos2(rect.center().x, rect.top() + 24.0));
+            persp_button(&ctx, pos2(rect.right() - 16.0, rect.top() + 26.0));
+            action_bar(&ctx, st, pos2(rect.center().x, rect.bottom() - 24.0));
+        });
+}
+
+fn tool_bar(ctx: &egui::Context, st: &mut EditorState, pos: Pos2) {
+    Area::new(Id::unique("ainsoft_vp_tools"))
+        .order(Order::Foreground)
+        .fixed_pos(pos)
+        .pivot(Align2::CENTER_TOP)
+        .show(ctx, |ui| {
+            widgets::float_frame().show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    for tool in Tool::ALL {
+                        let clicked = Pill::new(tool.label())
+                            .icon(tool.icon())
+                            .selected(st.tool == tool)
+                            .height(36.0)
+                            .show(ui)
+                            .clicked();
+                        if clicked {
+                            st.tool = tool;
+                        }
+                    }
+                });
+            });
+        });
+}
+
+fn persp_button(ctx: &egui::Context, pos: Pos2) {
+    Area::new(Id::unique("ainsoft_vp_persp"))
+        .order(Order::Foreground)
+        .fixed_pos(pos)
+        .pivot(Align2::RIGHT_TOP)
+        .show(ctx, |ui| {
+            Pill::new("Persp")
+                .icon(Icon::Cube)
+                .style(PillStyle::Outlined)
+                .height(38.0)
+                .chevron()
+                .show(ui);
+        });
+}
+
+fn action_bar(ctx: &egui::Context, st: &mut EditorState, pos: Pos2) {
+    Area::new(Id::unique("ainsoft_vp_actions"))
+        .order(Order::Foreground)
+        .fixed_pos(pos)
+        .pivot(Align2::CENTER_BOTTOM)
+        .show(ctx, |ui| {
+            widgets::float_frame().show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    if Pill::new("Delete")
+                        .icon(Icon::Trash)
+                        .height(36.0)
+                        .show(ui)
+                        .clicked()
+                    {
+                        st.delete_selected();
+                    }
+                    widgets::separator(ui, 22.0);
+                    if Pill::new("Add")
+                        .icon(Icon::Plus)
+                        .height(36.0)
+                        .show(ui)
+                        .clicked()
+                    {
+                        st.add_cube();
+                    }
+                    widgets::separator(ui, 22.0);
+                    if Pill::new("Duplicate")
+                        .icon(Icon::Duplicate)
+                        .height(36.0)
+                        .show(ui)
+                        .clicked()
+                    {
+                        st.duplicate_selected();
+                    }
+                });
+            });
+        });
+}
+
+/// Small X/Y/Z orientation gizmo; `dirs` are screen-space axis vectors.
+fn axes_gizmo(p: &Painter, origin: Pos2, dirs: [Vec2; 3]) {
+    for (i, dir) in dirs.into_iter().enumerate() {
+        let color = theme::AXIS[i];
+        let end = origin + dir;
+        p.line_segment([origin, end], Stroke::new(2.0, color));
+        let n = dir.normalized();
+        let perp = vec2(-n.y, n.x);
+        p.add(Shape::convex_polygon(
+            vec![
+                end + n * 7.0,
+                end - n * 3.0 + perp * 5.0,
+                end - n * 3.0 - perp * 5.0,
+            ],
+            color,
+            Stroke::NONE,
+        ));
+        p.text(
+            end + n * 16.0,
+            Align2::CENTER_CENTER,
+            ["X", "Y", "Z"][i],
+            FontId::proportional(17.0),
+            color,
+        );
+    }
+}

@@ -1,0 +1,226 @@
+//! Left panel: Explorer (scene hierarchy) and Files tabs.
+
+use ainsoft_core::{Node, NodeId, Scene};
+use egui::{pos2, vec2, Align2, FontId, Rect, RichText, Sense, Stroke, StrokeKind};
+
+use super::icons::Icon;
+use super::widgets;
+use super::{theme, EditorState, LeftTab};
+
+const MAX_DEPTH: usize = 32;
+
+enum Act {
+    Select(NodeId),
+    ToggleVisible(NodeId),
+    Delete(NodeId),
+}
+
+pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
+    egui::Panel::left("ainsoft_explorer")
+        .exact_size(276.0)
+        .resizable(false)
+        .frame(widgets::gutter_frame())
+        .show(ui, |ui| {
+            widgets::panel_frame().show(ui, |ui| {
+                ui.set_min_size(ui.available_size());
+                ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+
+                ui.horizontal(|ui| {
+                    ui.add_space(8.0);
+                    for (tab, label) in [(LeftTab::Explorer, "Explorer"), (LeftTab::Files, "Files")]
+                    {
+                        if widgets::underline_tab(ui, label, st.left_tab == tab).clicked() {
+                            st.left_tab = tab;
+                        }
+                    }
+                });
+                let y = ui.min_rect().bottom();
+                ui.painter()
+                    .hline(ui.max_rect().x_range(), y, Stroke::new(1.0, theme::LINE));
+
+                match st.left_tab {
+                    LeftTab::Explorer => explorer_tab(ui, st),
+                    LeftTab::Files => {
+                        ui.add_space(16.0);
+                        ui.horizontal(|ui| {
+                            ui.add_space(16.0);
+                            ui.label(RichText::new("No project files yet.").color(theme::MUTED));
+                        });
+                    }
+                }
+            });
+        });
+}
+
+fn explorer_tab(ui: &mut egui::Ui, st: &mut EditorState) {
+    ui.add_space(12.0);
+    ui.horizontal(|ui| {
+        ui.add_space(12.0);
+        let width = ui.available_width() - 12.0;
+        ui.allocate_ui(vec2(width, 34.0), |ui| {
+            widgets::search_field(ui, &mut st.explorer_search, "Search...", Icon::Search);
+        });
+    });
+    ui.add_space(8.0);
+
+    let mut acts = Vec::new();
+    let rows = visible_rows(&st.scene, &st.explorer_search);
+    let height = (ui.available_height() - 48.0).max(40.0);
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .max_height(height)
+        .show(ui, |ui| {
+            for (id, depth) in rows {
+                if let Some(node) = st.scene.node(id) {
+                    row(ui, node, depth, st.selected == Some(id), &mut acts);
+                    ui.add_space(6.0);
+                }
+            }
+        });
+
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        ui.add_space(12.0);
+        let (r, resp) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
+        let p = ui.painter();
+        let edge = if resp.hovered() {
+            theme::ACCENT
+        } else {
+            theme::LINE_2
+        };
+        p.circle_stroke(r.center(), 14.0, Stroke::new(1.0, edge));
+        Icon::Plus.paint(p, r.center(), 14.0, theme::MUTED);
+        if resp.clicked() {
+            st.add_cube();
+        }
+    });
+
+    for act in acts {
+        match act {
+            Act::Select(id) => st.selected = Some(id),
+            Act::ToggleVisible(id) => {
+                if let Some(node) = st.scene.node_mut(id) {
+                    node.visible = !node.visible;
+                }
+            }
+            Act::Delete(id) => {
+                st.scene.remove_node(id);
+                if st.selected.is_some_and(|s| st.scene.node(s).is_none()) {
+                    st.selected = None;
+                }
+            }
+        }
+    }
+}
+
+/// Hierarchy order with depth, or a flat list of matches while searching.
+fn visible_rows(scene: &Scene, search: &str) -> Vec<(NodeId, usize)> {
+    let needle = search.trim().to_lowercase();
+    if !needle.is_empty() {
+        return scene
+            .nodes()
+            .iter()
+            .filter(|n| n.name.to_lowercase().contains(&needle))
+            .map(|n| (n.id, 0))
+            .collect();
+    }
+    fn walk(scene: &Scene, parent: Option<NodeId>, depth: usize, out: &mut Vec<(NodeId, usize)>) {
+        if depth > MAX_DEPTH {
+            return;
+        }
+        for node in scene.children_of(parent) {
+            out.push((node.id, depth));
+            walk(scene, Some(node.id), depth + 1, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(scene, None, 0, &mut out);
+    out
+}
+
+fn icon_for(name: &str) -> Icon {
+    let n = name.to_lowercase();
+    if n.contains("sphere") {
+        Icon::Sphere
+    } else if n.contains("cylinder") {
+        Icon::Cylinder
+    } else if n.contains("ground") || n.contains("plane") {
+        Icon::Grid
+    } else {
+        Icon::Cube
+    }
+}
+
+fn row(ui: &mut egui::Ui, node: &Node, depth: usize, selected: bool, acts: &mut Vec<Act>) {
+    let (full, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
+    let rect = full.shrink2(vec2(10.0, 0.0));
+    let eye_rect =
+        Rect::from_center_size(pos2(rect.right() - 22.0, rect.center().y), vec2(28.0, 28.0));
+    let del_rect =
+        Rect::from_center_size(pos2(rect.right() - 54.0, rect.center().y), vec2(28.0, 28.0));
+    let eye = ui.interact(
+        eye_rect,
+        ui.scope_id().with(("eye", node.id.0)),
+        Sense::click(),
+    );
+    let del = selected.then(|| {
+        ui.interact(
+            del_rect,
+            ui.scope_id().with(("del", node.id.0)),
+            Sense::click(),
+        )
+    });
+
+    let p = ui.painter();
+    if selected {
+        p.rect_filled(rect, 9.0, theme::ACTIVE_BG);
+        p.rect_stroke(
+            rect,
+            9.0,
+            Stroke::new(1.0, theme::ACCENT_EDGE),
+            StrokeKind::Inside,
+        );
+    } else if resp.hovered() {
+        p.rect_filled(rect, 9.0, theme::HOVER);
+    }
+    let text_color = if node.visible {
+        theme::TEXT
+    } else {
+        theme::MUTED
+    };
+    let x0 = rect.left() + 12.0 + depth as f32 * 16.0;
+    icon_for(&node.name).paint(p, pos2(x0 + 9.0, rect.center().y), 18.0, theme::TEXT_SOFT);
+    p.text(
+        pos2(x0 + 32.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        &node.name,
+        FontId::proportional(15.0),
+        text_color,
+    );
+    let eye_color = if node.visible {
+        theme::TEXT_SOFT
+    } else {
+        theme::MUTED.linear_multiply(0.6)
+    };
+    Icon::Eye.paint(p, eye_rect.center(), 18.0, eye_color);
+    if !node.visible {
+        p.line_segment(
+            [
+                eye_rect.center() + vec2(-8.0, 8.0),
+                eye_rect.center() + vec2(8.0, -8.0),
+            ],
+            Stroke::new(1.6, eye_color),
+        );
+    }
+    if del.is_some() {
+        Icon::Trash.paint(p, del_rect.center(), 18.0, theme::TEXT_SOFT);
+    }
+
+    if del.is_some_and(|d| d.clicked()) {
+        acts.push(Act::Delete(node.id));
+    } else if eye.clicked() {
+        acts.push(Act::ToggleVisible(node.id));
+    } else if resp.clicked() {
+        acts.push(Act::Select(node.id));
+    }
+}

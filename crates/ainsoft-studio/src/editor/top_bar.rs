@@ -1,0 +1,155 @@
+//! Top bar: brand, undo/redo, save, workspace tabs, run controls, fps.
+
+use egui::{
+    vec2, Align, Align2, Color32, FontId, Frame, Layout, RichText, Sense, Stroke, StrokeKind,
+};
+
+use super::icons::Icon;
+use super::widgets::{self, Pill, PillStyle, Tone};
+use super::{theme, EditorState, FrameInfo, RunState, Workspace};
+
+const RUN_W: f32 = 3.0 * 48.0 + 2.0 * 8.0;
+const RIGHT_W: f32 = 200.0;
+
+pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState, info: &FrameInfo) {
+    egui::Panel::top("ainsoft_top_bar")
+        .exact_size(66.0)
+        .resizable(false)
+        .frame(Frame::new().fill(theme::TOP_BAR))
+        .show(ui, |ui| {
+            let r = ui.max_rect();
+            ui.painter()
+                .hline(r.x_range(), r.bottom(), Stroke::new(1.0, theme::LINE));
+            ui.horizontal_centered(|ui| {
+                ui.add_space(14.0);
+                brand(ui);
+                ui.add_space(10.0);
+
+                let btn = vec2(40.0, 40.0);
+                widgets::icon_button(ui, Icon::Undo, btn, Tone::Plain, false, false);
+                widgets::icon_button(ui, Icon::Redo, btn, Tone::Plain, false, false);
+                if Pill::new("Save")
+                    .icon(Icon::Save)
+                    .style(PillStyle::Outlined)
+                    .height(40.0)
+                    .show(ui)
+                    .clicked()
+                {
+                    st.save_requested = true;
+                }
+
+                ui.add_space(8.0);
+                workspace_tabs(ui, st);
+
+                ui.add_space((ui.available_width() - RUN_W - RIGHT_W - 40.0).max(8.0));
+                run_controls(ui, st);
+
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.add_space(14.0);
+                    widgets::icon_button(ui, Icon::Menu, btn, Tone::Plain, false, true);
+                    fps_chip(ui, info.fps);
+                });
+            });
+        });
+}
+
+fn brand(ui: &mut egui::Ui) {
+    let (r, _) = ui.allocate_exact_size(vec2(48.0, 48.0), Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(r, 12.0, Color32::from_rgb(0x16, 0x20, 0x38));
+    p.rect_stroke(r, 12.0, Stroke::new(1.0, theme::LINE_2), StrokeKind::Inside);
+    p.text(
+        r.center(),
+        Align2::CENTER_CENTER,
+        "A",
+        FontId::proportional(26.0),
+        theme::ACCENT,
+    );
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        ui.add_space(9.0);
+        ui.label(RichText::new("Ainsoft Studio").size(22.0).strong());
+        ui.label(RichText::new("Game Engine").size(11.0).color(theme::MUTED));
+    });
+}
+
+fn workspace_tabs(ui: &mut egui::Ui, st: &mut EditorState) {
+    let tabs = [
+        (Workspace::Home, "Home", Icon::Home),
+        (Workspace::Model, "Model", Icon::Cube),
+        (Workspace::Ui, "UI", Icon::Layout),
+        (Workspace::Script, "Script", Icon::Code),
+    ];
+    Frame::new()
+        .fill(theme::PANEL)
+        .stroke(Stroke::new(1.0, theme::LINE))
+        .corner_radius(12.0)
+        .inner_margin(4.0)
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                for (ws, label, icon) in tabs {
+                    let clicked = Pill::new(label)
+                        .icon(icon)
+                        .style(PillStyle::Tab)
+                        .selected(st.workspace == ws)
+                        .height(38.0)
+                        .show(ui)
+                        .clicked();
+                    if clicked {
+                        st.workspace = ws;
+                    }
+                }
+            });
+        });
+}
+
+fn run_controls(ui: &mut egui::Ui, st: &mut EditorState) {
+    let size = vec2(48.0, 44.0);
+    if widgets::icon_button(
+        ui,
+        Icon::Play,
+        size,
+        Tone::Green,
+        st.run == RunState::Playing,
+        true,
+    )
+    .clicked()
+    {
+        st.run = RunState::Playing;
+    }
+    if widgets::icon_button(
+        ui,
+        Icon::Pause,
+        size,
+        Tone::Plain,
+        st.run == RunState::Paused,
+        true,
+    )
+    .clicked()
+    {
+        st.run = match st.run {
+            RunState::Playing => RunState::Paused,
+            RunState::Paused => RunState::Playing,
+            RunState::Stopped => RunState::Stopped,
+        };
+    }
+    if widgets::icon_button(ui, Icon::Stop, size, Tone::Red, false, true).clicked() {
+        st.run = RunState::Stopped;
+    }
+}
+
+fn fps_chip(ui: &mut egui::Ui, fps: f32) {
+    let (r, _) = ui.allocate_exact_size(vec2(116.0, 40.0), Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(r, 10.0, theme::PANEL_2);
+    p.rect_stroke(r, 10.0, Stroke::new(1.0, theme::LINE), StrokeKind::Inside);
+    p.circle_filled(egui::pos2(r.left() + 20.0, r.center().y), 5.0, theme::GREEN);
+    p.text(
+        egui::pos2(r.left() + 36.0, r.center().y),
+        Align2::LEFT_CENTER,
+        format!("{fps:.0} fps"),
+        FontId::proportional(15.0),
+        theme::TEXT,
+    );
+}

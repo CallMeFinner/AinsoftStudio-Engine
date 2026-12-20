@@ -1,0 +1,268 @@
+//! Editor UI: top bar, Explorer, Inspector, viewport overlay and
+//! status bar, in the layout/theme of the Ainsoft Studio mockup.
+//!
+//! The 3D viewport is still drawn by wgpu behind egui; the central
+//! panel is transparent and only carries the tool overlays.
+//!
+//! Wiring in `app.rs` (see INSTALL.md for the full diff):
+//! - add a field `editor: editor::EditorState` (it implements `Default`)
+//! - inside `run_pass`, call `editor::show(ctx, &mut self.editor, &frame_info)`
+//! - skip camera/gizmo input while `egui_ctx.wants_pointer_input()`
+//! - use `editor.viewport_rect` (egui points) as the 3D viewport/scissor
+
+// Remove once app.rs calls `show`.
+#![allow(dead_code)]
+
+mod explorer;
+mod icons;
+mod inspector;
+mod status_bar;
+mod theme;
+mod top_bar;
+mod viewport;
+mod widgets;
+
+use ainsoft_core::glam::Vec3;
+use ainsoft_core::{NodeId, Scene, Transform};
+
+/// Layout is designed at 1600 x 720 points (landscape phone).
+const DESIGN_W: f32 = 1600.0;
+const DESIGN_H: f32 = 720.0;
+
+/// Per-frame facts the editor shows but does not own.
+pub(crate) struct FrameInfo<'a> {
+    pub(crate) fps: f32,
+    pub(crate) frame_ms: f32,
+    pub(crate) backend_name: &'a str,
+    pub(crate) adapter_name: &'a str,
+    /// Surface size in physical pixels.
+    pub(crate) surface_px: [u32; 2],
+    /// The window's own scale factor (before the editor's zoom).
+    pub(crate) native_ppp: f32,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Workspace {
+    Home,
+    Model,
+    Ui,
+    Script,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Tool {
+    Select,
+    Move,
+    Rotate,
+    Scale,
+}
+
+impl Tool {
+    pub(crate) const ALL: [Tool; 4] = [Tool::Select, Tool::Move, Tool::Rotate, Tool::Scale];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Tool::Select => "Select",
+            Tool::Move => "Move",
+            Tool::Rotate => "Rotate",
+            Tool::Scale => "Scale",
+        }
+    }
+
+    pub(crate) fn icon(self) -> icons::Icon {
+        match self {
+            Tool::Select => icons::Icon::Cursor,
+            Tool::Move => icons::Icon::Move,
+            Tool::Rotate => icons::Icon::Rotate,
+            Tool::Scale => icons::Icon::Scale,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum LeftTab {
+    Explorer,
+    Files,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum RunState {
+    Stopped,
+    Playing,
+    Paused,
+}
+
+pub(crate) struct EditorState {
+    pub(crate) scene: Scene,
+    pub(crate) selected: Option<NodeId>,
+    pub(crate) workspace: Workspace,
+    pub(crate) tool: Tool,
+    pub(crate) left_tab: LeftTab,
+    pub(crate) run: RunState,
+    /// Set by the Save button; the app clears it after saving.
+    pub(crate) save_requested: bool,
+    /// Rect (egui points) the 3D scene should be drawn into.
+    pub(crate) viewport_rect: egui::Rect,
+    /// Scale the whole UI so the 1600 x 720 layout fits the screen.
+    pub(crate) fit_layout: bool,
+    /// Show the old bottom-right diagnostics text as well.
+    pub(crate) show_diagnostics: bool,
+    pub(crate) explorer_search: String,
+    pub(crate) inspector_filter: String,
+    pub(crate) open_transform: bool,
+    pub(crate) open_material: bool,
+    pub(crate) open_mesh: bool,
+}
+
+impl Default for EditorState {
+    fn default() -> Self {
+        let scene = Scene::starter();
+        let selected = scene
+            .nodes()
+            .iter()
+            .find(|n| n.name == "Cube")
+            .or_else(|| scene.nodes().first())
+            .map(|n| n.id);
+        Self {
+            scene,
+            selected,
+            workspace: Workspace::Home,
+            tool: Tool::Select,
+            left_tab: LeftTab::Explorer,
+            run: RunState::Stopped,
+            save_requested: false,
+            viewport_rect: egui::Rect::NOTHING,
+            fit_layout: true,
+            show_diagnostics: false,
+            explorer_search: String::new(),
+            inspector_filter: String::new(),
+            open_transform: true,
+            open_material: true,
+            open_mesh: false,
+        }
+    }
+}
+
+impl EditorState {
+    fn unused_name(&self, base: &str) -> String {
+        let taken = |name: &str| self.scene.nodes().iter().any(|n| n.name == name);
+        if !taken(base) {
+            return base.to_string();
+        }
+        (2..)
+            .map(|i| format!("{base} {i}"))
+            .find(|name| !taken(name))
+            .expect("unbounded range always yields a free name")
+    }
+
+    pub(crate) fn add_cube(&mut self) {
+        let name = self.unused_name("Cube");
+        let id = self.scene.add_node(
+            name,
+            None,
+            Transform::from_position(Vec3::new(0.0, 0.5, 0.0)),
+        );
+        self.selected = Some(id);
+    }
+
+    pub(crate) fn duplicate_selected(&mut self) {
+        let Some(node) = self.selected.and_then(|id| self.scene.node(id)).cloned() else {
+            return;
+        };
+        let mut transform = node.transform;
+        transform.position.x += 1.0;
+        let name = self.unused_name(&format!("{} Copy", node.name));
+        let id = self.scene.add_node(name, node.parent, transform);
+        if let Some(copy) = self.scene.node_mut(id) {
+            copy.material = node.material.clone();
+        }
+        self.selected = Some(id);
+    }
+
+    pub(crate) fn delete_selected(&mut self) {
+        if let Some(id) = self.selected.take() {
+            self.scene.remove_node(id);
+        }
+    }
+}
+
+/// Draws the whole editor for one egui pass.
+pub(crate) fn show(ctx: &egui::Context, state: &mut EditorState, info: &FrameInfo) {
+    theme::apply_once(ctx);
+    if state.fit_layout {
+        fit_layout(ctx, info);
+    }
+    // Panel order matters: top/bottom, then sides, then the center.
+    ctx.root_ui(|ui| {
+        top_bar::show(ui, state, info);
+        status_bar::show(ui, state, info);
+        explorer::show(ui, state);
+        inspector::show(ui, state);
+        viewport::show(ui, state);
+    });
+}
+
+fn fit_layout(ctx: &egui::Context, info: &FrameInfo) {
+    let [w, h] = info.surface_px;
+    if w == 0 || h == 0 || info.native_ppp <= 0.0 {
+        return;
+    }
+    let target = (w as f32 / DESIGN_W)
+        .min(h as f32 / DESIGN_H)
+        .clamp(0.5, 4.0);
+    let zoom = target / info.native_ppp;
+    if (ctx.zoom_factor() - zoom).abs() > 0.01 {
+        ctx.set_zoom_factor(zoom);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn starter_selects_the_cube() {
+        let state = EditorState::default();
+        let id = state.selected.expect("something is selected");
+        assert_eq!(state.scene.node(id).expect("exists").name, "Cube");
+    }
+
+    #[test]
+    fn added_nodes_get_unique_names() {
+        let mut state = EditorState::default();
+        state.add_cube();
+        state.add_cube();
+        let mut names: Vec<_> = state.scene.nodes().iter().map(|n| n.name.clone()).collect();
+        let total = names.len();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), total);
+    }
+
+    #[test]
+    fn duplicate_copies_material_and_selects_the_copy() {
+        let mut state = EditorState::default();
+        let original = state.selected.expect("selected");
+        state
+            .scene
+            .node_mut(original)
+            .expect("exists")
+            .material
+            .roughness = 0.35;
+        state.duplicate_selected();
+        let copy = state.selected.expect("copy selected");
+        assert_ne!(copy, original);
+        assert_eq!(
+            state.scene.node(copy).expect("exists").material.roughness,
+            0.35
+        );
+    }
+
+    #[test]
+    fn delete_clears_selection() {
+        let mut state = EditorState::default();
+        state.delete_selected();
+        assert!(state.selected.is_none());
+        assert_eq!(state.scene.nodes().len(), 2);
+    }
+}

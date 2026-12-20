@@ -16,6 +16,7 @@ use winit::event_loop::ActiveEventLoop;
 use winit::window::{Window, WindowId};
 
 use crate::checker::{self, CheckerInfo};
+use crate::editor::{self, EditorState, FrameInfo};
 use crate::gpu::{Gpu, CLEAR_COLOR};
 
 pub(crate) struct App {
@@ -26,6 +27,7 @@ pub(crate) struct App {
     fps: FpsCounter,
     last_frame: Instant,
     camera: OrbitCamera,
+    editor: EditorState,
     touches: HashMap<u64, (f64, f64)>,
     touch_start: HashMap<u64, ((f64, f64), Instant)>,
     gizmo_drag: Option<(u64, usize)>,
@@ -44,6 +46,7 @@ impl Default for App {
             fps: FpsCounter::new(),
             last_frame: Instant::now(),
             camera: OrbitCamera::starter(),
+            editor: EditorState::default(),
             touches: HashMap::new(),
             touch_start: HashMap::new(),
             gizmo_drag: None,
@@ -93,9 +96,37 @@ impl App {
             surface_width: gpu.config.width,
             surface_height: gpu.config.height,
         };
-        let full_output = self
-            .egui_ctx
-            .run_pass(raw_input, |ctx| checker::show(ctx, &info));
+        let frame_info = FrameInfo {
+            fps: self.fps.fps(),
+            frame_ms: self.fps.frame_ms(),
+            backend_name: &gpu.backend_name,
+            adapter_name: &gpu.adapter_name,
+            surface_px: [gpu.config.width, gpu.config.height],
+            native_ppp: window.scale_factor() as f32,
+        };
+        let editor = &mut self.editor;
+        let full_output = self.egui_ctx.run_pass(raw_input, |ctx| {
+            editor::show(ctx, editor, &frame_info);
+            if editor.show_diagnostics {
+                checker::show(ctx, &info);
+            }
+        });
+        // Bridge editor scene to renderer objects (Cube/Sphere/
+        // Cylinder by name) until the renderer draws the scene
+        // graph directly.
+        for (index, name) in ["Cube", "Sphere", "Cylinder"].iter().enumerate() {
+            if let Some(node) = self.editor.scene.nodes().iter().find(|n| &n.name == name) {
+                gpu.scene.set_object_center(index, node.transform.position);
+            }
+        }
+        let selected_index = self.editor.selected.and_then(|id| {
+            self.editor.scene.node(id).and_then(|node| {
+                ["Cube", "Sphere", "Cylinder"]
+                    .iter()
+                    .position(|n| *n == node.name)
+            })
+        });
+        gpu.scene.select_index(selected_index);
         egui_state.handle_platform_output(&window, full_output.platform_output);
 
         let paint_jobs = self
@@ -254,6 +285,9 @@ impl ApplicationHandler for App {
                 let (width, height) = (size.width as f32, size.height as f32);
                 match touch.phase {
                     TouchPhase::Started => {
+                        if self.egui_ctx.egui_wants_pointer_input() {
+                            return;
+                        }
                         self.touches.insert(touch.id, pos);
                         self.touch_start.insert(touch.id, (pos, Instant::now()));
                         self.pinch_distance = None;
@@ -295,6 +329,19 @@ impl ApplicationHandler for App {
                                     );
                                     if let Some(gpu) = self.gpu.as_mut() {
                                         gpu.scene.move_selected(axis, amount);
+                                        if let Some(center) = gpu
+                                            .scene
+                                            .selected()
+                                            .and_then(|i| gpu.scene.object_center(i))
+                                        {
+                                            if let Some(node) = self
+                                                .editor
+                                                .selected
+                                                .and_then(|id| self.editor.scene.node_mut(id))
+                                            {
+                                                node.transform.position = center;
+                                            }
+                                        }
                                     }
                                 }
                             } else if self.touches.len() == 1 {
@@ -339,6 +386,18 @@ impl ApplicationHandler for App {
                                             width,
                                             height,
                                         );
+                                        let name = gpu
+                                            .scene
+                                            .selected()
+                                            .and_then(|i| ["Cube", "Sphere", "Cylinder"].get(i));
+                                        self.editor.selected = name.and_then(|name| {
+                                            self.editor
+                                                .scene
+                                                .nodes()
+                                                .iter()
+                                                .find(|n| &n.name == name)
+                                                .map(|n| n.id)
+                                        });
                                     }
                                 }
                             }

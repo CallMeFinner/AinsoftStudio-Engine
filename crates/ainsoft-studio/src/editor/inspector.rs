@@ -1,0 +1,158 @@
+//! Right panel: Transform, Material and Mesh sections of the selection.
+
+use ainsoft_core::glam::{EulerRot, Quat};
+use egui::{vec2, Align2, FontId, RichText, Sense, Stroke, StrokeKind};
+
+use super::icons::Icon;
+use super::widgets;
+use super::{theme, EditorState};
+
+pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
+    egui::Panel::right("ainsoft_inspector")
+        .exact_size(356.0)
+        .resizable(false)
+        .frame(widgets::gutter_frame())
+        .show(ui, |ui| {
+            widgets::panel_frame().show(ui, |ui| {
+                ui.set_min_size(ui.available_size());
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| content(ui, st));
+            });
+        });
+}
+
+fn content(ui: &mut egui::Ui, st: &mut EditorState) {
+    ui.spacing_mut().item_spacing = vec2(8.0, 12.0);
+
+    ui.horizontal(|ui| {
+        ui.add_space(12.0);
+        let width = (ui.available_width() - 12.0 - 48.0).max(60.0);
+        ui.allocate_ui(vec2(width, 38.0), |ui| {
+            widgets::search_field(ui, &mut st.inspector_filter, "Filter", Icon::Filter);
+        });
+        widgets::icon_button(
+            ui,
+            Icon::Sliders,
+            vec2(38.0, 38.0),
+            widgets::Tone::Plain,
+            false,
+            true,
+        );
+    });
+    ui.add_space(4.0);
+
+    let Some(id) = st.selected else {
+        ui.horizontal(|ui| {
+            ui.add_space(16.0);
+            ui.label(RichText::new("Select a node to edit it.").color(theme::MUTED));
+        });
+        return;
+    };
+    let filter = st.inspector_filter.trim().to_lowercase();
+    let wants = |title: &str| filter.is_empty() || title.to_lowercase().contains(&filter);
+
+    let Some(node) = st.scene.node_mut(id) else {
+        return;
+    };
+
+    if wants("transform") {
+        widgets::section(ui, Icon::Cube, "Transform", &mut st.open_transform, |ui| {
+            let mut position = node.transform.position.to_array();
+            if widgets::vec3_row(ui, "Position", &mut position, 0.02, None) {
+                node.transform.position = position.into();
+            }
+
+            // Rotation is stored as a quaternion; edit it as YXZ euler degrees.
+            let (ey, ex, ez) = node.transform.rotation.to_euler(EulerRot::YXZ);
+            let mut rotation = [ex.to_degrees(), ey.to_degrees(), ez.to_degrees()];
+            if widgets::vec3_row(ui, "Rotation", &mut rotation, 0.5, None) {
+                node.transform.rotation = Quat::from_euler(
+                    EulerRot::YXZ,
+                    rotation[1].to_radians(),
+                    rotation[0].to_radians(),
+                    rotation[2].to_radians(),
+                );
+            }
+
+            let mut scale = node.transform.scale.to_array();
+            if widgets::vec3_row(ui, "Scale", &mut scale, 0.01, Some(0.001..=1000.0)) {
+                node.transform.scale = scale.into();
+            }
+        });
+    }
+
+    if wants("material") {
+        widgets::section(ui, Icon::Drop, "Material", &mut st.open_material, |ui| {
+            let mut material = node.material.clone();
+            let mut changed = false;
+
+            ui.horizontal(|ui| {
+                ui.add_sized(
+                    [76.0, 40.0],
+                    egui::Label::new(RichText::new("Color").size(15.0)),
+                );
+                ui.scope(|ui| {
+                    ui.spacing_mut().interact_size = vec2(40.0, 40.0);
+                    changed |= ui
+                        .color_edit_button_rgba_unmultiplied(&mut material.base_color)
+                        .changed();
+                });
+                let (r, _) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
+                let p = ui.painter();
+                p.rect_filled(r, 8.0, theme::FIELD_BG);
+                p.rect_stroke(r, 8.0, Stroke::new(1.0, theme::LINE), StrokeKind::Inside);
+                p.text(
+                    r.left_center() + vec2(14.0, 0.0),
+                    Align2::LEFT_CENTER,
+                    hex(material.base_color),
+                    FontId::proportional(15.0),
+                    theme::TEXT,
+                );
+            });
+
+            changed |= widgets::slider_row(ui, "Roughness", &mut material.roughness, true);
+            changed |= widgets::slider_row(ui, "Metallic", &mut material.metallic, true);
+            // Material has no emission field yet; shown disabled so the
+            // layout matches. Wire it up when the PBR fields land.
+            let mut emission = 0.0;
+            widgets::slider_row(ui, "Emission", &mut emission, false);
+
+            if changed {
+                node.material = material.sanitized();
+            }
+        });
+    }
+
+    if wants("mesh") {
+        widgets::section(ui, Icon::Cube, "Mesh", &mut st.open_mesh, |ui| {
+            ui.horizontal(|ui| {
+                ui.add_sized(
+                    [76.0, 32.0],
+                    egui::Label::new(RichText::new("Name").size(15.0)),
+                );
+                ui.add(egui::TextEdit::singleline(&mut node.name).desired_width(f32::INFINITY));
+            });
+            ui.horizontal(|ui| {
+                ui.add_sized(
+                    [76.0, 32.0],
+                    egui::Label::new(RichText::new("Visible").size(15.0)),
+                );
+                ui.checkbox(&mut node.visible, "");
+            });
+            ui.label(RichText::new(format!("Node id {}", node.id.0)).color(theme::MUTED));
+        });
+    }
+}
+
+/// `#RRGGBB` of a linear RGBA color, as the swatch shows it (sRGB).
+fn hex(linear_rgba: [f32; 4]) -> String {
+    let c = egui::Color32::from(egui::Rgba::from_rgba_unmultiplied(
+        linear_rgba[0],
+        linear_rgba[1],
+        linear_rgba[2],
+        linear_rgba[3],
+    ));
+    format!("#{:02X}{:02X}{:02X}", c.r(), c.g(), c.b())
+}
