@@ -45,6 +45,8 @@ pub(crate) struct App {
     object_ids: Vec<ainsoft_core::NodeId>,
     /// 3D viewport in physical pixels (x, y, w, h).
     viewport_px: (f32, f32, f32, f32),
+    /// Last frame's egui pixels_per_point (physical px / egui pt).
+    pixels_per_point: f32,
     /// Where the Save button writes the scene (None: no writable folder).
     scene_path: Option<PathBuf>,
 }
@@ -81,12 +83,21 @@ impl App {
             cursor: (0.0, 0.0),
             object_ids: Vec::new(),
             viewport_px: (0.0, 0.0, 1.0, 1.0),
+            pixels_per_point: 1.0,
             scene_path,
         }
     }
 }
 
 impl App {
+    /// True when a screen position in physical pixels lies on top of a
+    /// floating viewport UI bar (tool bar, Persp button, action bar).
+    fn point_hits_ui(&self, x_px: f64, y_px: f64) -> bool {
+        let ppp = self.pixels_per_point.max(0.01) as f64;
+        let pt = egui::pos2((x_px / ppp) as f32, (y_px / ppp) as f32);
+        self.editor.ui_rects.iter().any(|rect| rect.contains(pt))
+    }
+
     fn render(&mut self) {
         let (Some(window), Some(gpu), Some(egui_state)) = (
             self.window.clone(),
@@ -99,14 +110,6 @@ impl App {
         let now = Instant::now();
         self.fps.tick(now.duration_since(self.last_frame));
         self.last_frame = now;
-
-        let window_size = window.inner_size();
-        if window_size.width > 0
-            && window_size.height > 0
-            && (window_size.width != gpu.config.width || window_size.height != gpu.config.height)
-        {
-            gpu.resize(window_size.width, window_size.height);
-        }
 
         let window_size = window.inner_size();
         if window_size.width > 0
@@ -211,6 +214,7 @@ impl App {
         // Viewport rect: egui points -> physical pixels.
         let rect = self.editor.viewport_rect;
         let ppp = full_output.pixels_per_point;
+        self.pixels_per_point = ppp;
         self.viewport_px = (
             rect.min.x * ppp,
             rect.min.y * ppp,
@@ -384,32 +388,34 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::Touch(touch) => {
-                let pos = (touch.location.x, touch.location.y);
-                let size = self
-                    .window
-                    .as_ref()
-                    .map(|window| window.inner_size())
-                    .unwrap_or_default();
-                let _ = size;
+                let raw_pos = (touch.location.x, touch.location.y);
                 let (vx, vy, width, height) = self.viewport_px;
-                let pos = (pos.0 - vx as f64, pos.1 - vy as f64);
+                let pos = (raw_pos.0 - vx as f64, raw_pos.1 - vy as f64);
                 match touch.phase {
                     TouchPhase::Started => {
-                        // Outside the 3D viewport = panel/bar UI.
-                        // egui_wants_pointer_input lags one event, so
-                        // test the rect directly or tool taps deselect.
+                        // Outside the 3D viewport or on a floating UI bar.
+                        // egui_wants_pointer_input lags one event, so test
+                        // the rects directly or bar taps orbit/deselect.
                         if pos.0 < 0.0
                             || pos.1 < 0.0
                             || pos.0 > width as f64
                             || pos.1 > height as f64
+                            || self.point_hits_ui(raw_pos.0, raw_pos.1)
                         {
                             return;
                         }
                         self.touches.insert(touch.id, pos);
                         self.touch_start.insert(touch.id, (pos, Instant::now()));
                         self.pinch_distance = None;
-                        // Grab a gizmo arrow before orbiting.
-                        if self.touches.len() == 1 {
+                        // Two fingers = pinch zoom: cancel any single-finger
+                        // drag/tap so releasing one finger never jerks the camera.
+                        if self.touches.len() >= 2 {
+                            self.gizmo_drag = None;
+                            self.free_drag = None;
+                            self.touch_start.clear();
+                        } else if self.touches.len() == 1 {
+                            // Grab a gizmo arrow/ring first, then the selected
+                            // object in Rotate mode; empty space orbits camera.
                             if let Some(gpu) = self.gpu.as_ref() {
                                 if let Some(axis) = gpu.scene.gizmo_grab(
                                     &self.camera,
@@ -420,10 +426,14 @@ impl ApplicationHandler for App {
                                 ) {
                                     self.gizmo_drag = Some((touch.id, axis));
                                 } else if self.editor.tool == editor::Tool::Rotate
-                                    && self.editor.selected.is_some()
+                                    && gpu.scene.selected_hit(
+                                        &self.camera,
+                                        pos.0 as f32,
+                                        pos.1 as f32,
+                                        width,
+                                        height,
+                                    )
                                 {
-                                    // Rotate tool: viewport drag turns the
-                                    // object, never the camera/layout grid.
                                     self.free_drag = Some(touch.id);
                                 }
                             }
@@ -431,29 +441,38 @@ impl ApplicationHandler for App {
                     }
                     TouchPhase::Moved => {
                         if let Some(previous) = self.touches.insert(touch.id, pos) {
-                            if self.free_drag == Some(touch.id) {
-                                if self.touches.len() == 1 {
-                                    let dx = (pos.0 - previous.0) as f32;
-                                    let dy = (pos.1 - previous.1) as f32;
-                                    if let Some(gpu) = self.gpu.as_mut() {
-                                        gpu.scene.rotate_selected_free(&self.camera, dx, dy);
-                                        if let Some((center, rotation, scale)) =
-                                            gpu.scene.selected_transform()
+                            if self.touches.len() == 2 {
+                                let points: Vec<_> = self.touches.values().collect();
+                                let distance = ((points[0].0 - points[1].0).powi(2)
+                                    + (points[0].1 - points[1].1).powi(2))
+                                .sqrt();
+                                if let Some(previous_distance) = self.pinch_distance {
+                                    if previous_distance > 0.0 {
+                                        self.camera.zoom((distance / previous_distance) as f32);
+                                    }
+                                }
+                                self.pinch_distance = Some(distance);
+                            } else if self.free_drag == Some(touch.id) {
+                                let dx = (pos.0 - previous.0) as f32;
+                                let dy = (pos.1 - previous.1) as f32;
+                                if let Some(gpu) = self.gpu.as_mut() {
+                                    gpu.scene.rotate_selected_free(&self.camera, dx, dy);
+                                    if let Some((center, rotation, scale)) =
+                                        gpu.scene.selected_transform()
+                                    {
+                                        if let Some(node) = self
+                                            .editor
+                                            .selected
+                                            .and_then(|id| self.editor.scene.node_mut(id))
                                         {
-                                            if let Some(node) = self
-                                                .editor
-                                                .selected
-                                                .and_then(|id| self.editor.scene.node_mut(id))
-                                            {
-                                                node.transform.position = center;
-                                                node.transform.rotation = rotation;
-                                                node.transform.scale = scale;
-                                            }
+                                            node.transform.position = center;
+                                            node.transform.rotation = rotation;
+                                            node.transform.scale = scale;
                                         }
                                     }
                                 }
                             } else if let Some((drag_id, axis)) = self.gizmo_drag {
-                                if drag_id == touch.id && self.touches.len() == 1 {
+                                if drag_id == touch.id {
                                     let center = self
                                         .gpu
                                         .as_ref()
@@ -545,22 +564,12 @@ impl ApplicationHandler for App {
                                         (pos.1 - previous.1) as f32,
                                     );
                                 }
-                            } else if self.touches.len() == 2 {
-                                let points: Vec<_> = self.touches.values().collect();
-                                let distance = ((points[0].0 - points[1].0).powi(2)
-                                    + (points[0].1 - points[1].1).powi(2))
-                                .sqrt();
-                                if let Some(previous_distance) = self.pinch_distance {
-                                    if previous_distance > 0.0 {
-                                        self.camera.zoom((distance / previous_distance) as f32);
-                                    }
-                                }
-                                self.pinch_distance = Some(distance);
                             }
                         }
                     }
                     TouchPhase::Ended | TouchPhase::Cancelled => {
-                        if self.free_drag == Some(touch.id) {
+                        let was_free = self.free_drag == Some(touch.id);
+                        if was_free {
                             self.free_drag = None;
                         }
                         self.touches.remove(&touch.id);
@@ -571,8 +580,8 @@ impl ApplicationHandler for App {
                         if was_gizmo {
                             self.gizmo_drag = None;
                         }
-                        // Short, still touch = tap select.
-                        if !was_gizmo && touch.phase == TouchPhase::Ended {
+                        // Short, still touch = tap select (never after a drag).
+                        if !was_gizmo && !was_free && touch.phase == TouchPhase::Ended {
                             if let Some((start, when)) = self.touch_start.remove(&touch.id) {
                                 let moved =
                                     ((pos.0 - start.0).powi(2) + (pos.1 - start.1).powi(2)).sqrt();
@@ -610,7 +619,8 @@ impl ApplicationHandler for App {
                         let inside = cx >= vx as f64
                             && cy >= vy as f64
                             && cx <= (vx + vw) as f64
-                            && cy <= (vy + vh) as f64;
+                            && cy <= (vy + vh) as f64
+                            && !self.point_hits_ui(cx, cy);
                         inside.then_some(self.cursor)
                     }
                     ElementState::Released => None,
