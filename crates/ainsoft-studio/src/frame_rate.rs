@@ -3,7 +3,7 @@
 //! Without this hint the compositor may keep the surface at
 //! 60 Hz even on a 90/120 Hz panel set to high refresh: vsync
 //! then paces the whole frame loop to 60 FPS. The call is
-//! `ANativeWindow_setFrameRate` (API 30+), resolved at runtime
+//! `ANativeWindow_setFrameRateWithChangeStrategy` (API 31+), resolved at runtime
 //! because the engine supports API 28+.
 
 #[cfg(target_os = "android")]
@@ -21,24 +21,27 @@ pub(crate) fn request_high_refresh_rate(window: &winit::window::Window) {
 
     // dlsym from libandroid.so; absent on API 28/29, where the
     // compositor simply keeps its default rate.
-    type SetFrameRate = unsafe extern "C" fn(*mut c_void, c_float, c_int) -> c_int;
+    type SetFrameRate = unsafe extern "C" fn(*mut c_void, c_float, i8, i8) -> c_int;
     unsafe {
         let lib_name = CString::new("libandroid.so").expect("static string");
         let lib = libc_dlopen(lib_name.as_ptr(), 2); // RTLD_NOW
         if lib.is_null() {
             return;
         }
-        let symbol_name = CString::new("ANativeWindow_setFrameRate").expect("static string");
+        let symbol_name =
+            CString::new("ANativeWindow_setFrameRateWithChangeStrategy").expect("static string");
         let symbol = libc_dlsym(lib, symbol_name.as_ptr());
         if symbol.is_null() {
             return;
         }
         let set_frame_rate: SetFrameRate = std::mem::transmute(symbol);
-        // 144 Hz is a request ceiling, not a cap: the compositor
-        // picks the closest mode the panel actually has (90 Hz on
-        // the reference device). Compatibility 0 = default.
-        let result = set_frame_rate(native_window, 144.0, 0);
-        log::info!("ANativeWindow_setFrameRate(144) -> {result}");
+        // Request 90 Hz with AT_LEAST compatibility (2) and
+        // CHANGE_FRAME_RATE_ALWAYS (1): the plain API 30 call
+        // only switches when seamless and landed on 75 Hz on the
+        // reference OPPO A3x. Panels without 90 Hz keep their
+        // closest mode; vsync still paces to whatever is chosen.
+        let result = set_frame_rate(native_window, 90.0, 2, 1);
+        log::info!("ANativeWindow_setFrameRateWithChangeStrategy(90) -> {result}");
     }
 
     // Minimal dlopen/dlsym declarations; linking libdl directly
