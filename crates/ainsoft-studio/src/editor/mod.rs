@@ -311,10 +311,9 @@ pub(crate) fn show(ctx: &egui::Context, state: &mut EditorState, info: &FrameInf
                 .min(h as f32 / DESIGN_H)
                 .clamp(0.5, 4.0);
             let wanted = target / info.native_ppp;
-            let refit = match state.locked_zoom {
-                None => true,
-                Some(locked) => (wanted / locked - 1.0).abs() > 0.12,
-            };
+            // Never refit after first valid frame: picking/rotating
+            // must not rescale layout or move panel lines.
+            let refit = state.locked_zoom.is_none();
             if refit {
                 state.locked_zoom = Some(wanted);
             }
