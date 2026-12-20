@@ -332,7 +332,7 @@ impl SceneRenderer {
                 GIZMO_LENGTH,
                 (camera.distance * 0.055).max(0.16),
             ),
-            GizmoMode::Move => {
+            GizmoMode::Scale => {
                 let rotation = self
                     .selected
                     .and_then(|i| self.objects.get(i))
@@ -566,17 +566,13 @@ impl SceneRenderer {
                     let v = Vec3::AXES[(axis + 2) % 3] * GIZMO_LENGTH;
                     push_ellipse(&mut gizmo, c, u, v, arrow_color, eye, 0.0);
                 }
-                GizmoMode::Scale => {
+                GizmoMode::Move => {
                     push_thick_line(&mut gizmo, c, tip, arrow_color, eye, 0.0);
                     for side in [Vec3::AXES[(axis + 1) % 3], Vec3::AXES[(axis + 2) % 3]] {
-                        push_thick_line(
-                            &mut gizmo,
-                            tip - side * 0.09,
-                            tip + side * 0.09,
-                            arrow_color,
-                            eye,
-                            0.0,
-                        );
+                        for sign in [1.0, -1.0] {
+                            let base = tip - Vec3::AXES[axis] * 0.18 + side * sign * 0.07;
+                            push_thick_line(&mut gizmo, tip, base, arrow_color, eye, 0.0);
+                        }
                     }
                 }
                 GizmoMode::Scale => {
