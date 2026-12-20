@@ -150,6 +150,8 @@ impl App {
             surface_px: [gpu.config.width, gpu.config.height],
             native_ppp: window.scale_factor() as f32,
         };
+        self.editor.camera_yaw = self.camera.yaw;
+        self.editor.camera_pitch = self.camera.pitch;
         let editor = &mut self.editor;
         let full_output = self.egui_ctx.run_pass(raw_input, |ctx| {
             editor::show(ctx, editor, &frame_info);
