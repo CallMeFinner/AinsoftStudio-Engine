@@ -4,6 +4,11 @@
 
 use glam::{Mat4, Vec3};
 
+/// Viewport aspect (width / height) the editor layout is designed for.
+/// Narrower viewports widen the vertical FOV so the scene shrinks
+/// instead of being cropped.
+const REFERENCE_ASPECT: f32 = 1.25;
+
 /// A perspective camera looking at a target point.
 pub struct Camera {
     pub position: Vec3,
@@ -29,12 +34,11 @@ impl Camera {
         // Y internally for Vulkan). glam's `directx` projection is the
         // matching one; its `vulkan` projection is Y-down and would
         // render the scene upside down with front faces culled.
-        let projection = glam::camera::rh::proj::directx::perspective(
-            self.fov_y_degrees.to_radians(),
-            aspect.max(0.01),
-            0.1,
-            100.0,
-        );
+        let aspect = aspect.max(0.01);
+        let half_tan =
+            (self.fov_y_degrees.to_radians() * 0.5).tan() * (REFERENCE_ASPECT / aspect).max(1.0);
+        let projection =
+            glam::camera::rh::proj::directx::perspective(2.0 * half_tan.atan(), aspect, 0.1, 100.0);
         let view = glam::camera::rh::view::look_at_mat4(self.position, self.target, Vec3::Y);
         projection * view
     }

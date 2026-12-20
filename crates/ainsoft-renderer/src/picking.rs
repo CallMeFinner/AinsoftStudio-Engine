@@ -78,7 +78,7 @@ pub fn rotate_angle(
     let point_on_plane = |x: f32, y: f32| -> Option<Vec3> {
         let (origin, dir) = screen_ray(camera, x, y, width, height);
         let denom = dir.dot(normal);
-        if denom.abs() < 1e-4 {
+        if denom.abs() < 0.2 {
             return None; // ring edge-on
         }
         let t = (center - origin).dot(normal) / denom;
@@ -184,6 +184,19 @@ pub fn axis_drag_amount(
     width: f32,
     height: f32,
 ) -> f32 {
+    axis_drag_amount_dir(camera, center, Vec3::AXES[axis], drag_pixels, width, height)
+}
+
+/// Like `axis_drag_amount`, along any unit world direction
+/// (e.g. an object's rotated local axis).
+pub fn axis_drag_amount_dir(
+    camera: &OrbitCamera,
+    center: Vec3,
+    dir: Vec3,
+    drag_pixels: (f32, f32),
+    width: f32,
+    height: f32,
+) -> f32 {
     let aspect = (width / height.max(1.0)).max(0.01);
     let vp = camera.view_projection(aspect);
     // A point on or behind the camera plane (w <= 0) has no valid
@@ -200,7 +213,7 @@ pub fn axis_drag_amount(
             (1.0 - ndc.y) * 0.5 * height,
         ))
     };
-    let (Some(start), Some(end)) = (project(center), project(center + Vec3::AXES[axis])) else {
+    let (Some(start), Some(end)) = (project(center), project(center + dir)) else {
         return 0.0;
     };
     let axis_screen = end - start;

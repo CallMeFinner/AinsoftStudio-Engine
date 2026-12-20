@@ -97,11 +97,20 @@ impl App {
         self.fps.tick(now.duration_since(self.last_frame));
         self.last_frame = now;
 
+        let window_size = window.inner_size();
+        if window_size.width > 0
+            && window_size.height > 0
+            && (window_size.width != gpu.config.width || window_size.height != gpu.config.height)
+        {
+            gpu.resize(window_size.width, window_size.height);
+        }
+
         let frame = match gpu.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame)
             | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
             wgpu::CurrentSurfaceTexture::Outdated => {
-                gpu.resize(gpu.config.width, gpu.config.height);
+                let size = window.inner_size();
+                gpu.resize(size.width, size.height);
                 return;
             }
             // Timeout/Occluded/Lost/Validation: skip this frame,
@@ -258,6 +267,11 @@ impl App {
             // Step 4: cube under the orbit camera, full-screen
             // viewport; egui overlay draws after it.
             let (vx, vy, vw, vh) = self.viewport_px;
+            let (sw, sh) = (gpu.config.width as f32, gpu.config.height as f32);
+            let vx = vx.clamp(0.0, (sw - 1.0).max(0.0));
+            let vy = vy.clamp(0.0, (sh - 1.0).max(0.0));
+            let vw = vw.clamp(1.0, (sw - vx).max(1.0));
+            let vh = vh.clamp(1.0, (sh - vy).max(1.0));
             pass.set_viewport(vx, vy, vw, vh, 0.0, 1.0);
             pass.set_scissor_rect(vx.max(0.0) as u32, vy.max(0.0) as u32, vw as u32, vh as u32);
             gpu.scene.update(&gpu.queue, &self.camera, vw / vh);
@@ -410,6 +424,20 @@ impl ApplicationHandler for App {
                                                 .and_then(|i| gpu.scene.object_center(i))
                                         })
                                         .unwrap_or_default();
+                                    let axis_dir = {
+                                        let rotation = self
+                                            .gpu
+                                            .as_ref()
+                                            .and_then(|gpu| gpu.scene.selected_transform())
+                                            .map(|(_, rotation, _)| rotation)
+                                            .unwrap_or(ainsoft_core::glam::Quat::IDENTITY);
+                                        let local = ainsoft_core::glam::Vec3::AXES[axis];
+                                        if self.editor.tool == editor::Tool::Scale {
+                                            rotation * local
+                                        } else {
+                                            local
+                                        }
+                                    };
                                     let amount = if self.editor.tool == editor::Tool::Rotate {
                                         ainsoft_renderer::picking::rotate_angle(
                                             &self.camera,
@@ -421,10 +449,10 @@ impl ApplicationHandler for App {
                                             height,
                                         )
                                     } else {
-                                        ainsoft_renderer::picking::axis_drag_amount(
+                                        ainsoft_renderer::picking::axis_drag_amount_dir(
                                             &self.camera,
                                             center,
-                                            axis,
+                                            axis_dir,
                                             (
                                                 (pos.0 - previous.0) as f32,
                                                 (pos.1 - previous.1) as f32,
@@ -531,7 +559,15 @@ impl ApplicationHandler for App {
                 ..
             } => {
                 self.mouse_drag = match state {
-                    ElementState::Pressed => Some(self.cursor),
+                    ElementState::Pressed => {
+                        let (vx, vy, vw, vh) = self.viewport_px;
+                        let (cx, cy) = self.cursor;
+                        let inside = cx >= vx as f64
+                            && cy >= vy as f64
+                            && cx <= (vx + vw) as f64
+                            && cy <= (vy + vh) as f64;
+                        inside.then_some(self.cursor)
+                    }
                     ElementState::Released => None,
                 };
             }

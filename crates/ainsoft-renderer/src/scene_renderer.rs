@@ -377,7 +377,7 @@ impl SceneRenderer {
         if let Some(object) = self.selected.and_then(|i| self.objects.get_mut(i)) {
             // Drag amount arrives in meters; convert gently and
             // clamp per event so one swipe cannot spin many turns.
-            let step = radians.clamp(-0.5, 0.5);
+            let step = radians.clamp(-0.25, 0.25);
             object.rotation =
                 (Quat::from_axis_angle(Vec3::AXES[axis], step) * object.rotation).normalize();
             self.scene_dirty = true;
@@ -476,7 +476,8 @@ impl SceneRenderer {
                 push_ellipse(&mut outline, top, x, z, color, eye, OUTLINE_LIFT);
                 push_ellipse(&mut outline, bottom, x, z, color, eye, OUTLINE_LIFT);
                 // Two side lines at the silhouette, no seam in the middle.
-                let flat = Vec3::new(eye.x - c.x, 0.0, eye.z - c.z);
+                let local_eye = rot.inverse() * (eye - c);
+                let flat = Vec3::new(local_eye.x, 0.0, local_eye.z);
                 let radius = h.x * OUTLINE_PAD;
                 if flat.length() > radius * 1.05 {
                     let dir = flat.normalize();
@@ -484,7 +485,7 @@ impl SceneRenderer {
                     let cos = radius / flat.length();
                     let sin = (1.0 - cos * cos).sqrt();
                     for sign in [1.0, -1.0] {
-                        let offset = (dir * cos + perp * sin * sign) * radius;
+                        let offset = rot * ((dir * cos + perp * sin * sign) * radius);
                         push_thick_line(
                             &mut outline,
                             top + offset,
