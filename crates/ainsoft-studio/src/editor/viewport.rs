@@ -2,8 +2,7 @@
 //! bar, Persp button, Delete/Add/Duplicate bar and the axis gizmo.
 
 use egui::{
-    pos2, vec2, Align2, Area, FontId, Frame, Id, Order, Painter, Pos2, Shape, Stroke, StrokeKind,
-    Vec2,
+    pos2, vec2, Align2, Area, FontId, Frame, Id, Order, Painter, Pos2, Shape, Stroke, Vec2,
 };
 
 use super::icons::Icon;
@@ -17,12 +16,6 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
         .show(ui, |ui| {
             let rect = ui.max_rect();
             st.viewport_rect = rect;
-            ui.painter().rect_stroke(
-                rect,
-                12.0,
-                Stroke::new(1.0, theme::LINE),
-                StrokeKind::Inside,
-            );
 
             // The gizmo is static for now; drive `dirs` from the camera
             // orientation when the orbit camera exposes it.
