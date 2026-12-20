@@ -52,7 +52,7 @@ pub const GIZMO_LENGTH: f32 = 1.0;
 
 /// Overlay buffer capacity; uploads truncate to this so extra
 /// gizmo detail can never overflow into a panic-abort.
-const OVERLAY_MAX_VERTICES: usize = 64;
+const OVERLAY_MAX_VERTICES: usize = 256;
 
 impl SceneRenderer {
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
@@ -287,32 +287,54 @@ impl SceneRenderer {
         };
         let mut vertices = Vec::new();
         let orange = [0.9551, 0.1706, 0.0100];
-        // Selection box: 12 edges of the object's bounds.
+        // Shape-specific outline, exact object size (user
+        // rule): box for cube, three circles for sphere,
+        // two rings plus four verticals for cylinder.
         let (c, h) = (object.center, object.half);
-        let corner = |sx: f32, sy: f32, sz: f32| [c.x + sx * h.x, c.y + sy * h.y, c.z + sz * h.z];
-        let edges = [
-            ((-1., -1., -1.), (1., -1., -1.)),
-            ((-1., 1., -1.), (1., 1., -1.)),
-            ((-1., -1., 1.), (1., -1., 1.)),
-            ((-1., 1., 1.), (1., 1., 1.)),
-            ((-1., -1., -1.), (-1., 1., -1.)),
-            ((1., -1., -1.), (1., 1., -1.)),
-            ((-1., -1., 1.), (-1., 1., 1.)),
-            ((1., -1., 1.), (1., 1., 1.)),
-            ((-1., -1., -1.), (-1., -1., 1.)),
-            ((1., -1., -1.), (1., -1., 1.)),
-            ((-1., 1., -1.), (-1., 1., 1.)),
-            ((1., 1., -1.), (1., 1., 1.)),
-        ];
-        for (a, b) in edges {
-            vertices.push(Vertex {
-                position: corner(a.0, a.1, a.2),
-                color: orange,
-            });
-            vertices.push(Vertex {
-                position: corner(b.0, b.1, b.2),
-                color: orange,
-            });
+        match object.kind {
+            ObjectKind::Cube => {
+                let corner =
+                    |sx: f32, sy: f32, sz: f32| c + Vec3::new(sx * h.x, sy * h.y, sz * h.z);
+                let edges = [
+                    ((-1., -1., -1.), (1., -1., -1.)),
+                    ((-1., 1., -1.), (1., 1., -1.)),
+                    ((-1., -1., 1.), (1., -1., 1.)),
+                    ((-1., 1., 1.), (1., 1., 1.)),
+                    ((-1., -1., -1.), (-1., 1., -1.)),
+                    ((1., -1., -1.), (1., 1., -1.)),
+                    ((-1., -1., 1.), (-1., 1., 1.)),
+                    ((1., -1., 1.), (1., 1., 1.)),
+                    ((-1., -1., -1.), (-1., -1., 1.)),
+                    ((1., -1., -1.), (1., -1., 1.)),
+                    ((-1., 1., -1.), (-1., 1., 1.)),
+                    ((1., 1., -1.), (1., 1., 1.)),
+                ];
+                for (a, b) in edges {
+                    push_line(
+                        &mut vertices,
+                        corner(a.0, a.1, a.2),
+                        corner(b.0, b.1, b.2),
+                        orange,
+                    );
+                }
+            }
+            ObjectKind::Sphere => {
+                let (x, y, z) = (Vec3::X * h.x, Vec3::Y * h.y, Vec3::Z * h.z);
+                push_ellipse(&mut vertices, c, x, y, orange);
+                push_ellipse(&mut vertices, c, x, z, orange);
+                push_ellipse(&mut vertices, c, y, z, orange);
+            }
+            ObjectKind::Cylinder => {
+                let (x, z) = (Vec3::X * h.x, Vec3::Z * h.z);
+                let top = c + Vec3::Y * h.y;
+                let bottom = c - Vec3::Y * h.y;
+                push_ellipse(&mut vertices, top, x, z, orange);
+                push_ellipse(&mut vertices, bottom, x, z, orange);
+                for (dx, dz) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+                    let offset = x * dx + z * dz;
+                    push_line(&mut vertices, top + offset, bottom + offset, orange);
+                }
+            }
         }
         // Gizmo arrows: shaft plus two head ticks per axis.
         let axis_colors = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.2, 1.0]];
@@ -408,4 +430,28 @@ fn build_scene(objects: &[SceneObject]) -> (Vec<Vertex>, Vec<u32>) {
         indices.extend(mesh.indices.iter().map(|i| i + base));
     }
     (vertices, indices)
+}
+
+const CIRCLE_SEGMENTS: usize = 32;
+
+fn push_line(out: &mut Vec<Vertex>, a: Vec3, b: Vec3, color: [f32; 3]) {
+    out.push(Vertex {
+        position: a.into(),
+        color,
+    });
+    out.push(Vertex {
+        position: b.into(),
+        color,
+    });
+}
+
+/// Ellipse around `center`; `u` and `v` are the two semi-axes.
+fn push_ellipse(out: &mut Vec<Vertex>, center: Vec3, u: Vec3, v: Vec3, color: [f32; 3]) {
+    let point = |i: usize| {
+        let angle = std::f32::consts::TAU * i as f32 / CIRCLE_SEGMENTS as f32;
+        center + u * angle.cos() + v * angle.sin()
+    };
+    for i in 0..CIRCLE_SEGMENTS {
+        push_line(out, point(i), point(i + 1), color);
+    }
 }
