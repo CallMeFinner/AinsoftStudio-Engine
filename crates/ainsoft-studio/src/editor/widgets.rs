@@ -12,10 +12,7 @@ use super::icons::Icon;
 use super::theme;
 
 pub(crate) fn panel_frame() -> Frame {
-    Frame::new()
-        .fill(theme::PANEL)
-        .stroke(Stroke::new(1.0, theme::LINE))
-        .corner_radius(12.0)
+    Frame::new().fill(theme::PANEL).corner_radius(12.0)
 }
 
 pub(crate) fn float_frame() -> Frame {
