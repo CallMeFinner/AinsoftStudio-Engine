@@ -198,7 +198,7 @@ pub(crate) fn icon_button(
 pub(crate) fn search_field(ui: &mut Ui, text: &mut String, hint: &str, icon: Icon) {
     field_frame().inner_margin(4.0).show(ui, |ui| {
         ui.set_min_width(ui.available_width());
-        ui.set_height(26.0);
+        ui.set_height(24.0);
         ui.horizontal_centered(|ui| {
             let (r, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
             icon.paint(ui.painter(), r.center(), 18.0, theme::MUTED);
@@ -206,6 +206,7 @@ pub(crate) fn search_field(ui: &mut Ui, text: &mut String, hint: &str, icon: Ico
                 egui::TextEdit::singleline(text)
                     .hint_text(hint)
                     .font(FontId::proportional(14.0))
+                    .margin(egui::vec2(2.0, 4.0))
                     .frame(egui::Frame::NONE)
                     .desired_width(f32::INFINITY),
             );
