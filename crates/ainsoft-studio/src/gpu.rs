@@ -68,10 +68,16 @@ impl Gpu {
 
         let cube = ainsoft_renderer::CubeRenderer::new(&device, config.format);
         let depth_view = create_depth_view(&device, config.width, config.height);
+        // The frame's render pass carries a depth attachment, so egui's
+        // pipeline must declare the same depth format or wgpu rejects
+        // the draw with a validation error.
         let egui_renderer = egui_wgpu::Renderer::new(
             &device,
             config.format,
-            egui_wgpu::RendererOptions::default(),
+            egui_wgpu::RendererOptions {
+                depth_stencil_format: Some(ainsoft_renderer::DEPTH_FORMAT),
+                ..Default::default()
+            },
         );
 
         Some(Self {

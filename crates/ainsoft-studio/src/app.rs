@@ -1,7 +1,7 @@
 //! Application state and frame loop.
 //!
 //! winit owns the window and lifecycle; each redraw request renders
-//! one frame (clear color + checker panel) and asks for the next,
+//! one frame (3D cube + checker overlay) and asks for the next,
 //! paced by vsync in `present`.
 
 use std::sync::Arc;
@@ -135,9 +135,12 @@ impl App {
                     })],
                     depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                         view: &gpu.depth_view,
+                        // Depth is never read after this pass, so
+                        // discard it: tile-based mobile GPUs then skip
+                        // writing it back to memory.
                         depth_ops: Some(wgpu::Operations {
                             load: wgpu::LoadOp::Clear(1.0),
-                            store: wgpu::StoreOp::Store,
+                            store: wgpu::StoreOp::Discard,
                         }),
                         stencil_ops: None,
                     }),
@@ -196,6 +199,8 @@ impl ApplicationHandler for App {
                 if self.gpu.is_none() {
                     log::error!("GPU initialization failed");
                 }
+                // Time spent suspended must not count as one huge frame.
+                self.last_frame = Instant::now();
             }
             window.request_redraw();
         }
@@ -205,6 +210,11 @@ impl ApplicationHandler for App {
         // Android is taking the window; drop the GPU surface so the
         // next resume recreates it cleanly instead of crashing.
         self.gpu = None;
+        // egui uploads its font atlas once and never resends it. The
+        // next GPU gets a fresh egui renderer with no textures, so the
+        // egui context must start over too or the UI renders blank.
+        self.egui_ctx = egui::Context::default();
+        self.egui_state = None;
     }
 
     fn window_event(
@@ -224,11 +234,15 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::RedrawRequested => {
-                self.render();
-                // Continuous redraw: this is the frame loop. Vsync
-                // in present() paces it to the display refresh.
-                if let Some(window) = &self.window {
-                    window.request_redraw();
+                // No GPU means suspended (or init failed): stop the loop
+                // instead of spinning the CPU. `resumed` restarts it.
+                if self.gpu.is_some() {
+                    self.render();
+                    // Continuous redraw: this is the frame loop. Vsync
+                    // in present() paces it to the display refresh.
+                    if let Some(window) = &self.window {
+                        window.request_redraw();
+                    }
                 }
             }
             _ => {}

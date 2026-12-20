@@ -28,7 +28,21 @@ impl Transform {
     }
 
     pub fn to_matrix(self) -> Mat4 {
-        Mat4::from_scale_rotation_translation(self.scale, self.rotation, self.position)
+        Mat4::from_scale_rotation_translation(self.scale, self.safe_rotation(), self.position)
+    }
+
+    /// Rotation that is always a valid unit quaternion. Scene files and
+    /// editor input can carry unnormalized or NaN values, which would
+    /// otherwise skew the matrix or fill it with NaN.
+    fn safe_rotation(self) -> Quat {
+        let rotation = self.rotation;
+        if rotation.is_normalized() {
+            rotation
+        } else if rotation.is_finite() && rotation.length_squared() > 1e-12 {
+            rotation.normalize()
+        } else {
+            Quat::IDENTITY
+        }
     }
 
     /// World transform of a child under `parent`. Matrix compose keeps
@@ -56,5 +70,30 @@ mod tests {
             world.transform_point3(Vec3::ZERO),
             Vec3::new(10.0, 2.0, 0.0)
         );
+    }
+
+    #[test]
+    fn unnormalized_rotation_is_repaired() {
+        let transform = Transform {
+            rotation: Quat::from_xyzw(0.0, 0.0, 0.0, 2.0),
+            ..Transform::default()
+        };
+        assert_eq!(transform.to_matrix(), Mat4::IDENTITY);
+    }
+
+    #[test]
+    fn broken_rotation_falls_back_to_identity() {
+        for rotation in [
+            Quat::from_xyzw(f32::NAN, 0.0, 0.0, 1.0),
+            Quat::from_xyzw(0.0, 0.0, 0.0, 0.0),
+        ] {
+            let matrix = Transform {
+                rotation,
+                ..Transform::default()
+            }
+            .to_matrix();
+            assert!(matrix.is_finite());
+            assert_eq!(matrix, Mat4::IDENTITY);
+        }
     }
 }

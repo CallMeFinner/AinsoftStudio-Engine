@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use glam::Mat4;
 use serde::{Deserialize, Serialize};
 
@@ -81,16 +83,14 @@ impl Scene {
         if self.node(id).is_none() {
             return false;
         }
-        let mut doomed = vec![id];
-        let mut index = 0;
-        while index < doomed.len() {
-            let parent = doomed[index];
+        let mut doomed = HashSet::from([id]);
+        let mut pending = vec![id];
+        while let Some(parent) = pending.pop() {
             for node in &self.nodes {
-                if node.parent == Some(parent) && !doomed.contains(&node.id) {
-                    doomed.push(node.id);
+                if node.parent == Some(parent) && doomed.insert(node.id) {
+                    pending.push(node.id);
                 }
             }
-            index += 1;
         }
         self.nodes.retain(|node| !doomed.contains(&node.id));
         true
@@ -114,16 +114,19 @@ impl Scene {
 
     /// World matrix by walking the parent chain. A missing parent is
     /// treated as root so a damaged scene still renders something.
+    /// The walk is a loop capped at the node count, so a parent cycle
+    /// cannot overflow the stack or hang the frame.
     pub fn world_matrix(&self, id: NodeId) -> Option<Mat4> {
-        let node = self.node(id)?;
-        let local = node.transform.to_matrix();
-        match node.parent {
-            Some(parent) => Some(match self.world_matrix(parent) {
-                Some(parent_world) => parent_world * local,
-                None => local,
-            }),
-            None => Some(local),
+        let mut node = self.node(id)?;
+        let mut world = node.transform.to_matrix();
+        for _ in 0..self.nodes.len() {
+            let Some(parent) = node.parent.and_then(|parent| self.node(parent)) else {
+                break;
+            };
+            world = parent.transform.to_matrix() * world;
+            node = parent;
         }
+        Some(world)
     }
 
     pub fn to_json(&self) -> Result<String, serde_json::Error> {
@@ -131,11 +134,48 @@ impl Scene {
     }
 
     pub fn from_json(text: &str) -> Result<Self, SceneError> {
-        let scene: Scene = serde_json::from_str(text)?;
+        let mut scene: Scene = serde_json::from_str(text)?;
         if scene.format_version > SCENE_FORMAT_VERSION {
             return Err(SceneError::UnsupportedVersion(scene.format_version));
         }
+        scene.validate()?;
         Ok(scene)
+    }
+
+    /// Checks the invariants the rest of the engine relies on. Run on
+    /// load, because JSON can be damaged or edited by hand.
+    fn validate(&mut self) -> Result<(), SceneError> {
+        let mut seen = HashSet::new();
+        for node in &self.nodes {
+            if !seen.insert(node.id) {
+                return Err(SceneError::Invalid(format!(
+                    "duplicate node id {}",
+                    node.id.0
+                )));
+            }
+        }
+        // Ids are never reused, so the counter must be past every id in
+        // use. A stale `next_id` would hand out an id that already exists.
+        if let Some(highest) = self.nodes.iter().map(|node| node.id.0).max() {
+            self.next_id = self.next_id.max(highest.saturating_add(1));
+        }
+        // A parent cycle leaves nodes unreachable from the root list.
+        // Following parents from any node must end within `len` steps.
+        for start in &self.nodes {
+            let mut current = start.parent;
+            let mut steps = 0;
+            while let Some(parent_id) = current {
+                steps += 1;
+                if steps > self.nodes.len() {
+                    return Err(SceneError::Invalid(format!(
+                        "parent cycle at node {}",
+                        start.id.0
+                    )));
+                }
+                current = self.node(parent_id).and_then(|parent| parent.parent);
+            }
+        }
+        Ok(())
     }
 }
 
@@ -143,6 +183,8 @@ impl Scene {
 pub enum SceneError {
     Json(serde_json::Error),
     UnsupportedVersion(u32),
+    /// Parsed fine but breaks a scene invariant (duplicate ids, cycles).
+    Invalid(String),
 }
 
 impl std::fmt::Display for SceneError {
@@ -153,6 +195,7 @@ impl std::fmt::Display for SceneError {
                 f,
                 "scene format v{version} is newer than supported v{SCENE_FORMAT_VERSION}"
             ),
+            Self::Invalid(reason) => write!(f, "invalid scene: {reason}"),
         }
     }
 }
@@ -214,6 +257,58 @@ mod tests {
         );
         let world = scene.world_matrix(child).expect("child exists");
         assert_eq!(world.transform_point3(Vec3::ZERO), Vec3::new(1.0, 3.0, 0.0));
+    }
+
+    /// Round-trips the starter scene through JSON with `edit` applied,
+    /// to simulate a damaged or hand-edited scene file.
+    fn damaged_json(edit: impl FnOnce(&mut serde_json::Value)) -> String {
+        let mut value: serde_json::Value =
+            serde_json::from_str(&Scene::starter().to_json().expect("serialize"))
+                .expect("valid json");
+        edit(&mut value);
+        value.to_string()
+    }
+
+    #[test]
+    fn duplicate_ids_are_rejected_on_load() {
+        let json = damaged_json(|v| {
+            let first = v["nodes"][0]["id"].clone();
+            v["nodes"][1]["id"] = first;
+        });
+        assert!(matches!(
+            Scene::from_json(&json),
+            Err(SceneError::Invalid(_))
+        ));
+    }
+
+    #[test]
+    fn stale_next_id_cannot_cause_id_reuse() {
+        let json = damaged_json(|v| v["next_id"] = serde_json::json!(1));
+        let mut scene = Scene::from_json(&json).expect("loads");
+        let fresh = scene.add_node("New", None, Transform::default());
+        assert_eq!(scene.nodes().iter().filter(|n| n.id == fresh).count(), 1);
+    }
+
+    #[test]
+    fn parent_cycles_are_rejected_on_load() {
+        let json = damaged_json(|v| {
+            let (a, b) = (v["nodes"][0]["id"].clone(), v["nodes"][1]["id"].clone());
+            v["nodes"][0]["parent"] = b;
+            v["nodes"][1]["parent"] = a;
+        });
+        assert!(matches!(
+            Scene::from_json(&json),
+            Err(SceneError::Invalid(_))
+        ));
+    }
+
+    #[test]
+    fn world_matrix_terminates_on_parent_cycle() {
+        let mut scene = Scene::new("Test");
+        let a = scene.add_node("A", None, Transform::default());
+        let b = scene.add_node("B", Some(a), Transform::default());
+        scene.node_mut(a).expect("a exists").parent = Some(b);
+        assert!(scene.world_matrix(a).is_some());
     }
 
     #[test]

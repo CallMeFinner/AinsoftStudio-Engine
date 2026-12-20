@@ -1,13 +1,16 @@
-//! Ainsoft Studio — Step 1: Android checker app.
+//! Ainsoft Studio application (currently Step 3: rotating cube).
 //!
-//! Empty app, clear color, and a checker panel (FPS, backend, GPU,
+//! A 3D cube viewport plus a checker panel (FPS, backend, GPU,
 //! resolution, ABI, Android API) the user can screenshot to prove
-//! the foundation works on their phone: Android entry point, frame
-//! loop, GPU surface, egui UI in the same pass. No 3D yet, on purpose.
+//! the build works on their phone: Android entry point, frame loop,
+//! GPU surface, depth buffer, egui overlay in the same pass.
 //!
 //! Modules: `app` owns state and the frame loop, `gpu` owns the
-//! wgpu surface, `checker` draws the panel.
+//! wgpu surface, `checker` draws the panel, `android_log` routes
+//! logs and panics to logcat.
 
+#[cfg(target_os = "android")]
+mod android_log;
 mod app;
 mod checker;
 mod gpu;
@@ -39,6 +42,9 @@ pub fn run() {
 fn android_main(app: winit::platform::android::activity::AndroidApp) {
     use winit::platform::android::EventLoopBuilderExtAndroid;
 
+    // First thing: without this, log output and panic messages
+    // vanish on Android and a crash leaves no trace.
+    android_log::init();
     match EventLoop::builder().with_android_app(app).build() {
         Ok(event_loop) => run_with_event_loop(event_loop),
         Err(error) => log::error!("event loop creation failed: {error}"),

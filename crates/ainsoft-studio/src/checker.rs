@@ -1,4 +1,4 @@
-//! Step 1 checker panel.
+//! Diagnostics (checker) panel, kept since Step 1.
 //!
 //! A small egui window the user can screenshot to prove the
 //! foundation works on their phone: frame loop, backend, GPU,
@@ -20,7 +20,7 @@ pub(crate) fn show(ctx: &egui::Context, info: &CheckerInfo) {
         .resizable(false)
         .show(ctx, |ui| {
             ui.label(format!(
-                "Engine: AinsoftStudio {} (Step 1)",
+                "Engine: AinsoftStudio {} (Step 3)",
                 env!("CARGO_PKG_VERSION")
             ));
             ui.label(format!("Scene: {}", info.scene_name));

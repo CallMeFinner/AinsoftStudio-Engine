@@ -33,13 +33,24 @@ impl Material {
     }
 
     /// Clamp editor input so a bad slider value cannot poison rendering.
+    /// NaN survives `clamp`, so it is replaced with the default value.
     pub fn sanitized(mut self) -> Self {
-        for channel in &mut self.base_color {
-            *channel = channel.clamp(0.0, 1.0);
+        let default = Self::default();
+        for (channel, fallback) in self.base_color.iter_mut().zip(default.base_color) {
+            *channel = unit_or(*channel, fallback);
         }
-        self.roughness = self.roughness.clamp(0.0, 1.0);
-        self.metallic = self.metallic.clamp(0.0, 1.0);
+        self.roughness = unit_or(self.roughness, default.roughness);
+        self.metallic = unit_or(self.metallic, default.metallic);
         self
+    }
+}
+
+/// `value` clamped to 0..=1, or `fallback` when it is NaN.
+fn unit_or(value: f32, fallback: f32) -> f32 {
+    if value.is_nan() {
+        fallback
+    } else {
+        value.clamp(0.0, 1.0)
     }
 }
 
@@ -58,5 +69,20 @@ mod tests {
         assert_eq!(material.base_color, [1.0, 0.5, 0.0, 1.0]);
         assert_eq!(material.roughness, 1.0);
         assert_eq!(material.metallic, 0.0);
+    }
+
+    #[test]
+    fn sanitized_replaces_nan_with_defaults() {
+        let material = Material {
+            roughness: f32::NAN,
+            metallic: f32::NAN,
+            ..Material::new("Test", [f32::NAN, 0.5, f32::NAN, 1.0])
+        }
+        .sanitized();
+        let default = Material::default();
+        assert_eq!(material.base_color[0], default.base_color[0]);
+        assert_eq!(material.base_color[1], 0.5);
+        assert_eq!(material.roughness, default.roughness);
+        assert_eq!(material.metallic, default.metallic);
     }
 }
