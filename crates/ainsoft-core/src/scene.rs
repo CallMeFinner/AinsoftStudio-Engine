@@ -83,6 +83,11 @@ impl PhysicsSettings {
     }
 }
 
+fn default_script() -> String {
+    "when play:\n    cube move up 2\n    cube spin y 90\n    wait 1\n    cube move down 2\n"
+        .to_string()
+}
+
 fn default_gravity() -> f32 {
     -9.81
 }
@@ -107,6 +112,8 @@ pub struct Scene {
     pub name: String,
     #[serde(default = "default_gravity")]
     pub gravity: f32,
+    #[serde(default = "default_script")]
+    pub script: String,
     nodes: Vec<Node>,
     next_id: u64,
 }
@@ -117,6 +124,7 @@ impl Scene {
             format_version: SCENE_FORMAT_VERSION,
             name: name.into(),
             gravity: -9.81,
+            script: default_script(),
             nodes: Vec::new(),
             next_id: 1,
         }

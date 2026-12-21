@@ -17,6 +17,7 @@ repository = "https://github.com/CallMeFinner/AinsoftStudio-Engine"
 [workspace.dependencies]
 ainsoft-core = { path = "crates/ainsoft-core" }
 ainsoft-renderer = { path = "crates/ainsoft-renderer" }
+ainsoft-script = { path = "crates/ainsoft-script" }
 
 # egui-wgpu 0.38.1 requires wgpu ^30, so wgpu is pinned to the 30 line
 # until egui moves. Bump both together, in their own commit.
