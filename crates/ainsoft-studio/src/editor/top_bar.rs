@@ -24,12 +24,7 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState, info: &FrameInfo) {
                 ui.add_space(10.0);
 
                 // Back to lobby, like the reference: arrow + world name.
-                let world = st
-                    .project_files
-                    .iter()
-                    .find(|f| f.ends_with(".world"))
-                    .cloned()
-                    .unwrap_or_else(|| "Main.world".to_string());
+                let world = st.current_world.clone();
                 let (rect, resp) = ui.allocate_exact_size(vec2(190.0, 40.0), egui::Sense::click());
                 ui.painter().rect_filled(
                     rect,
@@ -95,7 +90,7 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState, info: &FrameInfo) {
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.add_space(14.0);
-                    widgets::icon_button(ui, Icon::Menu, btn, Tone::Plain, false, true);
+                    widgets::icon_button(ui, Icon::Menu, btn, Tone::Plain, false, false);
                     fps_chip(ui, info.fps);
                 });
             });
