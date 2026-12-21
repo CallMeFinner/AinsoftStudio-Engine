@@ -23,6 +23,7 @@ mod theme;
 mod top_bar;
 mod viewport;
 mod widgets;
+mod worlds;
 
 use ainsoft_core::glam::{Quat, Vec3};
 use ainsoft_core::{Node, NodeId, Scene, Transform};
@@ -109,10 +110,9 @@ pub(crate) struct EditorState {
     /// never writes to `scene`.
     physics: Option<PhysicsWorld>,
     script_runner: Option<ainsoft_script::Runner>,
-    /// Parsed script for the current Play session; tap events spawn
-    /// extra runners from it.
+    /// Parsed script for the current Play session; events start
+    /// handlers from it.
     script_program: Option<ainsoft_script::Program>,
-    tap_runners: Vec<ainsoft_script::Runner>,
     /// `say_count` already shown in the console.
     said_seen: u64,
     /// Set when an unreadable scene file could not be backed up.
@@ -144,7 +144,6 @@ pub(crate) struct EditorState {
     pub(crate) lobby_settings_tab: u8,
     pub(crate) audio_volume: f32,
     pub(crate) appearance_gloss: bool,
-    pub(crate) explorer_locked: bool,
     pub(crate) files_search: String,
     pub(crate) files_collapsed: u8,
     pub(crate) show_console: bool,
@@ -160,6 +159,22 @@ pub(crate) struct EditorState {
     redo_stack: Vec<Scene>,
     last_seen: Scene,
     last_checkpoint: std::time::Instant,
+    /// A gizmo arrow is being dragged (set by the app each frame).
+    pub(crate) gizmo_held: bool,
+    /// A finger or gizmo was down on the previous checkpoint.
+    holding: bool,
+    /// The current hold already has its undo step.
+    hold_recorded: bool,
+    /// Folder holding the world files.
+    data_dir: Option<std::path::PathBuf>,
+    /// File name of the open world, e.g. `Main.world`.
+    pub(crate) current_world: String,
+    /// The scene as last written or read, to tell if a save is needed.
+    saved_scene: Scene,
+    /// Latest save/load message and whether it is an error.
+    pub(crate) notice: Option<(String, bool)>,
+    /// Surface size the locked zoom was computed for.
+    zoom_surface: [u32; 2],
 }
 
 impl Default for EditorState {
@@ -181,7 +196,6 @@ impl Default for EditorState {
             physics: None,
             script_runner: None,
             script_program: None,
-            tap_runners: Vec::new(),
             said_seen: 0,
             save_blocked: false,
             rotation_cache: None,
@@ -200,7 +214,6 @@ impl Default for EditorState {
             explorer_search: String::new(),
             project_files: vec![
                 "Main.world".into(),
-                "Obby.world".into(),
                 "main.aino".into(),
                 "DefaultEngine.ini".into(),
             ],
@@ -210,7 +223,6 @@ impl Default for EditorState {
             lobby_settings_tab: 0,
             audio_volume: 0.8,
             appearance_gloss: true,
-            explorer_locked: false,
             files_search: String::new(),
             files_collapsed: 0,
             show_console: true,
@@ -226,6 +238,14 @@ impl Default for EditorState {
             redo_stack: Vec::new(),
             last_seen: Scene::starter(),
             last_checkpoint: std::time::Instant::now() - std::time::Duration::from_secs(2),
+            gizmo_held: false,
+            holding: false,
+            hold_recorded: false,
+            data_dir: None,
+            current_world: worlds::MAIN_WORLD.to_string(),
+            saved_scene: Scene::starter(),
+            notice: None,
+            zoom_surface: [0, 0],
         }
     }
 }
@@ -303,7 +323,6 @@ impl EditorState {
         self.physics = None;
         self.script_runner = None;
         self.script_program = None;
-        self.tap_runners.clear();
         self.run = RunState::Stopped;
     }
 
@@ -316,25 +335,21 @@ impl EditorState {
         if let Some(world) = self.physics.as_mut() {
             let steps = world.advance(dt);
             let dt = steps as f32 * crate::physics::STEP;
-            let mut error = None;
-            if let Some(runner) = self.script_runner.as_mut() {
-                if let Err(e) = runner.tick(dt, world) {
-                    error = Some(e);
-                    self.script_runner = None;
+            let collisions = world.take_collisions();
+            if let (Some(runner), Some(program)) =
+                (self.script_runner.as_mut(), &self.script_program)
+            {
+                for name in collisions {
+                    runner.spawn(program, &ainsoft_script::Event::Collide(name));
                 }
             }
-            self.tap_runners.retain_mut(|runner| {
-                if error.is_none() {
-                    if let Err(e) = runner.tick(dt, world) {
-                        error = Some(e);
-                    }
-                }
-                !runner.is_done()
-            });
+            let error = match self.script_runner.as_mut() {
+                Some(runner) => runner.tick(dt, world).err(),
+                None => None,
+            };
             if let Some(error) = error {
                 self.script_error = true;
                 self.script_console = error.to_string();
-                self.tap_runners.clear();
             } else if world.say_count != self.said_seen && !self.script_error {
                 // An error stays on screen until the next Play.
                 if let Some(said) = world.said.last() {
@@ -345,37 +360,24 @@ impl EditorState {
         }
     }
 
-    /// A tap on an object during Play runs its `on tap <name>:`
-    /// block. Capped so fast tapping cannot queue runners forever.
-    pub(crate) fn collide_object(&mut self, name: &str) {
-        if self.run != RunState::Playing || self.tap_runners.len() >= 16 {
+    /// Starts the script handlers for an event during Play.
+    fn fire(&mut self, event: ainsoft_script::Event) {
+        if self.run != RunState::Playing {
             return;
         }
-        if let Some(program) = &self.script_program {
-            if let Some(runner) = ainsoft_script::Runner::for_collide(program, name) {
-                self.tap_runners.push(runner);
-            }
+        if let (Some(runner), Some(program)) = (self.script_runner.as_mut(), &self.script_program) {
+            runner.spawn(program, &event);
         }
     }
+
+    /// A key press during Play runs its `on key <name>:` block.
     pub(crate) fn key_object(&mut self, key: &str) {
-        if self.run != RunState::Playing || self.tap_runners.len() >= 16 {
-            return;
-        }
-        if let Some(program) = &self.script_program {
-            if let Some(runner) = ainsoft_script::Runner::for_key(program, key) {
-                self.tap_runners.push(runner);
-            }
-        }
+        self.fire(ainsoft_script::Event::Key(key.to_string()));
     }
+
+    /// A tap on an object during Play runs its `on tap <name>:` block.
     pub(crate) fn tap_object(&mut self, name: &str) {
-        if self.run != RunState::Playing || self.tap_runners.len() >= 16 {
-            return;
-        }
-        if let Some(program) = &self.script_program {
-            if let Some(runner) = ainsoft_script::Runner::for_tap(program, name) {
-                self.tap_runners.push(runner);
-            }
-        }
+        self.fire(ainsoft_script::Event::Tap(name.to_string()));
     }
 
     /// Transform the viewport should draw: simulated while a world
@@ -398,20 +400,32 @@ impl EditorState {
             .expect("unbounded range always yields a free name")
     }
 
-    /// Snapshot before a change; coalesces rapid edits (sliders,
-    /// gizmo drags) into one undo step per 800 ms burst.
-    pub(crate) fn checkpoint(&mut self) {
+    /// Records an undo step for edits made outside `begin_action`. One
+    /// drag (finger or gizmo held down) is one step however long it
+    /// lasts; other edits, such as typing, group into 800 ms bursts.
+    pub(crate) fn checkpoint(&mut self, holding: bool) {
+        if holding && !self.holding {
+            self.hold_recorded = false;
+        }
+        self.holding = holding;
         if self.scene == self.last_seen {
             return;
         }
-        if self.last_checkpoint.elapsed().as_millis() > 800 {
+        let merge = if holding {
+            self.hold_recorded
+        } else {
+            self.last_checkpoint.elapsed().as_millis() <= 800
+        };
+        if !merge {
             self.undo_stack.push(self.last_seen.clone());
             if self.undo_stack.len() > 50 {
                 self.undo_stack.remove(0);
             }
-            self.redo_stack.clear();
-            self.last_checkpoint = std::time::Instant::now();
         }
+        self.redo_stack.clear();
+        self.hold_recorded |= holding;
+        // Also on merged edits, so the frame after release joins the drag.
+        self.last_checkpoint = std::time::Instant::now();
         self.last_seen = self.scene.clone();
     }
 
@@ -493,17 +507,36 @@ impl EditorState {
         }
     }
 
+    /// First place along +X where a unit cube overlaps nothing.
+    fn free_spot(&self) -> Vec3 {
+        let mut spot = Vec3::new(0.0, 0.5, 0.0);
+        let blocked = |spot: Vec3| {
+            self.scene.nodes().iter().any(|n| {
+                let reach = n.transform.scale * 0.5 + Vec3::splat(0.5);
+                n.kind != ainsoft_core::NodeKind::Ground
+                    && (n.transform.position - spot).abs().cmplt(reach).all()
+            })
+        };
+        // Bounded: MAX_OBJECTS objects of size 10 span less than this.
+        for _ in 0..30_000 {
+            if !blocked(spot) {
+                break;
+            }
+            spot.x += 0.25;
+        }
+        spot
+    }
+
     pub(crate) fn add_cube(&mut self) {
         if !self.is_editing() || self.is_full() {
             return;
         }
         self.begin_action();
         let name = self.unused_name("Cube");
-        let id = self.scene.add_node(
-            name,
-            None,
-            Transform::from_position(Vec3::new(self.scene.nodes().len() as f32 * 0.3, 0.5, 0.0)),
-        );
+        let position = self.free_spot();
+        let id = self
+            .scene
+            .add_node(name, None, Transform::from_position(position));
         self.selected = Some(id);
         self.end_action();
     }
@@ -532,14 +565,14 @@ impl EditorState {
 
     /// Replaces the scene with the one stored at `path`. A missing file is
     /// normal on first run; a damaged one is logged and ignored.
-    pub(crate) fn load_scene_file(&mut self, path: &std::path::Path) {
+    pub(crate) fn load_scene_file(&mut self, path: &std::path::Path) -> bool {
         let text = match std::fs::read_to_string(path) {
             Ok(text) => text,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return false,
             Err(error) => {
                 log::warn!("cannot read {}: {error}", path.display());
                 self.keep_unreadable(path);
-                return;
+                return false;
             }
         };
         match Scene::from_json(&text) {
@@ -550,11 +583,14 @@ impl EditorState {
                 self.scene = scene;
                 self.undo_stack.clear();
                 self.redo_stack.clear();
+                self.saved_scene = self.scene.clone();
                 self.save_blocked = false;
+                true
             }
             Err(error) => {
                 log::warn!("ignoring damaged scene {}: {error}", path.display());
                 self.keep_unreadable(path);
+                false
             }
         }
     }
@@ -572,28 +608,16 @@ impl EditorState {
             None => "scene did not load; Save is off to protect the file".to_string(),
         };
         self.save_blocked = copied.is_none();
+        self.notice = Some((self.script_console.clone(), true));
     }
 
     /// Writes the scene next to `path` first, then renames it over the old
     /// file, so a crash mid-write cannot destroy the previous save.
-    pub(crate) fn save_scene_file(&self, path: &std::path::Path) {
+    pub(crate) fn save_scene_file(&self, path: &std::path::Path) -> std::io::Result<()> {
         if self.save_blocked {
-            log::error!("not saving over unreadable {}", path.display());
-            return;
+            return Err(std::io::Error::other("Save is off to protect the file"));
         }
-        let result = self
-            .scene
-            .to_json()
-            .map_err(std::io::Error::other)
-            .and_then(|json| {
-                let tmp = path.with_extension("json.tmp");
-                std::fs::write(&tmp, json)?;
-                std::fs::rename(&tmp, path)
-            });
-        match result {
-            Ok(()) => log::info!("scene saved to {}", path.display()),
-            Err(error) => log::error!("saving {} failed: {error}", path.display()),
-        }
+        write_scene(&self.scene, path)
     }
 
     pub(crate) fn delete_selected(&mut self) {
@@ -631,6 +655,18 @@ impl EditorState {
     }
 }
 
+/// Writes `scene` beside `path`, flushes it to disk, then renames it over
+/// the old file.
+fn write_scene(scene: &Scene, path: &std::path::Path) -> std::io::Result<()> {
+    use std::io::Write;
+    let json = scene.to_json().map_err(std::io::Error::other)?;
+    let tmp = path.with_extension("tmp");
+    let mut file = std::fs::File::create(&tmp)?;
+    file.write_all(json.as_bytes())?;
+    file.sync_all()?;
+    std::fs::rename(&tmp, path)
+}
+
 /// Draws the whole editor for one egui pass.
 pub(crate) fn show(ctx: &egui::Context, state: &mut EditorState, info: &FrameInfo) {
     theme::apply_once(ctx);
@@ -649,11 +685,14 @@ pub(crate) fn show(ctx: &egui::Context, state: &mut EditorState, info: &FrameInf
                 .min(h as f32 / DESIGN_H)
                 .clamp(0.5, 4.0);
             let wanted = target / info.native_ppp;
-            // Never refit after first valid frame: picking/rotating
-            // must not rescale layout or move panel lines.
-            let refit = state.locked_zoom.is_none();
+            // Re-fit only for a real size change (split screen, fold),
+            // not for small wobbles such as system bars.
+            let refit = state.locked_zoom.is_none_or(|locked| {
+                state.zoom_surface != info.surface_px && (wanted / locked - 1.0).abs() > 0.12
+            });
             if refit {
                 state.locked_zoom = Some(wanted);
+                state.zoom_surface = info.surface_px;
             }
         }
         if let Some(zoom) = state.locked_zoom {
@@ -661,8 +700,11 @@ pub(crate) fn show(ctx: &egui::Context, state: &mut EditorState, info: &FrameInf
                 ctx.set_zoom_factor(zoom);
             }
         }
+    } else if state.locked_zoom.take().is_some() {
+        ctx.set_zoom_factor(1.0);
     }
     // Panel order matters: top/bottom, then sides, then the center.
+    let was_home = state.workspace == Workspace::Home;
     ctx.root_ui(|ui| {
         if state.workspace == Workspace::Home {
             lobby::show(ui, state);
@@ -685,7 +727,12 @@ pub(crate) fn show(ctx: &egui::Context, state: &mut EditorState, info: &FrameInf
     if state.is_editing() {
         state.scene.gravity = state.gravity_edit;
     }
-    state.checkpoint();
+    // Leaving for the lobby keeps the work.
+    if !was_home && state.workspace == Workspace::Home {
+        state.autosave();
+    }
+    let holding = state.gizmo_held || ctx.input(|input| input.pointer.any_down());
+    state.checkpoint(holding);
 }
 
 #[cfg(test)]
@@ -737,7 +784,7 @@ mod tests {
         let path = dir.join("scene.ainsoft.json");
         let mut state = EditorState::default();
         state.add_cube();
-        state.save_scene_file(&path);
+        state.save_scene_file(&path).expect("saves");
         let mut loaded = EditorState::default();
         loaded.load_scene_file(&path);
         assert_eq!(loaded.scene, state.scene);
@@ -828,7 +875,33 @@ mod tests {
         // Scene itself untouched, and taps do nothing while stopped.
         state.stop();
         state.tap_object("Cube");
-        assert!(state.tap_runners.is_empty());
+        assert!(state.script_runner.is_none());
+    }
+
+    #[test]
+    fn key_and_collide_blocks_run_during_play() {
+        let (mut state, _) = state_with_cube_at_y3();
+        state.scene.script = "on key space:\n    say key\non collide cube:\n    say hit\n".into();
+        state.play();
+        state.key_object("space");
+        state.advance_physics(crate::physics::STEP);
+        assert_eq!(state.script_console, "key");
+        // The cube falls onto the ground (no event) and nothing else.
+        for _ in 0..120 {
+            state.advance_physics(crate::physics::STEP);
+        }
+        assert_eq!(state.script_console, "key");
+        state.stop();
+
+        let mut falling = state.scene.nodes()[1].clone();
+        falling.transform.position.y = 6.0;
+        let id = state.scene.add_node("Box", None, falling.transform);
+        state.scene.node_mut(id).expect("box").physics = falling.physics;
+        state.play();
+        for _ in 0..180 {
+            state.advance_physics(crate::physics::STEP);
+        }
+        assert_eq!(state.script_console, "hit");
     }
 
     #[test]
@@ -943,9 +1016,9 @@ mod regression_tests {
     fn quick_actions_undo_one_at_a_time() {
         let mut state = EditorState::default();
         state.add_cube();
-        state.checkpoint();
+        state.checkpoint(false);
         state.add_cube();
-        state.checkpoint();
+        state.checkpoint(false);
         state.undo();
         assert_eq!(state.scene.nodes().len(), 5);
         state.undo();
@@ -981,7 +1054,7 @@ mod regression_tests {
         std::fs::write(&path, "not json").expect("write");
         let mut state = EditorState::default();
         state.load_scene_file(&path);
-        state.save_scene_file(&path);
+        assert!(state.save_scene_file(&path).is_ok());
         let backup = path.with_extension("unreadable-1");
         assert_eq!(std::fs::read_to_string(backup).expect("backup"), "not json");
         std::fs::remove_dir_all(&dir).ok();
