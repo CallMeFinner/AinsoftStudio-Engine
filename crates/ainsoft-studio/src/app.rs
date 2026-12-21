@@ -449,10 +449,6 @@ impl ApplicationHandler for App {
                                     height,
                                 ) {
                                     self.gizmo_drag = Some((touch.id, axis));
-                                } else if self.editor.tool == editor::Tool::Rotate
-                                    && gpu.scene.selected().is_some()
-                                {
-                                    self.free_drag = Some(touch.id);
                                 }
                             }
                         }
