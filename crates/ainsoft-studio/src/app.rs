@@ -157,24 +157,23 @@ impl App {
                 None => log::warn!("save requested but no writable folder is available"),
             }
         }
-        // Dynamic objects: every visible node except Ground is a
-        // renderer object; kind from its name (Cube/Sphere/Cylinder,
-        // copies included). Add/duplicate/delete show immediately.
+        // Dynamic objects: every visible non-ground node is a
+        // renderer object; shape from its stored kind, not its name.
         let mut objects = Vec::new();
         let mut ids = Vec::new();
         for node in self.editor.scene.nodes() {
-            if !node.visible || node.name == "Ground" {
+            if !node.visible || node.kind == ainsoft_core::NodeKind::Ground {
                 continue;
             }
-            let (kind, half) = if node.name.starts_with("Sphere") {
-                (ObjectKind::Sphere, ainsoft_core::glam::Vec3::splat(0.5))
-            } else if node.name.starts_with("Cylinder") {
-                (
+            let (kind, half) = match node.kind {
+                ainsoft_core::NodeKind::Sphere => {
+                    (ObjectKind::Sphere, ainsoft_core::glam::Vec3::splat(0.5))
+                }
+                ainsoft_core::NodeKind::Cylinder => (
                     ObjectKind::Cylinder,
                     ainsoft_core::glam::Vec3::new(0.4, 0.5, 0.4),
-                )
-            } else {
-                (ObjectKind::Cube, ainsoft_core::glam::Vec3::splat(0.5))
+                ),
+                _ => (ObjectKind::Cube, ainsoft_core::glam::Vec3::splat(0.5)),
             };
             objects.push(SceneObject {
                 kind,

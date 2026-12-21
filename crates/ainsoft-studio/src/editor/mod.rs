@@ -249,6 +249,7 @@ impl EditorState {
         let name = self.unused_name(&format!("{} Copy", node.name));
         let id = self.scene.add_node(name, node.parent, transform);
         if let Some(copy) = self.scene.node_mut(id) {
+            copy.kind = node.kind;
             copy.material = node.material.clone();
             copy.visible = node.visible;
         }
