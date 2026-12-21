@@ -35,6 +35,9 @@ serde_json = "1.0"
 pollster = "1.0"
 log = "0.4"
 raw-window-handle = "0.6"
+# Rapier builds on glam 0.33 (via glamx), the engine on 0.34: the two
+# never share types, so physics.rs converts through [f32; N] arrays.
+rapier3d = "0.36.1"
 
 [profile.release]
 # Phone builds: size and speed both matter, panic=abort keeps the .so small.
