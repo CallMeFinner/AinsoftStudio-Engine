@@ -54,7 +54,7 @@ impl Icon {
     /// Paints the icon centered on `c`, fitting a `size` x `size` box.
     pub(crate) fn paint(self, p: &Painter, c: Pos2, size: f32, color: Color32) {
         let q = |x: f32, y: f32| pos2(c.x + x * size, c.y + y * size);
-        let st = Stroke::new(1.6, color);
+        let st = Stroke::new(if self == Icon::Expand { 3.2 } else { 1.6 }, color);
         let add = |s: Shape| {
             p.add(s);
         };

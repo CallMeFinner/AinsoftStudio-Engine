@@ -39,7 +39,7 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
 
             st.ui_rects.clear();
             if st.fullscreen {
-                fullscreen_button(&ctx, st, pos2(rect.right() - 16.0, rect.bottom() - 16.0));
+                fullscreen_button(&ctx, st, pos2(rect.right() - 34.0, rect.bottom() - 26.0));
                 return;
             }
             let bar = tool_bar(&ctx, st, pos2(rect.center().x, rect.top() + 24.0));
@@ -52,7 +52,7 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
             };
             persp_button(&ctx, st, pos2(rect.right() - 16.0, persp_y));
             action_bar(&ctx, st, pos2(rect.center().x, rect.bottom() - 24.0));
-            fullscreen_button(&ctx, st, pos2(rect.right() - 16.0, rect.bottom() - 16.0));
+            fullscreen_button(&ctx, st, pos2(rect.right() - 34.0, rect.bottom() - 26.0));
         });
 }
 
@@ -190,8 +190,8 @@ fn fullscreen_button(ctx: &egui::Context, st: &mut EditorState, pos: Pos2) {
             Icon::Expand.paint(
                 ui.painter(),
                 rect.center(),
-                26.0 * (1.0 - 0.12 * press),
-                theme::TEXT,
+                34.0 * (1.0 - 0.12 * press),
+                theme::TEXT.linear_multiply(0.55),
             );
             if resp.clicked() {
                 st.toggle_fullscreen();
