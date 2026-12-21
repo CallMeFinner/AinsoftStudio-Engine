@@ -56,6 +56,46 @@ fn safe_rotation(q: glam::Quat) -> glam::Quat {
     }
 }
 
+/// How far two bodies may overlap before Play separates them (meters).
+const OVERLAP_TOLERANCE: f32 = 0.1;
+
+/// World-space bounds of a dynamic body at Play start.
+#[derive(Clone, Copy)]
+struct Footprint {
+    center: glam::Vec3,
+    half: glam::Vec3,
+    sphere: bool,
+}
+
+impl Footprint {
+    fn deeply_overlaps(&self, other: &Self) -> bool {
+        let apart = (self.center - other.center).abs();
+        if self.sphere && other.sphere {
+            return apart.length() < self.half.x + other.half.x - OVERLAP_TOLERANCE;
+        }
+        // Tiny objects get a smaller tolerance than their own size.
+        let tolerance = glam::Vec3::splat(OVERLAP_TOLERANCE)
+            .min(self.half)
+            .min(other.half);
+        apart.cmplt(self.half + other.half - tolerance).all()
+    }
+}
+
+/// Half size of the world-aligned box around a shape.
+fn half_extents(kind: NodeKind, scale: glam::Vec3, rotation: glam::Quat) -> glam::Vec3 {
+    let along = |axis: glam::Vec3| {
+        // The extent along a world axis is the Y extent after turning
+        // that axis onto Y.
+        let turn = glam::Quat::from_rotation_arc(axis, glam::Vec3::Y);
+        half_extent_y(kind, scale, turn * rotation)
+    };
+    glam::Vec3::new(
+        along(glam::Vec3::X),
+        along(glam::Vec3::Y),
+        along(glam::Vec3::Z),
+    )
+}
+
 fn half_extent_y(kind: NodeKind, scale: glam::Vec3, rotation: glam::Quat) -> f32 {
     let ax = rotation * glam::Vec3::X;
     let ay = rotation * glam::Vec3::Y;
@@ -100,6 +140,12 @@ pub struct PhysicsWorld {
     tracked: HashMap<NodeId, Tracked>,
     names: HashMap<String, NodeId>,
     pub said: Vec<String>,
+    /// Total `say` calls, so the editor can tell a new message from an old one.
+    pub say_count: u64,
+    /// Top of the ground, if the scene has one.
+    ground_top: Option<f32>,
+    ground: Option<NodeId>,
+    kinds: HashMap<NodeId, NodeKind>,
     accumulator: f32,
 }
 
@@ -126,6 +172,10 @@ impl PhysicsWorld {
             tracked: HashMap::new(),
             names: HashMap::new(),
             said: Vec::new(),
+            say_count: 0,
+            ground_top: None,
+            ground: None,
+            kinds: HashMap::new(),
             accumulator: 0.0,
         };
 
@@ -134,7 +184,8 @@ impl PhysicsWorld {
             .iter()
             .find(|n| n.kind == NodeKind::Ground)
             .map(|n| n.transform.position.y);
-        let mut placed: Vec<glam::Vec3> = Vec::new();
+        world.ground_top = ground_top;
+        let mut placed: Vec<Footprint> = Vec::new();
         for node in scene.nodes() {
             if node.parent.is_some() {
                 continue;
@@ -165,14 +216,18 @@ impl PhysicsWorld {
                 }
             }
             if dynamic {
-                while placed.iter().any(|other| {
-                    (other.x - position.x).abs() < 1.0
-                        && (other.y - position.y).abs() < 1.0
-                        && (other.z - position.z).abs() < 1.0
-                }) {
-                    position.x += 1.05;
+                let mut own = Footprint {
+                    center: position,
+                    half: half_extents(node.kind, t.scale, rotation),
+                    sphere: node.kind == NodeKind::Sphere,
+                };
+                // Only bodies buried in each other are moved apart; stacked
+                // or touching ones stay where they were authored.
+                while let Some(other) = placed.iter().find(|other| own.deeply_overlaps(other)) {
+                    own.center.x = other.center.x + other.half.x + own.half.x + 0.001;
                 }
-                placed.push(position);
+                position = own.center;
+                placed.push(own);
             }
             let pose = Pose3::from_parts(to_phys_vec(position), to_phys_quat(rotation));
             let body = world.bodies.insert(builder.pose(pose));
@@ -205,7 +260,15 @@ impl PhysicsWorld {
             world
                 .colliders
                 .insert_with_parent(shape, body, &mut world.bodies);
-            world.names.insert(node.name.to_ascii_lowercase(), node.id);
+            // First node wins on duplicate names, like the preview.
+            world
+                .names
+                .entry(node.name.to_ascii_lowercase())
+                .or_insert(node.id);
+            world.kinds.insert(node.id, node.kind);
+            if node.kind == NodeKind::Ground {
+                world.ground.get_or_insert(node.id);
+            }
             world.tracked.insert(
                 node.id,
                 Tracked {
@@ -289,13 +352,20 @@ impl ainsoft_script::ScriptHost for PhysicsWorld {
         let Some(tracked) = self.tracked.get(&id) else {
             return false;
         };
+        let scale = tracked.scale;
         let Some(body) = self.bodies.get_mut(tracked.handle) else {
             return false;
         };
         let pose = *body.position();
         let mut target = pose.translation + to_phys_vec(delta);
-        // Script moves must never push a body under the ground.
-        target.y = target.y.max(0.5);
+        // A script move must not push an object under the ground. It never
+        // lifts one that already starts lower, and the ground itself (and a
+        // scene without ground) moves freely.
+        if let Some(top) = self.ground_top.filter(|_| self.ground != Some(id)) {
+            let rotation = from_phys_quat(pose.rotation);
+            let floor = top + half_extent_y(self.kinds[&id], scale, rotation);
+            target.y = target.y.max(floor.min(pose.translation.y));
+        }
         body.set_position(Pose3::from_parts(target, pose.rotation), true);
         body.set_linvel(PhysVec3::ZERO, true);
         true
@@ -348,6 +418,7 @@ impl ainsoft_script::ScriptHost for PhysicsWorld {
     }
 
     fn say(&mut self, text: &str) {
+        self.say_count += 1;
         self.said.push(text.to_string());
         if self.said.len() > 20 {
             self.said.remove(0);
