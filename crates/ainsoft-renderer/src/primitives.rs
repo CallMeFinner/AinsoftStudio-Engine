@@ -13,9 +13,22 @@ pub struct MeshData {
 }
 
 fn push_quad(mesh: &mut MeshData, corners: [[f32; 3]; 4], color: [f32; 3]) {
+    push_quad_normal(mesh, corners, color, [0.0, 1.0, 0.0]);
+}
+
+fn push_quad_normal(
+    mesh: &mut MeshData,
+    corners: [[f32; 3]; 4],
+    color: [f32; 3],
+    normal: [f32; 3],
+) {
     let base = mesh.vertices.len() as u32;
     for position in corners {
-        mesh.vertices.push(Vertex { position, color });
+        mesh.vertices.push(Vertex {
+            position,
+            color,
+            normal,
+        });
     }
     mesh.indices
         .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
@@ -49,13 +62,11 @@ pub fn sphere(radius: f32, color: [f32; 3]) -> MeshData {
         let phi = std::f32::consts::PI * ring as f32 / RINGS as f32;
         for sector in 0..=SECTORS {
             let theta = 2.0 * std::f32::consts::PI * sector as f32 / SECTORS as f32;
+            let normal = [phi.sin() * theta.cos(), phi.cos(), phi.sin() * theta.sin()];
             mesh.vertices.push(Vertex {
-                position: [
-                    radius * phi.sin() * theta.cos(),
-                    radius * phi.cos(),
-                    radius * phi.sin() * theta.sin(),
-                ],
+                position: [normal[0] * radius, normal[1] * radius, normal[2] * radius],
                 color,
+                normal,
             });
         }
     }
@@ -84,7 +95,8 @@ pub fn cylinder(radius: f32, height: f32, color: [f32; 3]) -> MeshData {
         let (x0, z0) = (radius * a0.cos(), radius * a0.sin());
         let (x1, z1) = (radius * a1.cos(), radius * a1.sin());
         // Side quad, outward facing.
-        push_quad(
+        let mid = (a0 + a1) / 2.0;
+        push_quad_normal(
             &mut mesh,
             [
                 [x0, -half, z0],
@@ -93,6 +105,7 @@ pub fn cylinder(radius: f32, height: f32, color: [f32; 3]) -> MeshData {
                 [x1, -half, z1],
             ],
             color,
+            [mid.cos(), 0.0, mid.sin()],
         );
         // Top and bottom cap triangles.
         let base = mesh.vertices.len() as u32;
@@ -104,7 +117,11 @@ pub fn cylinder(radius: f32, height: f32, color: [f32; 3]) -> MeshData {
             [x0, -half, z0],
             [x1, -half, z1],
         ] {
-            mesh.vertices.push(Vertex { position, color });
+            mesh.vertices.push(Vertex {
+                position,
+                color,
+                normal: [0.0, if position[1] > 0.0 { 1.0 } else { -1.0 }, 0.0],
+            });
         }
         mesh.indices
             .extend_from_slice(&[base, base + 1, base + 2, base + 3, base + 4, base + 5]);
@@ -128,18 +145,22 @@ pub fn grid(extent: i32) -> Vec<Vertex> {
         vertices.push(Vertex {
             position: [-e, 0.0, f],
             color: color_z,
+            normal: [0.45, 0.8, 0.35],
         });
         vertices.push(Vertex {
             position: [e, 0.0, f],
             color: color_z,
+            normal: [0.45, 0.8, 0.35],
         });
         vertices.push(Vertex {
             position: [f, 0.0, -e],
             color: color_x,
+            normal: [0.45, 0.8, 0.35],
         });
         vertices.push(Vertex {
             position: [f, 0.0, e],
             color: color_x,
+            normal: [0.45, 0.8, 0.35],
         });
     }
     vertices

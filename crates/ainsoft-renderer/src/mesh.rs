@@ -9,49 +9,47 @@
 pub struct Vertex {
     pub position: [f32; 3],
     pub color: [f32; 3],
+    pub normal: [f32; 3],
 }
 
-/// Face colors, authored in sRGB and stored linear: the GPU
-/// sRGB-encodes the surface, so linear vertex colors are what
-/// make the authored color appear. Values precomputed with the
-/// sRGB transfer function, e.g. GREEN = sRGB(0.35, 0.95, 0.25).
-const GREEN: [f32; 3] = [0.1005, 0.8900, 0.0509];
-const ORANGE: [f32; 3] = [0.9551, 0.1706, 0.0100];
-const RED: [f32; 3] = [0.7874, 0.0196, 0.0196];
-const BLUE: [f32; 3] = [0.0331, 0.1706, 0.8900];
-const YELLOW: [f32; 3] = [0.8900, 0.6921, 0.0509];
-const PURPLE: [f32; 3] = [0.3185, 0.1005, 0.7874];
-
-/// Unit cube centered on origin, one color per face:
-/// +Z green, -Z orange, +X red, -X blue, +Y yellow, -Y purple.
+/// Unit cube centered on origin, white; material color and
+/// lighting shade it. Each face carries its outward normal.
 pub fn cube_vertices() -> [Vertex; 24] {
-    let face = |color: [f32; 3], corners: [[f32; 3]; 4]| {
-        corners.map(|position| Vertex { position, color })
+    let face = |normal: [f32; 3], corners: [[f32; 3]; 4]| {
+        corners.map(|position| Vertex {
+            position,
+            color: [1.0, 1.0, 1.0],
+            normal,
+        })
     };
     let h = 0.5;
     let mut vertices = [Vertex {
         position: [0.0; 3],
         color: [0.0; 3],
+        normal: [0.0, 1.0, 0.0],
     }; 24];
     vertices[0..4].copy_from_slice(&face(
-        GREEN,
+        [0.0, 0.0, 1.0],
         [[-h, -h, h], [h, -h, h], [h, h, h], [-h, h, h]],
     ));
     vertices[4..8].copy_from_slice(&face(
-        ORANGE,
+        [0.0, 0.0, -1.0],
         [[h, -h, -h], [-h, -h, -h], [-h, h, -h], [h, h, -h]],
     ));
-    vertices[8..12].copy_from_slice(&face(RED, [[h, -h, h], [h, -h, -h], [h, h, -h], [h, h, h]]));
+    vertices[8..12].copy_from_slice(&face(
+        [1.0, 0.0, 0.0],
+        [[h, -h, h], [h, -h, -h], [h, h, -h], [h, h, h]],
+    ));
     vertices[12..16].copy_from_slice(&face(
-        BLUE,
+        [-1.0, 0.0, 0.0],
         [[-h, -h, -h], [-h, -h, h], [-h, h, h], [-h, h, -h]],
     ));
     vertices[16..20].copy_from_slice(&face(
-        YELLOW,
+        [0.0, 1.0, 0.0],
         [[-h, h, h], [h, h, h], [h, h, -h], [-h, h, -h]],
     ));
     vertices[20..24].copy_from_slice(&face(
-        PURPLE,
+        [0.0, -1.0, 0.0],
         [[-h, -h, -h], [h, -h, -h], [h, -h, h], [-h, -h, h]],
     ));
     vertices
@@ -80,11 +78,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn face_colors_are_linear_not_srgb() {
-        // sRGB 0.95 must darken to roughly 0.89 linear; if this
-        // regresses to identity the cube washes out on device.
-        assert!((GREEN[1] - 0.89).abs() < 0.02);
-        const { assert!(GREEN[1] < 0.95) };
+    fn cube_is_white_with_face_normals() {
+        for vertex in cube_vertices() {
+            assert_eq!(vertex.color, [1.0, 1.0, 1.0]);
+            let len = vertex.normal.iter().map(|n| n * n).sum::<f32>().sqrt();
+            assert!((len - 1.0).abs() < 0.001);
+        }
     }
 
     #[test]

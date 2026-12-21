@@ -133,7 +133,7 @@ impl SceneRenderer {
                 buffers: &[Some(wgpu::VertexBufferLayout {
                     array_stride: std::mem::size_of::<Vertex>() as u64,
                     step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3],
                 })],
             },
             fragment: Some(wgpu::FragmentState {
@@ -669,8 +669,8 @@ fn build_scene(objects: &[SceneObject]) -> (Vec<Vertex>, Vec<u32>) {
                 vertices: cube_vertices().to_vec(),
                 indices: cube_indices().iter().map(|&i| i as u32).collect(),
             },
-            ObjectKind::Sphere => primitives::sphere(0.5, [0.0331, 0.1706, 0.8900]),
-            ObjectKind::Cylinder => primitives::cylinder(0.4, 1.0, [0.9551, 0.1706, 0.0100]),
+            ObjectKind::Sphere => primitives::sphere(0.5, [1.0, 1.0, 1.0]),
+            ObjectKind::Cylinder => primitives::cylinder(0.4, 1.0, [1.0, 1.0, 1.0]),
         };
         let base = vertices.len() as u32;
         for vertex in mesh.vertices {
@@ -678,11 +678,12 @@ fn build_scene(objects: &[SceneObject]) -> (Vec<Vertex>, Vec<u32>) {
                 position: (object.center
                     + object.rotation * (Vec3::from_array(vertex.position) * object.scale))
                     .to_array(),
-                color: [
-                    vertex.color[0] * object.tint[0],
-                    vertex.color[1] * object.tint[1],
-                    vertex.color[2] * object.tint[2],
-                ],
+                // Material base color replaces the mesh color, so
+                // white really is white; shading gives the 3D look.
+                color: object.tint,
+                normal: (object.rotation * Vec3::from_array(vertex.normal))
+                    .normalize_or_zero()
+                    .to_array(),
             });
         }
         indices.extend(mesh.indices.iter().map(|i| i + base));
@@ -691,13 +692,16 @@ fn build_scene(objects: &[SceneObject]) -> (Vec<Vertex>, Vec<u32>) {
 }
 
 fn push_line(out: &mut Vec<Vertex>, a: Vec3, b: Vec3, color: [f32; 3]) {
+    // Normal toward the light: lines stay full bright, unshaded.
     out.push(Vertex {
         position: a.into(),
         color,
+        normal: [0.45, 0.8, 0.35],
     });
     out.push(Vertex {
         position: b.into(),
         color,
+        normal: [0.45, 0.8, 0.35],
     });
 }
 
@@ -751,7 +755,7 @@ fn line_pipeline(
             buffers: &[Some(wgpu::VertexBufferLayout {
                 array_stride: std::mem::size_of::<Vertex>() as u64,
                 step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
+                attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3],
             })],
         },
         fragment: Some(wgpu::FragmentState {
