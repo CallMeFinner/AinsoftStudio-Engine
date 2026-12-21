@@ -2,13 +2,13 @@
 //!
 //! Phase 1 syntax:
 //! ```text
-//! when play:
+//! on start:
 //!     cube move up 2
 //!     cube spin y 90
 //!     wait 1
 //!     cube move down 2
 //!
-//! when tap cube:
+//! on tap cube:
 //!     cube jump 5
 //!     cube push right 3
 //! ```
@@ -79,6 +79,8 @@ pub enum Expr {
 pub enum Event {
     Play,
     Tap(String),
+    Collide(String),
+    Key(String),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -222,6 +224,38 @@ fn tokenize(text: &str, line: usize) -> Result<Vec<String>, ScriptError> {
 type SourceLine = (usize, usize, String); // line, indent, text
 
 pub fn parse(source: &str) -> Result<Program, ScriptError> {
+    let source_owned;
+    let source = {
+        let mut node = String::new();
+        let mut out = Vec::new();
+        for raw in source.lines() {
+            let trimmed = raw.trim();
+            let lower = trimmed.to_ascii_lowercase();
+            if lower.starts_with("node ") && lower.ends_with(':') {
+                node = trimmed[5..trimmed.len() - 1].trim().to_string();
+                continue;
+            }
+            let mut text = trimmed.to_string();
+            if lower == "on tap:" && !node.is_empty() {
+                text = format!("on tap {node}:");
+            } else if lower.starts_with("every ") && lower.ends_with("s:") {
+                text = format!("every {}:", &trimmed[6..trimmed.len() - 2]);
+            } else if lower.starts_with("self.") {
+                let inner = trimmed[5..].trim_end_matches(')');
+                if let Some((verb, args)) = inner.split_once('(') {
+                    let args = args.replace(',', " ");
+                    text = format!("{node} {verb} {args}");
+                }
+            } else if lower.starts_with("ui.set(") {
+                text = format!("say {}", trimmed[7..].trim_end_matches(')'));
+            }
+            let indent = raw.len() - raw.trim_start().len();
+            out.push(format!("{}{}", " ".repeat(indent.saturating_sub(2)), text));
+        }
+        source_owned = out.join("\n");
+        &source_owned
+    };
+
     let mut blocks: Vec<Block> = Vec::new();
     let mut current: Option<(Event, Vec<SourceLine>)> = None;
     let mut functions: std::collections::HashMap<String, Vec<SourceLine>> =
@@ -268,18 +302,38 @@ pub fn parse(source: &str) -> Result<Program, ScriptError> {
             function = Some((name, Vec::new()));
             continue;
         }
-        if lower == "when play:" || (lower.starts_with("when tap ") && lower.ends_with(':')) {
+        if lower == "on start:"
+            || (lower.starts_with("on tap ") && lower.ends_with(':'))
+            || (lower.starts_with("every ") && lower.ends_with(':'))
+            || (lower.starts_with("on collide ") && lower.ends_with(':'))
+            || (lower.starts_with("on key ") && lower.ends_with(':'))
+        {
             finish(&mut current, &mut blocks, &functions)?;
-            let event = if lower == "when play:" {
+            let event = if lower == "on start:" || lower.starts_with("every ") {
                 Event::Play
+            } else if lower.starts_with("on collide ") {
+                Event::Collide(
+                    text[11..text.len() - 1]
+                        .trim()
+                        .trim_matches('"')
+                        .to_string(),
+                )
+            } else if lower.starts_with("on key ") {
+                Event::Key(text[7..text.len() - 1].trim().to_ascii_lowercase())
             } else {
-                Event::Tap(text[9..text.len() - 1].trim().trim_matches('"').to_string())
+                Event::Tap(text[7..text.len() - 1].trim().trim_matches('"').to_string())
             };
-            current = Some((event, Vec::new()));
+            let mut lines = Vec::new();
+            if lower.starts_with("every ") {
+                let secs = lower[6..lower.len() - 1].trim();
+                lines.push((line, 0, "repeat forever:".to_string()));
+                lines.push((line, 4, format!("wait {secs}")));
+            }
+            current = Some((event, lines));
             continue;
         }
         let Some((_, lines)) = current.as_mut() else {
-            return Err(err(line, "start with 'when play:'"));
+            return Err(err(line, "start with 'on start:'"));
         };
         lines.push((line, indent, text));
     }
@@ -291,7 +345,7 @@ pub fn parse(source: &str) -> Result<Program, ScriptError> {
         parse_commands(body, &functions, 0)?;
     }
     if blocks.is_empty() {
-        return Err(err(1, "start with 'when play:'"));
+        return Err(err(1, "start with 'on start:'"));
     }
     Ok(Program { blocks })
 }
@@ -442,6 +496,10 @@ fn parse_simple(line: usize, text: &str) -> Result<Command, ScriptError> {
     let words = tokenize(text, line)?;
     let lower_words: Vec<String> = words.iter().map(|w| w.to_ascii_lowercase()).collect();
     let kind = match lower_words.as_slice() {
+        [name, eq, value] if eq == "+=" => CommandKind::Assign {
+            name: name.clone(),
+            value: Expr::Add(name.clone(), parse_number(value, line)?),
+        },
         [name, eq, value] if eq == "=" => CommandKind::Assign {
             name: name.clone(),
             value: Expr::Number(parse_number(value, line)?),
@@ -622,13 +680,13 @@ fn find_id(scene: &Scene, name: &str) -> Option<ainsoft_core::NodeId> {
         .map(|node| node.id)
 }
 
-/// Runs the `when play:` block against a scene (preview/tests).
+/// Runs the `on start:` block against a scene (preview/tests).
 pub fn run(program: &Program, scene: &mut Scene) -> Result<f32, ScriptError> {
     let mut host = SceneHost {
         scene,
         said: Vec::new(),
     };
-    // One runner for every `when play:` block, exactly like Play, so
+    // One runner for every `on start:` block, exactly like Play, so
     // variables carry over the same way in both.
     drive(&mut Runner::new(program), &mut host)
 }
@@ -655,8 +713,26 @@ impl Runner {
         )
     }
 
-    /// Runner for `when tap <name>:` blocks, or `None` when the script
+    /// Runner for `on tap <name>:` blocks, or `None` when the script
     /// has no tap block for that object.
+    pub fn for_collide(program: &Program, object: &str) -> Option<Self> {
+        let commands: Vec<Command> = program
+            .blocks
+            .iter()
+            .filter(|b| matches!(&b.event, Event::Collide(n) if n.eq_ignore_ascii_case(object)))
+            .flat_map(|b| b.commands.clone())
+            .collect();
+        (!commands.is_empty()).then(|| Self::from_commands(commands))
+    }
+    pub fn for_key(program: &Program, key: &str) -> Option<Self> {
+        let commands: Vec<Command> = program
+            .blocks
+            .iter()
+            .filter(|b| matches!(&b.event, Event::Key(n) if n.eq_ignore_ascii_case(key)))
+            .flat_map(|b| b.commands.clone())
+            .collect();
+        (!commands.is_empty()).then(|| Self::from_commands(commands))
+    }
     pub fn for_tap(program: &Program, object: &str) -> Option<Self> {
         let commands: Vec<Command> = program
             .blocks
@@ -810,7 +886,7 @@ mod tests {
     #[test]
     fn move_spin_wait_run_on_scene() {
         let program = parse(
-            "when play:\n    cube move up 2\n    cube spin y 90\n    wait 1\n    cube move down 2\n",
+            "on start:\n    cube move up 2\n    cube spin y 90\n    wait 1\n    cube move down 2\n",
         )
         .unwrap();
         let mut scene = Scene::starter();
@@ -827,7 +903,7 @@ mod tests {
     #[test]
     fn variables_repeat_if_function() {
         let program = parse(
-            "function greet:\n    say hello\nwhen play:\n    score = 0\n    repeat 3:\n        score = score + 1\n    if score > 2:\n        cube move up 1\n    else:\n        cube move down 1\n    greet\n",
+            "function greet:\n    say hello\non start:\n    score = 0\n    repeat 3:\n        score = score + 1\n    if score > 2:\n        cube move up 1\n    else:\n        cube move down 1\n    greet\n",
         )
         .unwrap();
         let mut scene = Scene::starter();
@@ -838,7 +914,7 @@ mod tests {
     #[test]
     fn tap_block_runs_only_on_tap_with_jump_and_push() {
         let program = parse(
-            "when play:\n    say start\nwhen tap Cube:\n    cube jump 5\n    cube push right 3\n    say tapped\n",
+            "on start:\n    say start\non tap Cube:\n    cube jump 5\n    cube push right 3\n    say tapped\n",
         )
         .unwrap();
         let mut scene = Scene::starter();
@@ -856,7 +932,7 @@ mod tests {
         assert!(tap.is_done());
         // Bad direction in push names the line.
         assert_eq!(
-            parse("when tap cube:\n    cube push sideways 3")
+            parse("on tap cube:\n    cube push sideways 3")
                 .unwrap_err()
                 .line,
             2
@@ -866,16 +942,16 @@ mod tests {
     #[test]
     fn errors_name_the_line() {
         assert_eq!(parse("cube move up 2").unwrap_err().line, 1);
-        assert_eq!(parse("when play:\n    cube fly up 2").unwrap_err().line, 2);
-        let program = parse("when play:\n\n# comment\n    ghost move up 1").unwrap();
+        assert_eq!(parse("on start:\n    cube fly up 2").unwrap_err().line, 2);
+        let program = parse("on start:\n\n# comment\n    ghost move up 1").unwrap();
         let error = run(&program, &mut Scene::starter()).unwrap_err();
         assert_eq!(error.line, 4);
         assert!(error.message.contains("Objects:"));
         // Quoted names and case-insensitive verbs.
-        let program = parse("when play:\n    \"Cube\" MOVE UP 1").unwrap();
+        let program = parse("on start:\n    \"Cube\" MOVE UP 1").unwrap();
         assert!(run(&program, &mut Scene::starter()).is_ok());
         // Parser never panics on junk.
-        for junk in ["", "when", "\"open", "when play:\n x", "when tap :"] {
+        for junk in ["", "when", "\"open", "on start:\n x", "on tap :"] {
             let _ = parse(junk);
         }
     }
@@ -895,7 +971,7 @@ mod tests {
     fn else_if_chains_pick_one_branch() {
         for (n, expected) in [(1, "a"), (2, "b"), (3, "c"), (4, "d")] {
             let source = format!(
-                "when play:\n    n = {n}\n    if n == 1:\n        say a\n    else if n == 2:\n        say b\n    else if n == 3:\n        say c\n    else:\n        say d\n    say end\n"
+                "on start:\n    n = {n}\n    if n == 1:\n        say a\n    else if n == 2:\n        say b\n    else if n == 3:\n        say c\n    else:\n        say d\n    say end\n"
             );
             assert_eq!(said(&source), [expected, "end"]);
         }
@@ -904,25 +980,25 @@ mod tests {
     #[test]
     fn hash_in_text_and_names_is_not_a_comment() {
         assert_eq!(
-            said("when play: # start\n    say Level #1 # note\n"),
+            said("on start: # start\n    say Level #1 # note\n"),
             ["Level #1"]
         );
-        assert!(parse("when play:\n    \"Cube #2\" move up 1\n").is_ok());
+        assert!(parse("on start:\n    \"Cube #2\" move up 1\n").is_ok());
     }
 
     #[test]
     fn missing_indented_body_is_an_error() {
-        let error = parse("when play:\n    repeat 3:\n    say a\n").unwrap_err();
+        let error = parse("on start:\n    repeat 3:\n    say a\n").unwrap_err();
         assert_eq!(error.line, 2);
-        assert!(parse("when play:\n    else:\n        say a\n").is_err());
+        assert!(parse("on start:\n    else:\n        say a\n").is_err());
     }
 
     #[test]
     fn repeat_forever_keeps_going_in_play_and_once_in_preview() {
         let body = "        say x\n".repeat(11);
-        let source = format!("when play:\n    repeat forever:\n{body}");
+        let source = format!("on start:\n    repeat forever:\n{body}");
         assert_eq!(said(&source).len(), 11);
-        let program = parse("when play:\n    repeat forever:\n        say x\n").unwrap();
+        let program = parse("on start:\n    repeat forever:\n        say x\n").unwrap();
         let mut scene = Scene::starter();
         let mut host = SceneHost {
             scene: &mut scene,
@@ -938,7 +1014,7 @@ mod tests {
 
     #[test]
     fn preview_shares_variables_between_play_blocks() {
-        let program = parse("when play:\n    n = 1\nwhen play:\n    n = n + 1\n").unwrap();
+        let program = parse("on start:\n    n = 1\non start:\n    n = n + 1\n").unwrap();
         assert!(run(&program, &mut Scene::starter()).is_ok());
     }
 }
@@ -949,7 +1025,7 @@ mod frame_rate_tests {
 
     #[test]
     fn repeat_forever_speed_is_independent_of_frame_rate() {
-        let program = parse("when play:\n    repeat forever:\n        say x\n").unwrap();
+        let program = parse("on start:\n    repeat forever:\n        say x\n").unwrap();
         for (frames, dt) in [(120, 1.0 / 120.0), (60, 1.0 / 60.0), (30, 1.0 / 30.0)] {
             let mut scene = Scene::starter();
             let mut host = SceneHost {
