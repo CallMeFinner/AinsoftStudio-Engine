@@ -40,8 +40,23 @@ fn glossy(ui: &egui::Ui, rect: Rect, fill: Color32, edge: Color32, radius: f32) 
     );
 }
 
+/// Press animation: shrink 4% while held, spring back on release.
+fn press_rect(ui: &egui::Ui, rect: Rect, resp: &egui::Response) -> Rect {
+    let t = ui.ctx().animate_value_with_time(
+        resp.id.with("press"),
+        if resp.is_pointer_button_down_on() {
+            1.0
+        } else {
+            0.0
+        },
+        0.08,
+    );
+    rect.shrink2(vec2(rect.width() * 0.02 * t, rect.height() * 0.04 * t))
+}
+
 fn button(ui: &mut egui::Ui, size: egui::Vec2, label: &str, accent: bool) -> bool {
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let rect = press_rect(ui, rect, &resp);
     let fill = if accent {
         if resp.hovered() {
             AMBER_EDGE
@@ -232,6 +247,7 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
                 let active = !st.lobby_settings && st.lobby_filter == filter;
                 let (rect, resp) =
                     ui.allocate_exact_size(vec2(ui.available_width(), 48.0), Sense::click());
+                let rect = press_rect(ui, rect, &resp);
                 if active {
                     glossy(ui, rect, theme::ACTIVE_BG, LINE, 9.0);
                     ui.painter().rect_filled(
@@ -260,6 +276,7 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
             ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
                 let (rect, resp) =
                     ui.allocate_exact_size(vec2(ui.available_width(), 48.0), Sense::click());
+                let rect = press_rect(ui, rect, &resp);
                 if st.lobby_settings {
                     glossy(ui, rect, theme::ACTIVE_BG, LINE, 9.0);
                 }
@@ -287,14 +304,73 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
             if st.lobby_settings {
                 ui.label(RichText::new("Settings").size(30.0).strong());
                 ui.add_space(16.0);
-                ui.label(
-                    RichText::new("Quality tiers and controls live in the editor for now.")
-                        .color(theme::MUTED)
-                        .size(16.0),
-                );
-                ui.add_space(16.0);
-                if button(ui, vec2(180.0, 48.0), "Back to Worlds", true) {
-                    st.lobby_settings = false;
+                ui.horizontal(|ui| {
+                    for (tab, label) in [(0u8, "General"), (1, "Appearance"), (2, "Audio")] {
+                        let active = st.lobby_settings_tab == tab;
+                        let (rect, resp) =
+                            ui.allocate_exact_size(vec2(150.0, 44.0), Sense::click());
+                        let rect = press_rect(ui, rect, &resp);
+                        glossy(
+                            ui,
+                            rect,
+                            if active { AMBER } else { PANEL },
+                            if active { AMBER_EDGE } else { LINE },
+                            9.0,
+                        );
+                        ui.painter().text(
+                            rect.center(),
+                            Align2::CENTER_CENTER,
+                            label,
+                            FontId::proportional(16.0),
+                            if active { AMBER_TEXT } else { theme::TEXT_SOFT },
+                        );
+                        if resp.clicked() {
+                            st.lobby_settings_tab = tab;
+                        }
+                        ui.add_space(8.0);
+                    }
+                });
+                ui.add_space(20.0);
+                match st.lobby_settings_tab {
+                    1 => {
+                        ui.checkbox(
+                            &mut st.appearance_gloss,
+                            RichText::new("Glossy panels").size(17.0),
+                        );
+                        ui.add_space(10.0);
+                        ui.label(
+                            RichText::new("Theme: darker navy, amber accent.")
+                                .color(theme::MUTED)
+                                .size(15.0),
+                        );
+                    }
+                    2 => {
+                        ui.label(RichText::new("Volume").size(17.0));
+                        ui.add(egui::Slider::new(&mut st.audio_volume, 0.0..=1.0).show_value(true));
+                        ui.add_space(10.0);
+                        ui.label(
+                            RichText::new("Audio engine comes with Phase 2 scripting.")
+                                .color(theme::MUTED)
+                                .size(15.0),
+                        );
+                    }
+                    _ => {
+                        ui.checkbox(
+                            &mut st.show_diagnostics,
+                            RichText::new("Show diagnostics").size(17.0),
+                        );
+                        ui.add_space(10.0);
+                        ui.checkbox(
+                            &mut st.fit_layout,
+                            RichText::new("Fit layout to screen").size(17.0),
+                        );
+                        ui.add_space(10.0);
+                        ui.label(
+                            RichText::new("Quality tiers live in the editor viewport.")
+                                .color(theme::MUTED)
+                                .size(15.0),
+                        );
+                    }
                 }
                 return;
             }
@@ -335,6 +411,7 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
                 for (filter, label) in [(0u8, "Recent"), (1, "All"), (2, "Templates")] {
                     let active = st.lobby_filter == filter;
                     let (rect, resp) = ui.allocate_exact_size(vec2(120.0, 42.0), Sense::click());
+                    let rect = press_rect(ui, rect, &resp);
                     glossy(
                         ui,
                         rect,
@@ -369,6 +446,15 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
                     })
                     .color(theme::MUTED)
                     .size(16.0),
+                );
+                ui.add_space(14.0);
+            }
+
+            if worlds.is_empty() {
+                ui.label(
+                    RichText::new("No worlds match your search.")
+                        .color(theme::MUTED)
+                        .size(17.0),
                 );
                 ui.add_space(14.0);
             }
@@ -411,6 +497,7 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
                 }
                 // Blank world card
                 let (rect, resp) = ui.allocate_exact_size(vec2(card_w, card_h), Sense::click());
+                let rect = press_rect(ui, rect, &resp);
                 glossy(ui, rect, BG, LINE, 14.0);
                 ui.painter().text(
                     pos2(rect.center().x, rect.top() + 110.0),
