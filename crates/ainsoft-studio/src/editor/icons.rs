@@ -5,7 +5,7 @@ use std::f32::consts::{PI, TAU};
 
 use egui::{pos2, Color32, Painter, Pos2, Rect, Shape, Stroke, StrokeKind};
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub(crate) enum Icon {
     Undo,
     Redo,
