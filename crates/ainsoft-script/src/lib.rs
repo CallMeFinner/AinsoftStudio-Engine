@@ -36,6 +36,26 @@ pub enum CommandKind {
     Say {
         text: String,
     },
+    Assign {
+        name: String,
+        value: Expr,
+    },
+    If {
+        name: String,
+        op: String,
+        value: f32,
+        skip: usize,
+    },
+    Jump {
+        skip: usize,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Expr {
+    Number(f32),
+    Add(String, f32),
+    Sub(String, f32),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -143,96 +163,246 @@ fn tokenize(text: &str, line: usize) -> Result<Vec<String>, ScriptError> {
     Ok(tokens)
 }
 
+type SourceLine = (usize, usize, String); // line, indent, text
+
 pub fn parse(source: &str) -> Result<Program, ScriptError> {
     let mut blocks: Vec<Block> = Vec::new();
+    let mut current: Option<(Event, Vec<SourceLine>)> = None;
+    let mut functions: std::collections::HashMap<String, Vec<SourceLine>> =
+        std::collections::HashMap::new();
+    let mut function: Option<(String, Vec<SourceLine>)> = None;
+
+    let finish = |current: &mut Option<(Event, Vec<SourceLine>)>,
+                  blocks: &mut Vec<Block>,
+                  functions: &std::collections::HashMap<String, Vec<SourceLine>>|
+     -> Result<(), ScriptError> {
+        if let Some((event, lines)) = current.take() {
+            let commands = parse_commands(&lines, functions, 0)?;
+            blocks.push(Block { event, commands });
+        }
+        Ok(())
+    };
+
     for (index, raw) in source.lines().enumerate() {
         let line = index + 1;
-        let text = raw.trim();
+        let indent = raw.len() - raw.trim_start().len();
+        let text = raw.trim().to_string();
         if text.is_empty() || text.starts_with('#') {
             continue;
         }
         let lower = text.to_ascii_lowercase();
-        if lower == "when play:" {
-            blocks.push(Block {
-                event: Event::Play,
-                commands: Vec::new(),
-            });
+        if function.is_some() {
+            if indent > 0 {
+                function
+                    .as_mut()
+                    .expect("function")
+                    .1
+                    .push((line, indent, text));
+                continue;
+            }
+            let done = function.take().expect("function");
+            functions.insert(done.0, done.1);
+        }
+        if lower.starts_with("function ") && lower.ends_with(':') {
+            let name = lower[9..lower.len() - 1].trim().to_string();
+            function = Some((name, Vec::new()));
             continue;
         }
-        if lower.starts_with("when tap ") && lower.ends_with(':') {
-            let name = text[9..text.len() - 1].trim().trim_matches('"').to_string();
-            blocks.push(Block {
-                event: Event::Tap(name),
-                commands: Vec::new(),
-            });
+        if lower == "when play:" || (lower.starts_with("when tap ") && lower.ends_with(':')) {
+            finish(&mut current, &mut blocks, &functions)?;
+            let event = if lower == "when play:" {
+                Event::Play
+            } else {
+                Event::Tap(text[9..text.len() - 1].trim().trim_matches('"').to_string())
+            };
+            current = Some((event, Vec::new()));
             continue;
         }
-        let Some(block) = blocks.last_mut() else {
+        let Some((_, lines)) = current.as_mut() else {
             return Err(err(line, "start with 'when play:'"));
         };
-        let words = tokenize(text, line)?;
-        let lower_words: Vec<String> = words.iter().map(|w| w.to_ascii_lowercase()).collect();
-        let kind = match lower_words.as_slice() {
-            [w, amount] if w == "wait" => CommandKind::Wait {
-                seconds: parse_number(amount, line)?,
-            },
-            [w, ..] if w == "say" => CommandKind::Say {
-                text: words[1..].join(" "),
-            },
-            [_, verb, direction, amount] if verb == "move" => {
-                let direction = match direction.as_str() {
-                    "up" => Direction::Up,
-                    "down" => Direction::Down,
-                    "left" => Direction::Left,
-                    "right" => Direction::Right,
-                    "forward" => Direction::Forward,
-                    "back" => Direction::Back,
-                    other => {
-                        return Err(err(
-                            line,
-                            format!(
-                                "unknown direction '{other}'. Use up/down/left/right/forward/back"
-                            ),
-                        ))
-                    }
-                };
-                CommandKind::Move {
-                    object: words[0].clone(),
-                    direction,
-                    amount: parse_number(amount, line)?,
-                }
-            }
-            [_, verb, axis, degrees] if verb == "spin" => {
-                let axis = match axis.as_str() {
-                    "x" => Axis::X,
-                    "y" => Axis::Y,
-                    "z" => Axis::Z,
-                    other => return Err(err(line, format!("unknown axis '{other}'"))),
-                };
-                CommandKind::Spin {
-                    object: words[0].clone(),
-                    axis,
-                    degrees: parse_number(degrees, line)?,
-                }
-            }
-            [_, verb, ..] => {
-                let hint = if verb.starts_with('m') || verb == "fly" {
-                    "did you mean 'move'?"
-                } else if verb.starts_with('s') {
-                    "did you mean 'spin'?"
-                } else {
-                    "use move, spin, wait, or say"
-                };
-                return Err(err(line, format!("unknown command '{verb}', {hint}")));
-            }
-            _ => return Err(err(line, "expected '<object> move <direction> <amount>'")),
-        };
-        block.commands.push(Command { line, kind });
+        lines.push((line, indent, text));
     }
+    if let Some(done) = function.take() {
+        functions.insert(done.0, done.1);
+    }
+    finish(&mut current, &mut blocks, &functions)?;
     if blocks.is_empty() {
         return Err(err(1, "start with 'when play:'"));
     }
     Ok(Program { blocks })
+}
+
+fn parse_commands(
+    lines: &[SourceLine],
+    functions: &std::collections::HashMap<String, Vec<SourceLine>>,
+    depth: usize,
+) -> Result<Vec<Command>, ScriptError> {
+    if depth > 16 {
+        return Err(err(1, "blocks nested too deep"));
+    }
+    let mut commands = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        let (line, indent, text) = &lines[i];
+        let line = *line;
+        let lower = text.to_ascii_lowercase();
+        // Collect indented body for repeat / if / else.
+        let body = |from: usize| -> (Vec<SourceLine>, usize) {
+            let mut out = Vec::new();
+            let mut j = from;
+            while j < lines.len() && lines[j].1 > *indent {
+                out.push(lines[j].clone());
+                j += 1;
+            }
+            (out, j)
+        };
+        if lower.starts_with("repeat ") && lower.ends_with(':') {
+            let count_text = lower[7..lower.len() - 1].trim();
+            let count = if count_text == "forever" {
+                1000
+            } else {
+                parse_number(count_text, line)? as usize
+            }
+            .min(1000);
+            let (body_lines, next) = body(i + 1);
+            let inner = parse_commands(&body_lines, functions, depth + 1)?;
+            for _ in 0..count {
+                commands.extend(inner.clone());
+                if commands.len() > 10000 {
+                    return Err(err(line, "script too large (step budget)"));
+                }
+            }
+            i = next;
+            continue;
+        }
+        if lower.starts_with("if ") && lower.ends_with(':') {
+            let cond: Vec<&str> = lower[3..lower.len() - 1].split_whitespace().collect();
+            if cond.len() != 3 {
+                return Err(err(line, "expected 'if <name> > <number>:'"));
+            }
+            let (body_lines, next) = body(i + 1);
+            let inner = parse_commands(&body_lines, functions, depth + 1)?;
+            let mut else_inner = Vec::new();
+            let mut after = next;
+            if next < lines.len() && lines[next].2.eq_ignore_ascii_case("else:") {
+                let (else_lines, next2) = {
+                    let mut out = Vec::new();
+                    let mut j = next + 1;
+                    while j < lines.len() && lines[j].1 > *indent {
+                        out.push(lines[j].clone());
+                        j += 1;
+                    }
+                    (out, j)
+                };
+                else_inner = parse_commands(&else_lines, functions, depth + 1)?;
+                after = next2;
+            }
+            commands.push(Command {
+                line,
+                kind: CommandKind::If {
+                    name: cond[0].to_string(),
+                    op: cond[1].to_string(),
+                    value: parse_number(cond[2], line)?,
+                    skip: inner.len() + usize::from(!else_inner.is_empty()),
+                },
+            });
+            commands.extend(inner);
+            if !else_inner.is_empty() {
+                commands.push(Command {
+                    line,
+                    kind: CommandKind::Jump {
+                        skip: else_inner.len(),
+                    },
+                });
+                commands.extend(else_inner);
+            }
+            i = after;
+            continue;
+        }
+        if let Some(body_lines) = functions.get(&lower) {
+            commands.extend(parse_commands(body_lines, functions, depth + 1)?);
+            i += 1;
+            continue;
+        }
+        commands.push(parse_simple(line, text)?);
+        i += 1;
+    }
+    Ok(commands)
+}
+
+fn parse_simple(line: usize, text: &str) -> Result<Command, ScriptError> {
+    let words = tokenize(text, line)?;
+    let lower_words: Vec<String> = words.iter().map(|w| w.to_ascii_lowercase()).collect();
+    let kind = match lower_words.as_slice() {
+        [name, eq, value] if eq == "=" => CommandKind::Assign {
+            name: name.clone(),
+            value: Expr::Number(parse_number(value, line)?),
+        },
+        [name, eq, var, op, value] if eq == "=" && (op == "+" || op == "-") => {
+            let amount = parse_number(value, line)?;
+            CommandKind::Assign {
+                name: name.clone(),
+                value: if op == "+" {
+                    Expr::Add(var.clone(), amount)
+                } else {
+                    Expr::Sub(var.clone(), amount)
+                },
+            }
+        }
+        [w, amount] if w == "wait" => CommandKind::Wait {
+            seconds: parse_number(amount, line)?,
+        },
+        [w, ..] if w == "say" => CommandKind::Say {
+            text: words[1..].join(" "),
+        },
+        [_, verb, direction, amount] if verb == "move" => {
+            let direction = match direction.as_str() {
+                "up" => Direction::Up,
+                "down" => Direction::Down,
+                "left" => Direction::Left,
+                "right" => Direction::Right,
+                "forward" => Direction::Forward,
+                "back" => Direction::Back,
+                other => {
+                    return Err(err(
+                        line,
+                        format!("unknown direction '{other}'. Use up/down/left/right/forward/back"),
+                    ))
+                }
+            };
+            CommandKind::Move {
+                object: words[0].clone(),
+                direction,
+                amount: parse_number(amount, line)?,
+            }
+        }
+        [_, verb, axis, degrees] if verb == "spin" => {
+            let axis = match axis.as_str() {
+                "x" => Axis::X,
+                "y" => Axis::Y,
+                "z" => Axis::Z,
+                other => return Err(err(line, format!("unknown axis '{other}'"))),
+            };
+            CommandKind::Spin {
+                object: words[0].clone(),
+                axis,
+                degrees: parse_number(degrees, line)?,
+            }
+        }
+        [_, verb, ..] => {
+            let hint = if verb.starts_with('m') || verb == "fly" {
+                "did you mean 'move'?"
+            } else if verb.starts_with('s') {
+                "did you mean 'spin'?"
+            } else {
+                "use move, spin, wait, or say"
+            };
+            return Err(err(line, format!("unknown command '{verb}', {hint}")));
+        }
+        _ => return Err(err(line, "expected '<object> move <direction> <amount>'")),
+    };
+    Ok(Command { line, kind })
 }
 
 fn parse_number(text: &str, line: usize) -> Result<f32, ScriptError> {
@@ -255,34 +425,21 @@ pub trait ScriptHost {
 }
 
 pub fn run_block(block: &Block, host: &mut dyn ScriptHost) -> Result<f32, ScriptError> {
+    let program = Program {
+        blocks: vec![block.clone()],
+    };
+    let mut runner = Runner::new(&program);
     let mut waited = 0.0;
-    for command in &block.commands {
-        match &command.kind {
-            CommandKind::Wait { seconds } => waited += seconds.max(0.0),
-            CommandKind::Say { text } => host.say(text),
-            CommandKind::Move {
-                object,
-                direction,
-                amount,
-            } => {
-                if !host.move_object(object, direction.vector() * *amount) {
-                    return Err(no_object(command.line, object, host));
-                }
-            }
-            CommandKind::Spin {
-                object,
-                axis,
-                degrees,
-            } => {
-                let rotation = match axis {
-                    Axis::X => glam::Quat::from_rotation_x(degrees.to_radians()),
-                    Axis::Y => glam::Quat::from_rotation_y(degrees.to_radians()),
-                    Axis::Z => glam::Quat::from_rotation_z(degrees.to_radians()),
-                };
-                if !host.rotate_object(object, rotation) {
-                    return Err(no_object(command.line, object, host));
-                }
-            }
+    // Drive waits instantly for preview/tests.
+    for _ in 0..10000 {
+        if runner.is_done() {
+            break;
+        }
+        if runner.wait_left > 0.0 {
+            waited += runner.wait_left;
+            runner.tick(runner.wait_left, host)?;
+        } else {
+            runner.tick(0.0, host)?;
         }
     }
     Ok(waited)
@@ -356,6 +513,7 @@ pub struct Runner {
     commands: Vec<Command>,
     index: usize,
     wait_left: f32,
+    vars: std::collections::HashMap<String, f32>,
 }
 
 impl Runner {
@@ -370,6 +528,7 @@ impl Runner {
             commands,
             index: 0,
             wait_left: 0.0,
+            vars: std::collections::HashMap::new(),
         }
     }
 
@@ -391,6 +550,40 @@ impl Runner {
             let command = self.commands[self.index].clone();
             self.index += 1;
             match &command.kind {
+                CommandKind::Assign { name, value } => {
+                    let computed = match value {
+                        Expr::Number(n) => *n,
+                        Expr::Add(var, amount) => {
+                            self.vars.get(var).copied().unwrap_or(0.0) + amount
+                        }
+                        Expr::Sub(var, amount) => {
+                            self.vars.get(var).copied().unwrap_or(0.0) - amount
+                        }
+                    };
+                    self.vars.insert(name.clone(), computed);
+                }
+                CommandKind::If {
+                    name,
+                    op,
+                    value,
+                    skip,
+                } => {
+                    let current = self.vars.get(name).copied().unwrap_or(0.0);
+                    let passed = match op.as_str() {
+                        ">" => current > *value,
+                        "<" => current < *value,
+                        ">=" => current >= *value,
+                        "<=" => current <= *value,
+                        "==" => (current - value).abs() < 0.001,
+                        _ => false,
+                    };
+                    if !passed {
+                        self.index += skip;
+                    }
+                }
+                CommandKind::Jump { skip } => {
+                    self.index += skip;
+                }
                 CommandKind::Wait { seconds } => {
                     self.wait_left = seconds.max(0.0);
                     return Ok(());
@@ -444,6 +637,17 @@ mod tests {
             .transform
             .rotation
             .abs_diff_eq(glam::Quat::IDENTITY, 0.001));
+    }
+
+    #[test]
+    fn variables_repeat_if_function() {
+        let program = parse(
+            "function greet:\n    say hello\nwhen play:\n    score = 0\n    repeat 3:\n        score = score + 1\n    if score > 2:\n        cube move up 1\n    else:\n        cube move down 1\n    greet\n",
+        )
+        .unwrap();
+        let mut scene = Scene::starter();
+        run(&program, &mut scene).unwrap();
+        assert!((scene.nodes()[1].transform.position.y - 1.5).abs() < 0.001);
     }
 
     #[test]
