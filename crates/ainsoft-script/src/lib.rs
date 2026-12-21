@@ -43,18 +43,6 @@ pub enum CommandKind {
         direction: Direction,
         amount: f32,
     },
-    Teleport {
-        object: String,
-        position: glam::Vec3,
-    },
-    Scale {
-        object: String,
-        amount: f32,
-    },
-    SetVisible {
-        object: String,
-        visible: bool,
-    },
     Wait {
         seconds: f32,
     },
@@ -453,22 +441,6 @@ fn parse_simple(line: usize, text: &str) -> Result<Command, ScriptError> {
                 degrees: parse_number(degrees, line)?,
             }
         }
-        [_, verb, x, y, z] if verb == "teleport" => CommandKind::Teleport {
-            object: words[0].clone(),
-            position: glam::Vec3::new(
-                parse_number(x, line)?,
-                parse_number(y, line)?,
-                parse_number(z, line)?,
-            ),
-        },
-        [_, verb, amount] if verb == "scale" => CommandKind::Scale {
-            object: words[0].clone(),
-            amount: parse_number(amount, line)?,
-        },
-        [_, verb] if verb == "hide" || verb == "show" => CommandKind::SetVisible {
-            object: words[0].clone(),
-            visible: verb == "show",
-        },
         [w] if w == "say" => return Err(err(line, "say needs text")),
         [_, verb, ..] if matches!(verb.as_str(), "move" | "spin" | "jump" | "push") => {
             return Err(err(line, format!("'{verb}' needs more words")));
@@ -508,15 +480,6 @@ pub trait ScriptHost {
     fn jump_object(&mut self, name: &str, power: f32) -> bool;
     /// Adds `velocity` (units/second) to the object's velocity.
     fn push_object(&mut self, name: &str, velocity: glam::Vec3) -> bool;
-    fn teleport_object(&mut self, _name: &str, _position: glam::Vec3) -> bool {
-        false
-    }
-    fn scale_object(&mut self, _name: &str, _amount: f32) -> bool {
-        false
-    }
-    fn set_visible(&mut self, _name: &str, _visible: bool) -> bool {
-        false
-    }
     fn say(&mut self, text: &str);
 }
 
@@ -593,27 +556,6 @@ impl ScriptHost for SceneHost<'_> {
     }
     fn push_object(&mut self, name: &str, _velocity: glam::Vec3) -> bool {
         find_id(self.scene, name).is_some()
-    }
-    fn teleport_object(&mut self, name: &str, position: glam::Vec3) -> bool {
-        let Some(id) = find_id(self.scene, name) else {
-            return false;
-        };
-        self.scene.node_mut(id).expect("id").transform.position = position;
-        true
-    }
-    fn scale_object(&mut self, name: &str, amount: f32) -> bool {
-        let Some(id) = find_id(self.scene, name) else {
-            return false;
-        };
-        self.scene.node_mut(id).expect("id").transform.scale *= amount.max(0.01);
-        true
-    }
-    fn set_visible(&mut self, name: &str, visible: bool) -> bool {
-        let Some(id) = find_id(self.scene, name) else {
-            return false;
-        };
-        self.scene.node_mut(id).expect("id").visible = visible;
-        true
     }
     fn say(&mut self, text: &str) {
         self.said.push(text.to_string());
@@ -787,21 +729,6 @@ impl Runner {
                     amount,
                 } => {
                     if !host.push_object(object, direction.vector() * *amount) {
-                        return Err(no_object(command.line, object, host));
-                    }
-                }
-                CommandKind::Teleport { object, position } => {
-                    if !host.teleport_object(object, *position) {
-                        return Err(no_object(command.line, object, host));
-                    }
-                }
-                CommandKind::Scale { object, amount } => {
-                    if !host.scale_object(object, *amount) {
-                        return Err(no_object(command.line, object, host));
-                    }
-                }
-                CommandKind::SetVisible { object, visible } => {
-                    if !host.set_visible(object, *visible) {
                         return Err(no_object(command.line, object, host));
                     }
                 }
