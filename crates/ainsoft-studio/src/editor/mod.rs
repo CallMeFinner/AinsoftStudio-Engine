@@ -113,6 +113,8 @@ pub(crate) struct EditorState {
     locked_zoom: Option<f32>,
     pub(crate) show_explorer: bool,
     pub(crate) show_inspector: bool,
+    pub(crate) fullscreen: bool,
+    panels_before_fullscreen: (bool, bool),
     pub(crate) camera_yaw: f32,
     pub(crate) camera_pitch: f32,
     /// Scale the whole UI so the 1600 x 720 layout fits the screen.
@@ -155,6 +157,8 @@ impl Default for EditorState {
             locked_zoom: None,
             show_explorer: true,
             show_inspector: true,
+            fullscreen: false,
+            panels_before_fullscreen: (true, true),
             camera_yaw: 0.61,
             camera_pitch: 0.42,
             fit_layout: true,
@@ -186,6 +190,19 @@ impl EditorState {
 
     /// Play from Stopped builds a fresh world from the current scene;
     /// from Paused it resumes the existing one.
+    pub(crate) fn toggle_fullscreen(&mut self) {
+        if self.fullscreen {
+            self.fullscreen = false;
+            self.show_explorer = self.panels_before_fullscreen.0;
+            self.show_inspector = self.panels_before_fullscreen.1;
+        } else {
+            self.panels_before_fullscreen = (self.show_explorer, self.show_inspector);
+            self.fullscreen = true;
+            self.show_explorer = false;
+            self.show_inspector = false;
+        }
+    }
+
     pub(crate) fn play(&mut self) {
         match self.run {
             RunState::Stopped => {

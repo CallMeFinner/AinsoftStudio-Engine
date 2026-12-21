@@ -46,6 +46,7 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
             };
             persp_button(&ctx, st, pos2(rect.right() - 16.0, persp_y));
             action_bar(&ctx, st, pos2(rect.center().x, rect.bottom() - 24.0));
+            fullscreen_button(&ctx, st, pos2(rect.right() - 16.0, rect.bottom() - 16.0));
         });
 }
 
@@ -158,4 +159,26 @@ fn axes_gizmo(p: &Painter, origin: Pos2, dirs: [Vec2; 3]) {
             color,
         );
     }
+}
+
+fn fullscreen_button(ctx: &egui::Context, st: &mut EditorState, pos: Pos2) {
+    let shown = Area::new(Id::unique("ainsoft_vp_fullscreen"))
+        .order(Order::Foreground)
+        .fixed_pos(pos)
+        .pivot(Align2::RIGHT_BOTTOM)
+        .show(ctx, |ui| {
+            if widgets::icon_button(
+                ui,
+                Icon::Expand,
+                vec2(48.0, 44.0),
+                widgets::Tone::Plain,
+                st.fullscreen,
+                true,
+            )
+            .clicked()
+            {
+                st.toggle_fullscreen();
+            }
+        });
+    st.ui_rects.push(shown.response.rect);
 }
