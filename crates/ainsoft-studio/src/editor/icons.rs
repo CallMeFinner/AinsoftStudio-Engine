@@ -17,6 +17,7 @@ pub(crate) enum Icon {
     Play,
     Expand,
     Minimize,
+    Compress,
     Lock,
     Pause,
     Stop,
@@ -267,6 +268,13 @@ impl Icon {
                 ));
                 add(path(&arc(0.0, -0.02, 0.22, 0.30, PI, TAU, 12)));
                 add(Shape::circle_filled(q(0.0, 0.20), size * 0.07, color));
+            }
+            Icon::Compress => {
+                // Corners pointing inward, like the reference icon.
+                add(path(&[(-0.42, -0.15), (-0.15, -0.15), (-0.15, -0.42)]));
+                add(path(&[(0.42, -0.15), (0.15, -0.15), (0.15, -0.42)]));
+                add(path(&[(0.42, 0.15), (0.15, 0.15), (0.15, 0.42)]));
+                add(path(&[(-0.42, 0.15), (-0.15, 0.15), (-0.15, 0.42)]));
             }
             Icon::Minimize => {
                 add(path(&[(-0.4, 0.18), (0.4, 0.18)]));
