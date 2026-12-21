@@ -9,6 +9,23 @@ use crate::{Material, Transform};
 /// instead of silently misreading them.
 pub const SCENE_FORMAT_VERSION: u32 = 3;
 
+/// Farthest a node may be from the origin on any axis, in meters. Beyond
+/// this `f32` is too coarse for physics, and an infinite value would be
+/// written as `null`, which makes the file unloadable.
+pub const MAX_COORDINATE: f32 = 100_000.0;
+
+/// `position` kept finite and within `MAX_COORDINATE`.
+pub fn clamp_position(position: glam::Vec3) -> glam::Vec3 {
+    if position.is_finite() {
+        position.clamp(
+            glam::Vec3::splat(-MAX_COORDINATE),
+            glam::Vec3::splat(MAX_COORDINATE),
+        )
+    } else {
+        glam::Vec3::ZERO
+    }
+}
+
 /// Stable node handle. Ids are never reused inside one scene, so a
 /// stale selection in the editor cannot point at a different node.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -310,9 +327,7 @@ impl Scene {
                 .transform
                 .scale
                 .clamp(glam::Vec3::splat(0.1), glam::Vec3::splat(10.0));
-            if !node.transform.position.is_finite() {
-                node.transform.position = glam::Vec3::ZERO;
-            }
+            node.transform.position = clamp_position(node.transform.position);
             node.physics = node.physics.sanitized();
             match node.kind {
                 NodeKind::Sphere => {
