@@ -23,6 +23,41 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState, info: &FrameInfo) {
                 brand(ui);
                 ui.add_space(10.0);
 
+                // Back to lobby, like the reference: arrow + world name.
+                let world = st
+                    .project_files
+                    .iter()
+                    .find(|f| f.ends_with(".world"))
+                    .cloned()
+                    .unwrap_or_else(|| "Main.world".to_string());
+                let (rect, resp) = ui.allocate_exact_size(vec2(190.0, 40.0), egui::Sense::click());
+                ui.painter().rect_filled(
+                    rect,
+                    egui::CornerRadius::same(9),
+                    if resp.hovered() {
+                        theme::HOVER
+                    } else {
+                        theme::PANEL
+                    },
+                );
+                ui.painter().rect_stroke(
+                    rect,
+                    egui::CornerRadius::same(9),
+                    Stroke::new(1.0, theme::LINE_2),
+                    egui::StrokeKind::Inside,
+                );
+                ui.painter().text(
+                    egui::pos2(rect.left() + 16.0, rect.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    format!("<-  {world}"),
+                    egui::FontId::proportional(16.0),
+                    theme::TEXT,
+                );
+                if resp.clicked() {
+                    st.workspace = Workspace::Home;
+                }
+                ui.add_space(10.0);
+
                 let btn = vec2(40.0, 40.0);
                 if widgets::icon_button(ui, Icon::Undo, btn, Tone::Plain, false, st.can_undo())
                     .clicked()
