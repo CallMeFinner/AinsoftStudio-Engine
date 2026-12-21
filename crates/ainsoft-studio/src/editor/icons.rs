@@ -3,7 +3,7 @@
 
 use std::f32::consts::{PI, TAU};
 
-use egui::{pos2, Color32, Painter, Pos2, Rect, Shape, Stroke, StrokeKind};
+use egui::{pos2, Color32, CornerRadius, Painter, Pos2, Rect, Shape, Stroke, StrokeKind};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub(crate) enum Icon {
@@ -16,6 +16,8 @@ pub(crate) enum Icon {
     Code,
     Play,
     Expand,
+    Minimize,
+    Lock,
     Pause,
     Stop,
     Menu,
@@ -255,6 +257,19 @@ impl Icon {
                 add(path(&[(0.15, -0.42), (0.42, -0.42), (0.42, -0.15)]));
                 add(path(&[(0.42, 0.15), (0.42, 0.42), (0.15, 0.42)]));
                 add(path(&[(-0.15, 0.42), (-0.42, 0.42), (-0.42, 0.15)]));
+            }
+            Icon::Lock => {
+                add(Shape::rect_stroke(
+                    rect(-0.34, -0.02, 0.34, 0.42),
+                    CornerRadius::same(2),
+                    st,
+                    StrokeKind::Inside,
+                ));
+                add(path(&arc(0.0, -0.02, 0.22, 0.30, PI, TAU, 12)));
+                add(Shape::circle_filled(q(0.0, 0.20), size * 0.07, color));
+            }
+            Icon::Minimize => {
+                add(path(&[(-0.4, 0.18), (0.4, 0.18)]));
             }
             Icon::Plus => {
                 add(path(&[(0.0, -0.4), (0.0, 0.4)]));
