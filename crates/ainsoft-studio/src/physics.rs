@@ -56,6 +56,26 @@ fn safe_rotation(q: glam::Quat) -> glam::Quat {
     }
 }
 
+fn half_extent_y(kind: NodeKind, scale: glam::Vec3, rotation: glam::Quat) -> f32 {
+    let ax = rotation * glam::Vec3::X;
+    let ay = rotation * glam::Vec3::Y;
+    let az = rotation * glam::Vec3::Z;
+    match kind {
+        NodeKind::Cube => {
+            let h = scale * 0.5;
+            ax.y.abs() * h.x + ay.y.abs() * h.y + az.y.abs() * h.z
+        }
+        NodeKind::Sphere => 0.5 * scale.x,
+        NodeKind::Cylinder => {
+            let half_h = 0.5 * scale.y;
+            let radius = 0.4 * scale.x;
+            let c = ay.y.abs().min(1.0);
+            half_h * c + radius * (1.0 - c * c).sqrt()
+        }
+        NodeKind::Ground => 0.0,
+    }
+}
+
 struct Tracked {
     handle: RigidBodyHandle,
     /// Scale is not simulated; it is carried through so `transform`
@@ -109,15 +129,18 @@ impl PhysicsWorld {
             accumulator: 0.0,
         };
 
+        let ground_top: Option<f32> = scene
+            .nodes()
+            .iter()
+            .find(|n| n.kind == NodeKind::Ground)
+            .map(|n| n.transform.position.y);
         for node in scene.nodes() {
             if node.parent.is_some() {
                 continue;
             }
             let t = node.transform;
-            let pose = Pose3::from_parts(
-                to_phys_vec(t.position),
-                to_phys_quat(safe_rotation(t.rotation)),
-            );
+            let rotation = safe_rotation(t.rotation);
+            let mut position = t.position;
             // A hidden node is not drawn, so it must not collide either
             // (otherwise it acts as an invisible wall). Ground is never drawn
             // as an object and always stays.
@@ -132,6 +155,15 @@ impl PhysicsWorld {
             } else {
                 RigidBodyBuilder::fixed()
             };
+            if dynamic {
+                if let Some(top) = ground_top {
+                    let lowest = position.y - half_extent_y(node.kind, t.scale, rotation);
+                    if lowest < top {
+                        position.y += top - lowest + 0.001;
+                    }
+                }
+            }
+            let pose = Pose3::from_parts(to_phys_vec(position), to_phys_quat(rotation));
             let body = world.bodies.insert(builder.pose(pose));
             let shape = match node.kind {
                 NodeKind::Ground => ColliderBuilder::cuboid(
@@ -439,5 +471,20 @@ mod tests {
         scene.node_mut(cube).unwrap().visible = false;
         let world = PhysicsWorld::from_scene(&scene);
         assert!(world.transform(cube).is_none());
+    }
+    #[test]
+    fn tilted_cube_starting_inside_ground_is_not_launched() {
+        let mut scene = Scene::starter();
+        let cube = scene.nodes()[1].id;
+        let node = scene.node_mut(cube).unwrap();
+        node.transform.position = glam::Vec3::new(0.0, 0.5, 0.0);
+        node.transform.rotation = glam::Quat::from_euler(glam::EulerRot::XYZ, 0.8, 0.5, 0.7);
+        let mut world = PhysicsWorld::from_scene(&scene);
+        let mut peak = f32::MIN;
+        for _ in 0..240 {
+            world.step();
+            peak = peak.max(world.transform(cube).unwrap().position.y);
+        }
+        assert!(peak < 1.5, "cube launched to y={peak}");
     }
 }
