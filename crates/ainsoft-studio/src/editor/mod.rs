@@ -377,6 +377,7 @@ impl EditorState {
             copy.kind = node.kind;
             copy.material = node.material.clone();
             copy.visible = node.visible;
+            copy.physics = node.physics;
         }
         self.selected = Some(id);
     }
@@ -395,6 +396,7 @@ impl EditorState {
         match Scene::from_json(&text) {
             Ok(scene) => {
                 self.selected = scene.nodes().first().map(|n| n.id);
+                self.gravity_edit = scene.gravity;
                 self.last_seen = scene.clone();
                 self.scene = scene;
                 self.undo_stack.clear();

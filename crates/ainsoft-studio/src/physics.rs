@@ -304,6 +304,9 @@ impl ainsoft_script::ScriptHost for PhysicsWorld {
 
     fn say(&mut self, text: &str) {
         self.said.push(text.to_string());
+        if self.said.len() > 20 {
+            self.said.remove(0);
+        }
     }
 }
 
