@@ -61,7 +61,7 @@ fn header(ui: &mut egui::Ui, st: &mut EditorState) {
             vec2(38.0, 38.0),
             widgets::Tone::Plain,
             false,
-            true,
+            false,
         );
         if widgets::close_button(ui) {
             st.show_inspector = false;
@@ -116,7 +116,9 @@ fn content(ui: &mut egui::Ui, st: &mut EditorState) {
             ui.add_enabled_ui(editing, |ui| {
                 let shown = live.unwrap_or(node.transform);
                 let mut position = shown.position.to_array();
-                if widgets::vec3_row(ui, "Position", &mut position, 0.02, None) && editing {
+                let limit = ainsoft_core::MAX_COORDINATE;
+                let range = Some(-limit..=limit);
+                if widgets::vec3_row(ui, "Position", &mut position, 0.02, range) && editing {
                     node.transform.position = position.into();
                 }
 
@@ -132,7 +134,10 @@ fn content(ui: &mut egui::Ui, st: &mut EditorState) {
                         [ex.to_degrees(), ey.to_degrees(), ez.to_degrees()]
                     }
                 };
-                if widgets::vec3_row(ui, "Rotation", &mut rotation, 0.5, None) && editing {
+                if widgets::vec3_row(ui, "Rotation", &mut rotation, 0.5, None)
+                    && editing
+                    && rotation.iter().all(|angle| angle.is_finite())
+                {
                     node.transform.rotation = Quat::from_euler(
                         EulerRot::YXZ,
                         rotation[1].to_radians(),
