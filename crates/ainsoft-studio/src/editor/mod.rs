@@ -16,6 +16,7 @@
 mod explorer;
 mod icons;
 mod inspector;
+mod script;
 mod status_bar;
 mod theme;
 mod top_bar;
@@ -128,6 +129,8 @@ pub(crate) struct EditorState {
     pub(crate) open_mesh: bool,
     pub(crate) open_physics: bool,
     pub(crate) gravity_edit: f32,
+    pub(crate) script_console: String,
+    pub(crate) script_error: bool,
     undo_stack: Vec<Scene>,
     redo_stack: Vec<Scene>,
     last_seen: Scene,
@@ -170,6 +173,8 @@ impl Default for EditorState {
             open_mesh: false,
             open_physics: true,
             gravity_edit: -9.81,
+            script_console: "ready".to_string(),
+            script_error: false,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
             last_seen: Scene::starter(),
@@ -438,9 +443,13 @@ pub(crate) fn show(ctx: &egui::Context, state: &mut EditorState, info: &FrameInf
     ctx.root_ui(|ui| {
         top_bar::show(ui, state, info);
         status_bar::show(ui, state, info);
-        explorer::show(ui, state);
-        inspector::show(ui, state);
-        viewport::show(ui, state);
+        if state.workspace == Workspace::Script {
+            script::show(ui, state);
+        } else {
+            explorer::show(ui, state);
+            inspector::show(ui, state);
+            viewport::show(ui, state);
+        }
     });
     if state.is_editing() {
         state.scene.gravity = state.gravity_edit;

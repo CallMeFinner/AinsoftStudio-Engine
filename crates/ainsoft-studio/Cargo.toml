@@ -14,6 +14,7 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 ainsoft-core.workspace = true
 ainsoft-renderer.workspace = true
+ainsoft-script.workspace = true
 wgpu.workspace = true
 winit.workspace = true
 egui.workspace = true
