@@ -6,7 +6,7 @@ use super::icons::Icon;
 use super::widgets;
 use super::{theme, EditorState, FrameInfo, RunState};
 
-pub(crate) fn show(ui: &mut egui::Ui, st: &EditorState, info: &FrameInfo) {
+pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState, info: &FrameInfo) {
     egui::Panel::bottom("ainsoft_status_bar")
         .exact_size(48.0)
         .resizable(false)
@@ -26,6 +26,21 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &EditorState, info: &FrameInfo) {
                 );
                 let selected = usize::from(st.selected.is_some());
                 item(ui, Some(Icon::Check), &format!("{selected} selected"));
+                widgets::separator(ui, 18.0);
+                // Console button between selected and nodes.
+                if ui
+                    .add(
+                        egui::Label::new(RichText::new("Console").color(if st.show_console {
+                            theme::TEXT
+                        } else {
+                            theme::MUTED
+                        }))
+                        .sense(egui::Sense::click()),
+                    )
+                    .clicked()
+                {
+                    st.show_console = !st.show_console;
+                }
                 widgets::separator(ui, 18.0);
                 item(
                     ui,
