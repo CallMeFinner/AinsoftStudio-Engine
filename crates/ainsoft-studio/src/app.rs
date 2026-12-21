@@ -458,7 +458,7 @@ impl ApplicationHandler for App {
                         }
                     }
                     TouchPhase::Moved => {
-                        if !self.touch_start.contains_key(&touch.id)
+                        if !self.touches.contains_key(&touch.id)
                             && self.gizmo_drag.is_none()
                             && self.free_drag != Some(touch.id)
                         {
@@ -579,6 +579,10 @@ impl ApplicationHandler for App {
                                     );
                                 }
                             } else if self.touches.len() == 2 {
+                                self.camera.pan(
+                                    (pos.0 - previous.0) as f32 * 0.5,
+                                    (pos.1 - previous.1) as f32 * 0.5,
+                                );
                                 let points: Vec<_> = self.touches.values().collect();
                                 let distance = ((points[0].0 - points[1].0).powi(2)
                                     + (points[0].1 - points[1].1).powi(2))
