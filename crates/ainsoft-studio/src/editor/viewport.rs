@@ -91,12 +91,15 @@ fn persp_button(ctx: &egui::Context, st: &mut EditorState, pos: Pos2) {
         .fixed_pos(pos)
         .pivot(Align2::RIGHT_TOP)
         .show(ctx, |ui| {
-            Pill::new("Persp")
-                .icon(Icon::Cube)
-                .style(PillStyle::Outlined)
-                .height(38.0)
-                .chevron()
-                .show(ui);
+            // Only the perspective view exists so far.
+            ui.add_enabled_ui(false, |ui| {
+                Pill::new("Persp")
+                    .icon(Icon::Cube)
+                    .style(PillStyle::Outlined)
+                    .height(38.0)
+                    .chevron()
+                    .show(ui);
+            });
         });
     st.ui_rects.push(shown.response.rect);
 }
