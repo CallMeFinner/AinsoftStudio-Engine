@@ -213,8 +213,12 @@ pub fn parse(source: &str) -> Result<Program, ScriptError> {
 
     for (index, raw) in source.lines().enumerate() {
         let line = index + 1;
-        let indent = raw.len() - raw.trim_start().len();
-        let text = raw.trim().to_string();
+        let indent = raw
+            .chars()
+            .take_while(|c| c.is_whitespace())
+            .map(|c| if c == '\t' { 4 } else { 1 })
+            .sum::<usize>();
+        let text = raw.split('#').next().unwrap_or("").trim().to_string();
         if text.is_empty() || text.starts_with('#') {
             continue;
         }
@@ -255,6 +259,9 @@ pub fn parse(source: &str) -> Result<Program, ScriptError> {
         functions.insert(done.0, done.1);
     }
     finish(&mut current, &mut blocks, &functions)?;
+    for body in functions.values() {
+        parse_commands(body, &functions, 0)?;
+    }
     if blocks.is_empty() {
         return Err(err(1, "start with 'when play:'"));
     }
@@ -267,7 +274,10 @@ fn parse_commands(
     depth: usize,
 ) -> Result<Vec<Command>, ScriptError> {
     if depth > 16 {
-        return Err(err(1, "blocks nested too deep"));
+        return Err(err(
+            lines.first().map(|l| l.0).unwrap_or(1),
+            "blocks nested too deep",
+        ));
     }
     let mut commands = Vec::new();
     let mut i = 0;
@@ -290,9 +300,12 @@ fn parse_commands(
             let count = if count_text == "forever" {
                 1000
             } else {
-                parse_number(count_text, line)? as usize
-            }
-            .min(1000);
+                let n = parse_number(count_text, line)?;
+                if n < 0.0 || n.fract() != 0.0 || n > 1000.0 {
+                    return Err(err(line, "repeat count must be a whole number 0 to 1000"));
+                }
+                n as usize
+            };
             let (body_lines, next) = body(i + 1);
             let inner = parse_commands(&body_lines, functions, depth + 1)?;
             for _ in 0..count {
@@ -306,14 +319,17 @@ fn parse_commands(
         }
         if lower.starts_with("if ") && lower.ends_with(':') {
             let cond: Vec<&str> = lower[3..lower.len() - 1].split_whitespace().collect();
-            if cond.len() != 3 {
+            if cond.len() != 3 || !matches!(cond[1], ">" | "<" | ">=" | "<=" | "==") {
                 return Err(err(line, "expected 'if <name> > <number>:'"));
             }
             let (body_lines, next) = body(i + 1);
             let inner = parse_commands(&body_lines, functions, depth + 1)?;
             let mut else_inner = Vec::new();
             let mut after = next;
-            if next < lines.len() && lines[next].2.eq_ignore_ascii_case("else:") {
+            if next < lines.len()
+                && (lines[next].2.eq_ignore_ascii_case("else:")
+                    || lines[next].2.to_ascii_lowercase().starts_with("else if "))
+            {
                 let (else_lines, next2) = {
                     let mut out = Vec::new();
                     let mut j = next + 1;
@@ -322,6 +338,17 @@ fn parse_commands(
                         j += 1;
                     }
                     (out, j)
+                };
+                let else_lines = if lines[next].2.to_ascii_lowercase().starts_with("else if ") {
+                    let mut v = vec![(lines[next].0, *indent + 4, lines[next].2[5..].to_string())];
+                    v.extend(
+                        else_lines
+                            .into_iter()
+                            .map(|(l, ind, txt)| (l, ind + 4, txt)),
+                    );
+                    v
+                } else {
+                    else_lines
                 };
                 else_inner = parse_commands(&else_lines, functions, depth + 1)?;
                 after = next2;
@@ -350,6 +377,9 @@ fn parse_commands(
         }
         if let Some(body_lines) = functions.get(&lower) {
             commands.extend(parse_commands(body_lines, functions, depth + 1)?);
+            if commands.len() > 10000 {
+                return Err(err(line, "script too large (step budget)"));
+            }
             i += 1;
             continue;
         }
@@ -411,6 +441,10 @@ fn parse_simple(line: usize, text: &str) -> Result<Command, ScriptError> {
                 degrees: parse_number(degrees, line)?,
             }
         }
+        [w] if w == "say" => return Err(err(line, "say needs text")),
+        [_, verb, ..] if matches!(verb.as_str(), "move" | "spin" | "jump" | "push") => {
+            return Err(err(line, format!("'{verb}' needs more words")));
+        }
         [_, verb, ..] => {
             let hint = if verb.starts_with('m') || verb == "fly" {
                 "did you mean 'move'?"
@@ -456,7 +490,7 @@ pub fn run_block(block: &Block, host: &mut dyn ScriptHost) -> Result<f32, Script
     let mut runner = Runner::new(&program);
     let mut waited = 0.0;
     // Drive waits instantly for preview/tests.
-    for _ in 0..10000 {
+    for _ in 0..1_000_000 {
         if runner.is_done() {
             break;
         }
@@ -488,7 +522,17 @@ pub struct SceneHost<'a> {
 
 impl ScriptHost for SceneHost<'_> {
     fn object_names(&self) -> Vec<String> {
-        self.scene.nodes().iter().map(|n| n.name.clone()).collect()
+        {
+            let mut v: Vec<_> = self
+                .scene
+                .nodes()
+                .iter()
+                .filter(|n| n.visible && n.parent.is_none())
+                .map(|n| n.name.clone())
+                .collect();
+            v.sort();
+            v
+        }
     }
     fn move_object(&mut self, name: &str, delta: glam::Vec3) -> bool {
         let Some(id) = find_id(self.scene, name) else {
@@ -502,7 +546,7 @@ impl ScriptHost for SceneHost<'_> {
             return false;
         };
         let node = self.scene.node_mut(id).expect("id");
-        node.transform.rotation = rotation * node.transform.rotation;
+        node.transform.rotation = (rotation * node.transform.rotation).normalize();
         true
     }
     // Preview has no physics world, so jump/push only check the object
@@ -522,7 +566,7 @@ fn find_id(scene: &Scene, name: &str) -> Option<ainsoft_core::NodeId> {
     scene
         .nodes()
         .iter()
-        .find(|node| node.name.eq_ignore_ascii_case(name))
+        .find(|node| node.visible && node.parent.is_none() && node.name.eq_ignore_ascii_case(name))
         .map(|node| node.id)
 }
 
@@ -585,16 +629,19 @@ impl Runner {
     }
 
     pub fn is_done(&self) -> bool {
-        self.index >= self.commands.len()
+        self.index >= self.commands.len() && self.wait_left <= 0.0
     }
 
     /// Advances by dt seconds, running at most 100 commands.
     pub fn tick(&mut self, dt: f32, host: &mut dyn ScriptHost) -> Result<(), ScriptError> {
+        let mut leftover = 0.0;
         if self.wait_left > 0.0 {
             self.wait_left -= dt.max(0.0);
             if self.wait_left > 0.0 {
                 return Ok(());
             }
+            leftover = -self.wait_left;
+            self.wait_left = 0.0;
         }
         let mut budget = 100;
         while self.index < self.commands.len() && budget > 0 {
@@ -606,10 +653,14 @@ impl Runner {
                     let computed = match value {
                         Expr::Number(n) => *n,
                         Expr::Add(var, amount) => {
-                            self.vars.get(var).copied().unwrap_or(0.0) + amount
+                            self.vars.get(var).copied().ok_or_else(|| {
+                                err(command.line, format!("unknown variable '{var}'"))
+                            })? + amount
                         }
                         Expr::Sub(var, amount) => {
-                            self.vars.get(var).copied().unwrap_or(0.0) - amount
+                            self.vars.get(var).copied().ok_or_else(|| {
+                                err(command.line, format!("unknown variable '{var}'"))
+                            })? - amount
                         }
                     };
                     self.vars.insert(name.clone(), computed);
@@ -620,7 +671,10 @@ impl Runner {
                     value,
                     skip,
                 } => {
-                    let current = self.vars.get(name).copied().unwrap_or(0.0);
+                    let current =
+                        self.vars.get(name).copied().ok_or_else(|| {
+                            err(command.line, format!("unknown variable '{name}'"))
+                        })?;
                     let passed = match op.as_str() {
                         ">" => current > *value,
                         "<" => current < *value,
@@ -637,7 +691,7 @@ impl Runner {
                     self.index += skip;
                 }
                 CommandKind::Wait { seconds } => {
-                    self.wait_left = seconds.max(0.0);
+                    self.wait_left = (seconds.max(0.0) - leftover).max(0.0);
                     return Ok(());
                 }
                 CommandKind::Say { text } => host.say(text),
