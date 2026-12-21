@@ -204,6 +204,7 @@ impl EditorState {
         if let Some(previous) = self.undo_stack.pop() {
             self.redo_stack.push(self.scene.clone());
             self.scene = previous;
+            self.last_checkpoint = std::time::Instant::now() - std::time::Duration::from_secs(2);
             self.last_seen = self.scene.clone();
             if self
                 .selected
@@ -218,6 +219,7 @@ impl EditorState {
         if let Some(next) = self.redo_stack.pop() {
             self.undo_stack.push(self.scene.clone());
             self.scene = next;
+            self.last_checkpoint = std::time::Instant::now() - std::time::Duration::from_secs(2);
             self.last_seen = self.scene.clone();
             if self
                 .selected

@@ -108,14 +108,6 @@ impl App {
             gpu.resize(window_size.width, window_size.height);
         }
 
-        let window_size = window.inner_size();
-        if window_size.width > 0
-            && window_size.height > 0
-            && (window_size.width != gpu.config.width || window_size.height != gpu.config.height)
-        {
-            gpu.resize(window_size.width, window_size.height);
-        }
-
         let frame = match gpu.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame)
             | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
@@ -407,9 +399,31 @@ impl ApplicationHandler for App {
                         {
                             return;
                         }
+                        // Floating toolbars sit inside the viewport. Without this,
+                        // tapping Delete/Duplicate also deselects the object.
+                        let ppp = self.egui_ctx.pixels_per_point();
+                        let point = egui::pos2(
+                            touch.location.x as f32 / ppp,
+                            touch.location.y as f32 / ppp,
+                        );
+                        if self.editor.ui_rects.iter().any(|r| r.contains(point)) {
+                            return;
+                        }
+                        // The panel resize grab zone reaches into the viewport;
+                        // dragging a panel must not also orbit the camera.
+                        let edge = f64::from(12.0 * ppp);
+                        if (self.editor.show_explorer && pos.0 < edge)
+                            || (self.editor.show_inspector && pos.0 > width as f64 - edge)
+                        {
+                            return;
+                        }
                         self.touches.insert(touch.id, pos);
                         self.touch_start.insert(touch.id, (pos, Instant::now()));
                         self.pinch_distance = None;
+                        // A pinch must not end as a tap that changes selection.
+                        if self.touches.len() > 1 {
+                            self.touch_start.clear();
+                        }
                         // Grab a gizmo arrow before orbiting.
                         if self.touches.len() == 1 {
                             if let Some(gpu) = self.gpu.as_ref() {
