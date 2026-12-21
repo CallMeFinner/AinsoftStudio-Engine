@@ -275,7 +275,11 @@ impl PhysicsWorld {
 
 impl ainsoft_script::ScriptHost for PhysicsWorld {
     fn object_names(&self) -> Vec<String> {
-        self.names.keys().cloned().collect()
+        {
+            let mut v: Vec<_> = self.names.keys().cloned().collect();
+            v.sort();
+            v
+        }
     }
 
     fn move_object(&mut self, name: &str, delta: glam::Vec3) -> bool {
