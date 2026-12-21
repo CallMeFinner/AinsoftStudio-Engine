@@ -1,0 +1,7 @@
+[package]
+name = "ainsoft-script"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+ainsoft-core = { path = "../ainsoft-core" }

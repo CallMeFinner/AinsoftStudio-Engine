@@ -67,6 +67,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ainsoft-script"
+version = "0.1.0"
+dependencies = [
+ "ainsoft-core",
+]
+
+[[package]]
 name = "ainsoft-studio"
 version = "0.1.0"
 dependencies = [

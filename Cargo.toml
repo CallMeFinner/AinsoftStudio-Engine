@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/ainsoft-core",
     "crates/ainsoft-renderer",
+    "crates/ainsoft-script",
     "crates/ainsoft-studio",
 ]
 
