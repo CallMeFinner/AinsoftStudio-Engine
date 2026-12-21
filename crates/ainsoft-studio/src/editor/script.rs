@@ -1,5 +1,4 @@
-//! Script workspace: Aino code editor with line numbers, snippet
-//! buttons for touch, and a console.
+//! Script workspace: Aino code editor with line numbers, and a console.
 
 use egui::{vec2, Color32, FontId, RichText, ScrollArea, TextEdit};
 
@@ -21,7 +20,7 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
 
             let editing = st.is_editing();
             let lines = st.scene.script.lines().count().max(1);
-            let height = (ui.available_height() - 120.0).max(160.0);
+            let height = (ui.available_height() - 70.0).max(160.0);
             ui.horizontal(|ui| {
                 ScrollArea::vertical().max_height(height).show(ui, |ui| {
                     ui.horizontal(|ui| {
@@ -41,25 +40,6 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
                         );
                     });
                 });
-            });
-
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                for (label, snippet) in [
-                    ("+ move", "    cube move up 1\n"),
-                    ("+ spin", "    cube spin y 90\n"),
-                    ("+ wait", "    wait 1\n"),
-                    ("+ say", "    say hello\n"),
-                    ("+ jump", "    cube jump 5\n"),
-                    ("+ push", "    cube push right 3\n"),
-                ] {
-                    if ui.button(label).clicked() {
-                        if !st.scene.script.ends_with('\n') {
-                            st.scene.script.push('\n');
-                        }
-                        st.scene.script.push_str(snippet);
-                    }
-                }
             });
 
             ui.add_space(8.0);
