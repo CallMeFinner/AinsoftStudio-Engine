@@ -44,8 +44,16 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState, info: &FrameInfo) {
                     st.save_requested = true;
                 }
 
-                ui.add_space(8.0);
-                workspace_tabs(ui, st);
+                // Center the tabs, using their width from the last frame
+                let width_id = egui::Id::unique("ainsoft_tabs_width");
+                let last_w = ui.ctx().data_mut(|d| d.get_temp::<f32>(width_id));
+                let left = r.center().x - last_w.unwrap_or(360.0) / 2.0;
+                ui.add_space((left - ui.cursor().left()).max(8.0));
+                let tabs_w = workspace_tabs(ui, st);
+                if last_w != Some(tabs_w) {
+                    ui.ctx().data_mut(|d| d.insert_temp(width_id, tabs_w));
+                    ui.ctx().request_repaint();
+                }
 
                 ui.add_space((ui.available_width() - RUN_W - RIGHT_W - 40.0).max(8.0));
                 run_controls(ui, st);
@@ -87,7 +95,7 @@ fn brand(ui: &mut egui::Ui) {
     });
 }
 
-fn workspace_tabs(ui: &mut egui::Ui, st: &mut EditorState) {
+fn workspace_tabs(ui: &mut egui::Ui, st: &mut EditorState) -> f32 {
     let tabs = [
         (Workspace::Home, "Home", Icon::Home),
         (Workspace::Model, "Model", Icon::Cube),
@@ -115,7 +123,10 @@ fn workspace_tabs(ui: &mut egui::Ui, st: &mut EditorState) {
                     }
                 }
             });
-        });
+        })
+        .response
+        .rect
+        .width()
 }
 
 fn run_controls(ui: &mut egui::Ui, st: &mut EditorState) {
