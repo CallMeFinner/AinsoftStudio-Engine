@@ -15,14 +15,12 @@ use ainsoft_renderer::FpsCounter;
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent};
 use winit::event_loop::ActiveEventLoop;
+use winit::keyboard::{Key, NamedKey};
 use winit::window::{Window, WindowId};
 
 use crate::checker::{self, CheckerInfo};
 use crate::editor::{self, EditorState, FrameInfo};
 use crate::gpu::{Gpu, CLEAR_COLOR};
-
-/// File name of the saved scene inside the app's data folder.
-const SCENE_FILE: &str = "scene.ainsoft.json";
 
 pub(crate) struct App {
     window: Option<Arc<Window>>,
@@ -45,8 +43,6 @@ pub(crate) struct App {
     object_ids: Vec<ainsoft_core::NodeId>,
     /// 3D viewport in physical pixels (x, y, w, h).
     viewport_px: (f32, f32, f32, f32),
-    /// Where the Save button writes the scene (None: no writable folder).
-    scene_path: Option<PathBuf>,
 }
 
 impl Default for App {
@@ -56,12 +52,12 @@ impl Default for App {
 }
 
 impl App {
-    /// `data_dir` is the app's writable folder; the scene is stored in it.
+    /// `data_dir` is the app's writable folder; worlds are stored in it.
     pub(crate) fn new(data_dir: Option<PathBuf>) -> Self {
-        let scene_path = data_dir.map(|dir| dir.join(SCENE_FILE));
         let mut editor = EditorState::default();
-        if let Some(path) = &scene_path {
-            editor.load_scene_file(path);
+        match data_dir {
+            Some(dir) => editor.open_storage(dir),
+            None => log::warn!("no writable folder; nothing can be saved"),
         }
         Self {
             window: None,
@@ -81,7 +77,6 @@ impl App {
             cursor: (0.0, 0.0),
             object_ids: Vec::new(),
             viewport_px: (0.0, 0.0, 1.0, 1.0),
-            scene_path,
         }
     }
 }
@@ -117,7 +112,11 @@ impl App {
                 gpu.resize(size.width, size.height);
                 return;
             }
-            // Timeout/Occluded/Lost/Validation: skip this frame,
+            wgpu::CurrentSurfaceTexture::Lost => {
+                gpu.recreate_surface(window);
+                return;
+            }
+            // Timeout/Occluded/Validation: skip this frame,
             // the loop will ask for another redraw.
             _ => return,
         };
@@ -145,6 +144,7 @@ impl App {
         };
         self.editor.camera_yaw = self.camera.yaw;
         self.editor.camera_pitch = self.camera.pitch;
+        self.editor.gizmo_held = self.gizmo_drag.is_some();
         let editor = &mut self.editor;
         let full_output = self.egui_ctx.run_pass(raw_input, |ctx| {
             editor::show(ctx, editor, &frame_info);
@@ -167,10 +167,7 @@ impl App {
             self.gizmo_drag = None;
         }
         if std::mem::take(&mut self.editor.save_requested) {
-            match &self.scene_path {
-                Some(path) => self.editor.save_scene_file(path),
-                None => log::warn!("save requested but no writable folder is available"),
-            }
+            self.editor.save();
         }
         let srgb_surface = gpu.config.format.is_srgb();
         // Dynamic objects: every visible non-ground node is a
@@ -324,6 +321,20 @@ impl App {
     }
 }
 
+/// The script name of a key: `a`, `1`, `space`, `up`, `enter`, ...
+fn key_name(key: &Key) -> Option<String> {
+    match key {
+        Key::Character(text) => Some(text.to_lowercase()),
+        Key::Named(NamedKey::Space) => Some("space".into()),
+        Key::Named(NamedKey::Enter) => Some("enter".into()),
+        Key::Named(NamedKey::ArrowUp) => Some("up".into()),
+        Key::Named(NamedKey::ArrowDown) => Some("down".into()),
+        Key::Named(NamedKey::ArrowLeft) => Some("left".into()),
+        Key::Named(NamedKey::ArrowRight) => Some("right".into()),
+        _ => None,
+    }
+}
+
 /// Vertex color for a linear material color. An sRGB surface encodes on
 /// write; any other surface needs the value encoded here, or the object
 /// comes out much darker than its Inspector swatch.
@@ -377,6 +388,8 @@ impl ApplicationHandler for App {
     }
 
     fn suspended(&mut self, _event_loop: &ActiveEventLoop) {
+        // A backgrounded app can be killed at any time.
+        self.editor.autosave();
         // Android is taking the window; drop the GPU surface so the
         // next resume recreates it cleanly instead of crashing.
         self.gpu = None;
@@ -405,7 +418,20 @@ impl ApplicationHandler for App {
             let _ = state.on_window_event(&window, &event);
         }
         match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::CloseRequested => {
+                self.editor.autosave();
+                event_loop.exit();
+            }
+            // Hardware keyboard: `on key <name>:` blocks during Play.
+            WindowEvent::KeyboardInput { event, .. }
+                if event.state == ElementState::Pressed
+                    && !event.repeat
+                    && !self.egui_ctx.egui_wants_keyboard_input() =>
+            {
+                if let Some(name) = key_name(&event.logical_key) {
+                    self.editor.key_object(&name);
+                }
+            }
             WindowEvent::Resized(size) => {
                 if let Some(gpu) = self.gpu.as_mut() {
                     gpu.resize(size.width, size.height);
@@ -441,7 +467,12 @@ impl ApplicationHandler for App {
                             touch.location.x as f32 / ppp,
                             touch.location.y as f32 / ppp,
                         );
-                        if self.editor.ui_rects.iter().any(|r| r.contains(point)) {
+                        // Popups (color picker, menus) float over the view too.
+                        let on_popup = self
+                            .egui_ctx
+                            .layer_id_at(point)
+                            .is_some_and(|layer| layer.order != egui::Order::Background);
+                        if on_popup || self.editor.ui_rects.iter().any(|r| r.contains(point)) {
                             return;
                         }
                         // The panel resize grab zone reaches into the viewport;
@@ -475,10 +506,8 @@ impl ApplicationHandler for App {
                         }
                     }
                     TouchPhase::Moved => {
-                        if !self.touches.contains_key(&touch.id)
-                            && self.gizmo_drag.is_none()
-                            && self.free_drag != Some(touch.id)
-                        {
+                        // Fingers that began on a panel are never tracked.
+                        if !self.touches.contains_key(&touch.id) {
                             return;
                         }
                         if let Some(previous) = self.touches.insert(touch.id, pos) {
@@ -551,7 +580,8 @@ impl ApplicationHandler for App {
                                                 .selected
                                                 .and_then(|id| self.editor.scene.node_mut(id))
                                             {
-                                                node.transform.position = center;
+                                                node.transform.position =
+                                                    ainsoft_core::clamp_position(center);
                                                 node.transform.rotation = rotation;
                                                 node.transform.scale = scale;
                                             }
