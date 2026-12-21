@@ -106,6 +106,7 @@ pub(crate) struct EditorState {
     /// it, which is the whole "restore the scene" story because Play
     /// never writes to `scene`.
     physics: Option<PhysicsWorld>,
+    script_runner: Option<ainsoft_script::Runner>,
     /// Set by the Save button; the app clears it after saving.
     pub(crate) save_requested: bool,
     /// Rect (egui points) the 3D scene should be drawn into.
@@ -154,6 +155,7 @@ impl Default for EditorState {
             left_tab: LeftTab::Explorer,
             run: RunState::Stopped,
             physics: None,
+            script_runner: None,
             save_requested: false,
             viewport_rect: egui::Rect::NOTHING,
             ui_rects: Vec::new(),
@@ -212,6 +214,18 @@ impl EditorState {
         match self.run {
             RunState::Stopped => {
                 self.physics = Some(PhysicsWorld::from_scene(&self.scene));
+                match ainsoft_script::parse(&self.scene.script) {
+                    Ok(program) => {
+                        self.script_runner = Some(ainsoft_script::Runner::new(&program));
+                        self.script_error = false;
+                        self.script_console = "playing".to_string();
+                    }
+                    Err(error) => {
+                        self.script_runner = None;
+                        self.script_error = true;
+                        self.script_console = error.to_string();
+                    }
+                }
                 self.run = RunState::Playing;
             }
             RunState::Paused => self.run = RunState::Playing,
@@ -230,6 +244,7 @@ impl EditorState {
     /// Drops the world; the editor scene was never touched.
     pub(crate) fn stop(&mut self) {
         self.physics = None;
+        self.script_runner = None;
         self.run = RunState::Stopped;
     }
 
@@ -240,7 +255,16 @@ impl EditorState {
             return;
         }
         if let Some(world) = self.physics.as_mut() {
-            world.advance(dt);
+            let steps = world.advance(dt);
+            if let Some(runner) = self.script_runner.as_mut() {
+                if let Err(error) = runner.tick(steps as f32 * crate::physics::STEP, world) {
+                    self.script_error = true;
+                    self.script_console = error.to_string();
+                    self.script_runner = None;
+                } else if let Some(said) = world.said.last() {
+                    self.script_console = said.clone();
+                }
+            }
         }
     }
 
@@ -542,6 +566,7 @@ mod tests {
         let mut state = EditorState::default();
         let id = cube_id(&state);
         state.scene.node_mut(id).expect("exists").transform.position = Vec3::new(0.0, 3.0, 0.0);
+        state.scene.script = "when play:\n".to_string();
         (state, id)
     }
 

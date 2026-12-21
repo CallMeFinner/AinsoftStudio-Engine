@@ -78,6 +78,8 @@ pub struct PhysicsWorld {
     ccd: CCDSolver,
     gravity: PhysVec3,
     tracked: HashMap<NodeId, Tracked>,
+    names: HashMap<String, NodeId>,
+    pub said: Vec<String>,
     accumulator: f32,
 }
 
@@ -102,6 +104,8 @@ impl PhysicsWorld {
             ccd: CCDSolver::new(),
             gravity: PhysVec3::new(0.0, scene.gravity, 0.0),
             tracked: HashMap::new(),
+            names: HashMap::new(),
+            said: Vec::new(),
             accumulator: 0.0,
         };
 
@@ -158,6 +162,7 @@ impl PhysicsWorld {
             world
                 .colliders
                 .insert_with_parent(shape, body, &mut world.bodies);
+            world.names.insert(node.name.to_ascii_lowercase(), node.id);
             world.tracked.insert(
                 node.id,
                 Tracked {
@@ -216,6 +221,57 @@ impl PhysicsWorld {
             rotation: from_phys_quat(pose.rotation),
             scale: tracked.scale,
         })
+    }
+}
+
+impl ainsoft_script::ScriptHost for PhysicsWorld {
+    fn object_names(&self) -> Vec<String> {
+        self.names.keys().cloned().collect()
+    }
+
+    fn move_object(&mut self, name: &str, delta: glam::Vec3) -> bool {
+        let Some(&id) = self.names.get(&name.to_ascii_lowercase()) else {
+            return false;
+        };
+        let Some(tracked) = self.tracked.get(&id) else {
+            return false;
+        };
+        let Some(body) = self.bodies.get_mut(tracked.handle) else {
+            return false;
+        };
+        let pose = *body.position();
+        body.set_position(
+            Pose3::from_parts(pose.translation + to_phys_vec(delta), pose.rotation),
+            true,
+        );
+        body.set_linvel(PhysVec3::ZERO, true);
+        true
+    }
+
+    fn rotate_object(&mut self, name: &str, rotation: glam::Quat) -> bool {
+        let Some(&id) = self.names.get(&name.to_ascii_lowercase()) else {
+            return false;
+        };
+        let Some(tracked) = self.tracked.get(&id) else {
+            return false;
+        };
+        let Some(body) = self.bodies.get_mut(tracked.handle) else {
+            return false;
+        };
+        let pose = *body.position();
+        body.set_position(
+            Pose3::from_parts(
+                pose.translation,
+                to_phys_quat(rotation * from_phys_quat(pose.rotation)),
+            ),
+            true,
+        );
+        body.set_angvel(PhysVec3::ZERO, true);
+        true
+    }
+
+    fn say(&mut self, text: &str) {
+        self.said.push(text.to_string());
     }
 }
 

@@ -351,6 +351,80 @@ pub fn run(program: &Program, scene: &mut Scene) -> Result<f32, ScriptError> {
     Ok(waited)
 }
 
+/// Resumable runner: `wait` yields across frames instead of blocking.
+pub struct Runner {
+    commands: Vec<Command>,
+    index: usize,
+    wait_left: f32,
+}
+
+impl Runner {
+    pub fn new(program: &Program) -> Self {
+        let commands = program
+            .blocks
+            .iter()
+            .filter(|block| block.event == Event::Play)
+            .flat_map(|block| block.commands.clone())
+            .collect();
+        Self {
+            commands,
+            index: 0,
+            wait_left: 0.0,
+        }
+    }
+
+    pub fn is_done(&self) -> bool {
+        self.index >= self.commands.len()
+    }
+
+    /// Advances by dt seconds, running at most 100 commands.
+    pub fn tick(&mut self, dt: f32, host: &mut dyn ScriptHost) -> Result<(), ScriptError> {
+        if self.wait_left > 0.0 {
+            self.wait_left -= dt.max(0.0);
+            if self.wait_left > 0.0 {
+                return Ok(());
+            }
+        }
+        let mut budget = 100;
+        while self.index < self.commands.len() && budget > 0 {
+            budget -= 1;
+            let command = self.commands[self.index].clone();
+            self.index += 1;
+            match &command.kind {
+                CommandKind::Wait { seconds } => {
+                    self.wait_left = seconds.max(0.0);
+                    return Ok(());
+                }
+                CommandKind::Say { text } => host.say(text),
+                CommandKind::Move {
+                    object,
+                    direction,
+                    amount,
+                } => {
+                    if !host.move_object(object, direction.vector() * *amount) {
+                        return Err(no_object(command.line, object, host));
+                    }
+                }
+                CommandKind::Spin {
+                    object,
+                    axis,
+                    degrees,
+                } => {
+                    let rotation = match axis {
+                        Axis::X => glam::Quat::from_rotation_x(degrees.to_radians()),
+                        Axis::Y => glam::Quat::from_rotation_y(degrees.to_radians()),
+                        Axis::Z => glam::Quat::from_rotation_z(degrees.to_radians()),
+                    };
+                    if !host.rotate_object(object, rotation) {
+                        return Err(no_object(command.line, object, host));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
