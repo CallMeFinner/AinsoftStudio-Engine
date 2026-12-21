@@ -84,8 +84,7 @@ impl PhysicsSettings {
 }
 
 fn default_script() -> String {
-    "when play:\n    cube move up 2\n    cube spin y 90\n    wait 1\n    cube move down 2\n"
-        .to_string()
+    "when play:\n    say hello\n".to_string()
 }
 
 fn default_gravity() -> f32 {

@@ -272,10 +272,10 @@ impl ainsoft_script::ScriptHost for PhysicsWorld {
             return false;
         };
         let pose = *body.position();
-        body.set_position(
-            Pose3::from_parts(pose.translation + to_phys_vec(delta), pose.rotation),
-            true,
-        );
+        let mut target = pose.translation + to_phys_vec(delta);
+        // Script moves must never push a body under the ground.
+        target.y = target.y.max(0.5);
+        body.set_position(Pose3::from_parts(target, pose.rotation), true);
         body.set_linvel(PhysVec3::ZERO, true);
         true
     }
