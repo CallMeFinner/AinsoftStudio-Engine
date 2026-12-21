@@ -198,7 +198,7 @@ fn explorer_tab(ui: &mut egui::Ui, st: &mut EditorState) {
             // fullscreen; otherwise it hides the panel.
             if widgets::icon_button(
                 ui,
-                Icon::Minimize,
+                Icon::Compress,
                 vec2(38.0, 38.0),
                 widgets::Tone::Plain,
                 false,
