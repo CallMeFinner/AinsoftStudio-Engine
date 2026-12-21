@@ -441,7 +441,7 @@ impl SceneRenderer {
         }
         if let Some(object) = self.selected.and_then(|i| self.objects.get_mut(i)) {
             let factor = amount.clamp(-0.5, 0.5).exp();
-            object.scale[axis] = (object.scale[axis] * factor).clamp(0.1, 10.0);
+            object.scale = scaled_along_axis(object.kind, object.scale, axis, factor);
             self.scene_dirty = true;
         }
     }
@@ -633,6 +633,24 @@ impl SceneRenderer {
     }
 }
 
+/// Scale after dragging one gizmo axis by `factor`, keeping the shape
+/// invariants the scene format and the physics colliders rely on
+/// (`Scene::validate`, Inspector): a sphere stays uniform, a cylinder
+/// keeps X == Z. Without this, the Scale gizmo could turn a sphere into
+/// a flat disc while its collider (a ball) stayed round.
+pub fn scaled_along_axis(kind: ObjectKind, scale: Vec3, axis: usize, factor: f32) -> Vec3 {
+    let grown = (scale[axis] * factor).clamp(0.1, 10.0);
+    match kind {
+        ObjectKind::Sphere => Vec3::splat(grown),
+        ObjectKind::Cylinder if axis != 1 => Vec3::new(grown, scale.y, grown),
+        _ => {
+            let mut out = scale;
+            out[axis] = grown;
+            out
+        }
+    }
+}
+
 fn starter_objects() -> Vec<SceneObject> {
     vec![
         SceneObject {
@@ -809,5 +827,29 @@ mod tests {
             0.0,
         );
         assert_eq!(out.len(), VERTS_PER_THICK_LINE);
+    }
+
+    #[test]
+    fn sphere_scale_stays_uniform() {
+        let out = scaled_along_axis(ObjectKind::Sphere, Vec3::ONE, 0, 2.0);
+        assert_eq!(out, Vec3::splat(2.0));
+        let out = scaled_along_axis(ObjectKind::Sphere, Vec3::splat(1.5), 1, 0.5);
+        assert_eq!(out, Vec3::splat(0.75));
+    }
+
+    #[test]
+    fn cylinder_keeps_x_equal_z_but_height_is_free() {
+        let out = scaled_along_axis(ObjectKind::Cylinder, Vec3::ONE, 2, 2.0);
+        assert_eq!(out, Vec3::new(2.0, 1.0, 2.0));
+        let out = scaled_along_axis(ObjectKind::Cylinder, Vec3::ONE, 1, 3.0);
+        assert_eq!(out, Vec3::new(1.0, 3.0, 1.0));
+    }
+
+    #[test]
+    fn cube_scales_one_axis_and_clamps() {
+        let out = scaled_along_axis(ObjectKind::Cube, Vec3::ONE, 0, 100.0);
+        assert_eq!(out, Vec3::new(10.0, 1.0, 1.0));
+        let out = scaled_along_axis(ObjectKind::Cube, Vec3::ONE, 2, 0.0001);
+        assert_eq!(out, Vec3::new(1.0, 1.0, 0.1));
     }
 }

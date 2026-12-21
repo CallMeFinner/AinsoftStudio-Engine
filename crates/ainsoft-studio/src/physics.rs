@@ -114,10 +114,17 @@ impl PhysicsWorld {
                 to_phys_vec(t.position),
                 to_phys_quat(safe_rotation(t.rotation)),
             );
+            // A hidden node is not drawn, so it must not collide either
+            // (otherwise it acts as an invisible wall). Ground is never drawn
+            // as an object and always stays.
+            if !node.visible && node.kind != NodeKind::Ground {
+                continue;
+            }
             let settings = node.physics.sanitized();
             let dynamic = settings.body_type == BodyType::Dynamic && node.kind != NodeKind::Ground;
             let builder = if dynamic {
-                RigidBodyBuilder::dynamic()
+                // Fast or thin bodies must not tunnel through the ground slab.
+                RigidBodyBuilder::dynamic().ccd_enabled(true)
             } else {
                 RigidBodyBuilder::fixed()
             };
@@ -133,12 +140,21 @@ impl PhysicsWorld {
                     let half = t.scale * 0.5;
                     ColliderBuilder::cuboid(half.x, half.y, half.z)
                 }
+                // Sphere scale is kept uniform by the editor and by
+                // `Scene::validate`, so one axis gives the radius.
                 NodeKind::Sphere => ColliderBuilder::ball(0.5 * t.scale.x),
                 NodeKind::Cylinder => ColliderBuilder::cylinder(0.5 * t.scale.y, 0.4 * t.scale.x),
             }
             .restitution(settings.restitution)
-            .friction(settings.friction)
-            .density(if dynamic { settings.mass } else { 1.0 });
+            .friction(settings.friction);
+            // Inspector "Mass" is the body's mass in kg. It used to be passed
+            // as density, so the real mass was Mass x volume (a scale-3 cube
+            // weighed 27x more than its Mass field said).
+            let shape = if dynamic {
+                shape.mass(settings.mass)
+            } else {
+                shape
+            };
             world
                 .colliders
                 .insert_with_parent(shape, body, &mut world.bodies);
@@ -338,5 +354,34 @@ mod tests {
             world.step();
         }
         assert!((world.transform(cube).unwrap().position.y - 3.0).abs() < 0.01);
+    }
+
+    /// Mass field is mass, not density: a big cube and a small cube with the
+    /// same Mass setting weigh the same.
+    #[test]
+    fn mass_setting_is_independent_of_scale() {
+        let mut scene = Scene::new("Test");
+        scene.add_node_kind("Ground", NodeKind::Ground, None, Transform::default());
+        let small = scene.add_node_kind("Small", NodeKind::Cube, None, Transform::default());
+        let mut big_t = Transform::from_position(glam::Vec3::new(5.0, 0.0, 0.0));
+        big_t.scale = glam::Vec3::splat(3.0);
+        let big = scene.add_node_kind("Big", NodeKind::Cube, None, big_t);
+        for id in [small, big] {
+            scene.node_mut(id).unwrap().physics.mass = 4.0;
+        }
+        let world = PhysicsWorld::from_scene(&scene);
+        for id in [small, big] {
+            let handle = world.tracked[&id].handle;
+            let mass = world.bodies.get(handle).unwrap().mass();
+            assert!((mass - 4.0).abs() < 1e-3, "mass {mass}");
+        }
+    }
+
+    #[test]
+    fn hidden_nodes_have_no_collider() {
+        let (mut scene, cube) = scene_with_cube(Transform::from_position(Vec3::new(0.0, 3.0, 0.0)));
+        scene.node_mut(cube).unwrap().visible = false;
+        let world = PhysicsWorld::from_scene(&scene);
+        assert!(world.transform(cube).is_none());
     }
 }
