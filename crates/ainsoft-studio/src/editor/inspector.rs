@@ -100,33 +100,40 @@ fn content(ui: &mut egui::Ui, st: &mut EditorState) {
         });
         return;
     }
+    // While a Play session exists the scene is frozen: show where the
+    // simulation has the node, read-only, instead of the stale editor value.
+    let editing = st.is_editing();
+    let live = st.scene.node(id).map(|node| st.display_transform(node));
     let Some(node) = st.scene.node_mut(id) else {
         return;
     };
 
     if wants("transform") {
         widgets::section(ui, Icon::Cube, "Transform", &mut st.open_transform, |ui| {
-            let mut position = node.transform.position.to_array();
-            if widgets::vec3_row(ui, "Position", &mut position, 0.02, None) {
-                node.transform.position = position.into();
-            }
+            ui.add_enabled_ui(editing, |ui| {
+                let shown = live.unwrap_or(node.transform);
+                let mut position = shown.position.to_array();
+                if widgets::vec3_row(ui, "Position", &mut position, 0.02, None) && editing {
+                    node.transform.position = position.into();
+                }
 
-            // Rotation is stored as a quaternion; edit it as YXZ euler degrees.
-            let (ey, ex, ez) = node.transform.rotation.to_euler(EulerRot::YXZ);
-            let mut rotation = [ex.to_degrees(), ey.to_degrees(), ez.to_degrees()];
-            if widgets::vec3_row(ui, "Rotation", &mut rotation, 0.5, None) {
-                node.transform.rotation = Quat::from_euler(
-                    EulerRot::YXZ,
-                    rotation[1].to_radians(),
-                    rotation[0].to_radians(),
-                    rotation[2].to_radians(),
-                );
-            }
+                // Rotation is stored as a quaternion; edit it as YXZ euler degrees.
+                let (ey, ex, ez) = shown.rotation.to_euler(EulerRot::YXZ);
+                let mut rotation = [ex.to_degrees(), ey.to_degrees(), ez.to_degrees()];
+                if widgets::vec3_row(ui, "Rotation", &mut rotation, 0.5, None) && editing {
+                    node.transform.rotation = Quat::from_euler(
+                        EulerRot::YXZ,
+                        rotation[1].to_radians(),
+                        rotation[0].to_radians(),
+                        rotation[2].to_radians(),
+                    );
+                }
 
-            let mut scale = node.transform.scale.to_array();
-            if widgets::vec3_row(ui, "Scale", &mut scale, 0.01, Some(0.1..=10.0)) {
-                node.transform.scale = scale.into();
-            }
+                let mut scale = shown.scale.to_array();
+                if widgets::vec3_row(ui, "Scale", &mut scale, 0.01, Some(0.1..=10.0)) && editing {
+                    node.transform.scale = scale.into();
+                }
+            });
         });
     }
 

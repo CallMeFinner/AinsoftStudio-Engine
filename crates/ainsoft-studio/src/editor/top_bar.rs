@@ -141,7 +141,7 @@ fn run_controls(ui: &mut egui::Ui, st: &mut EditorState) {
     )
     .clicked()
     {
-        st.run = RunState::Playing;
+        st.play();
     }
     if widgets::icon_button(
         ui,
@@ -153,14 +153,10 @@ fn run_controls(ui: &mut egui::Ui, st: &mut EditorState) {
     )
     .clicked()
     {
-        st.run = match st.run {
-            RunState::Playing => RunState::Paused,
-            RunState::Paused => RunState::Playing,
-            RunState::Stopped => RunState::Stopped,
-        };
+        st.toggle_pause();
     }
     if widgets::icon_button(ui, Icon::Stop, size, Tone::Red, false, true).clicked() {
-        st.run = RunState::Stopped;
+        st.stop();
     }
 }
 

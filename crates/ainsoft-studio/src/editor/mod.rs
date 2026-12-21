@@ -23,7 +23,9 @@ mod viewport;
 mod widgets;
 
 use ainsoft_core::glam::Vec3;
-use ainsoft_core::{NodeId, Scene, Transform};
+use ainsoft_core::{Node, NodeId, Scene, Transform};
+
+use crate::physics::PhysicsWorld;
 
 /// Layout is designed at 1600 x 720 points (landscape phone).
 const DESIGN_W: f32 = 1600.0;
@@ -99,6 +101,10 @@ pub(crate) struct EditorState {
     pub(crate) tool: Tool,
     pub(crate) left_tab: LeftTab,
     pub(crate) run: RunState,
+    /// Play-mode world. `Some` exactly while `run != Stopped`; Stop drops
+    /// it, which is the whole "restore the scene" story because Play
+    /// never writes to `scene`.
+    physics: Option<PhysicsWorld>,
     /// Set by the Save button; the app clears it after saving.
     pub(crate) save_requested: bool,
     /// Rect (egui points) the 3D scene should be drawn into.
@@ -140,6 +146,7 @@ impl Default for EditorState {
             tool: Tool::Select,
             left_tab: LeftTab::Explorer,
             run: RunState::Stopped,
+            physics: None,
             save_requested: false,
             viewport_rect: egui::Rect::NOTHING,
             ui_rects: Vec::new(),
@@ -164,6 +171,62 @@ impl Default for EditorState {
 }
 
 impl EditorState {
+    /// True only while stopped. Anything that would change the scene
+    /// (gizmo, Delete, Duplicate, Add, Undo/Redo, Inspector transform)
+    /// checks this, so a Play session always starts from, and returns
+    /// to, the exact scene the user was editing. Paused counts as
+    /// playing: the world still exists.
+    pub(crate) fn is_editing(&self) -> bool {
+        self.run == RunState::Stopped
+    }
+
+    /// Play from Stopped builds a fresh world from the current scene;
+    /// from Paused it resumes the existing one.
+    pub(crate) fn play(&mut self) {
+        match self.run {
+            RunState::Stopped => {
+                self.physics = Some(PhysicsWorld::from_scene(&self.scene));
+                self.run = RunState::Playing;
+            }
+            RunState::Paused => self.run = RunState::Playing,
+            RunState::Playing => {}
+        }
+    }
+
+    pub(crate) fn toggle_pause(&mut self) {
+        self.run = match self.run {
+            RunState::Playing => RunState::Paused,
+            RunState::Paused => RunState::Playing,
+            RunState::Stopped => RunState::Stopped,
+        };
+    }
+
+    /// Drops the world; the editor scene was never touched.
+    pub(crate) fn stop(&mut self) {
+        self.physics = None;
+        self.run = RunState::Stopped;
+    }
+
+    /// Feeds one frame of real time to physics. Only `Playing` adds
+    /// time, so a Pause contributes nothing and Resume has no burst.
+    pub(crate) fn advance_physics(&mut self, dt: f32) {
+        if self.run != RunState::Playing {
+            return;
+        }
+        if let Some(world) = self.physics.as_mut() {
+            world.advance(dt);
+        }
+    }
+
+    /// Transform the viewport should draw: simulated while a world
+    /// exists and has a body for the node, otherwise the editor value.
+    pub(crate) fn display_transform(&self, node: &Node) -> Transform {
+        self.physics
+            .as_ref()
+            .and_then(|world| world.transform(node.id))
+            .unwrap_or(node.transform)
+    }
+
     fn unused_name(&self, base: &str) -> String {
         let taken = |name: &str| self.scene.nodes().iter().any(|n| n.name == name);
         if !taken(base) {
@@ -193,14 +256,17 @@ impl EditorState {
     }
 
     pub(crate) fn can_undo(&self) -> bool {
-        !self.undo_stack.is_empty()
+        self.is_editing() && !self.undo_stack.is_empty()
     }
 
     pub(crate) fn can_redo(&self) -> bool {
-        !self.redo_stack.is_empty()
+        self.is_editing() && !self.redo_stack.is_empty()
     }
 
     pub(crate) fn undo(&mut self) {
+        if !self.is_editing() {
+            return;
+        }
         if let Some(previous) = self.undo_stack.pop() {
             self.redo_stack.push(self.scene.clone());
             self.scene = previous;
@@ -216,6 +282,9 @@ impl EditorState {
     }
 
     pub(crate) fn redo(&mut self) {
+        if !self.is_editing() {
+            return;
+        }
         if let Some(next) = self.redo_stack.pop() {
             self.undo_stack.push(self.scene.clone());
             self.scene = next;
@@ -231,6 +300,9 @@ impl EditorState {
     }
 
     pub(crate) fn add_cube(&mut self) {
+        if !self.is_editing() {
+            return;
+        }
         let name = self.unused_name("Cube");
         let id = self.scene.add_node(
             name,
@@ -241,6 +313,9 @@ impl EditorState {
     }
 
     pub(crate) fn duplicate_selected(&mut self) {
+        if !self.is_editing() {
+            return;
+        }
         let Some(node) = self.selected.and_then(|id| self.scene.node(id)).cloned() else {
             return;
         };
@@ -298,6 +373,9 @@ impl EditorState {
     }
 
     pub(crate) fn delete_selected(&mut self) {
+        if !self.is_editing() {
+            return;
+        }
         if let Some(id) = self.selected.take() {
             self.scene.remove_node(id);
         }
@@ -413,5 +491,105 @@ mod tests {
         state.delete_selected();
         assert!(state.selected.is_none());
         assert_eq!(state.scene.nodes().len(), 3);
+    }
+
+    fn cube_id(state: &EditorState) -> NodeId {
+        state
+            .scene
+            .nodes()
+            .iter()
+            .find(|n| n.name == "Cube")
+            .expect("starter has a cube")
+            .id
+    }
+
+    /// Starter cube sits at y=0.5 on the ground; lift it to y=3 so Play
+    /// has something to simulate.
+    fn state_with_cube_at_y3() -> (EditorState, NodeId) {
+        let mut state = EditorState::default();
+        let id = cube_id(&state);
+        state.scene.node_mut(id).expect("exists").transform.position = Vec3::new(0.0, 3.0, 0.0);
+        (state, id)
+    }
+
+    #[test]
+    fn play_simulates_without_touching_the_scene_and_stop_restores() {
+        let (mut state, id) = state_with_cube_at_y3();
+        let before = state.scene.clone();
+
+        state.play();
+        assert_eq!(state.run, RunState::Playing);
+        for _ in 0..120 {
+            state.advance_physics(crate::physics::STEP);
+        }
+        let node = state.scene.node(id).expect("exists").clone();
+        let y = state.display_transform(&node).position.y;
+        assert!((y - 0.5).abs() < 0.02, "cube landed at y={y}");
+        assert_eq!(state.scene, before, "Play must not write to the scene");
+
+        state.stop();
+        assert_eq!(state.run, RunState::Stopped);
+        let node = state.scene.node(id).expect("exists").clone();
+        assert_eq!(state.display_transform(&node).position.y, 3.0);
+        assert_eq!(state.scene, before);
+    }
+
+    #[test]
+    fn pause_adds_no_time_and_resume_continues() {
+        let (mut state, id) = state_with_cube_at_y3();
+        state.play();
+        state.advance_physics(crate::physics::STEP * 3.0);
+        let y_at = |state: &EditorState| {
+            let node = state.scene.node(id).expect("exists").clone();
+            state.display_transform(&node).position.y
+        };
+        state.toggle_pause();
+        let paused_y = y_at(&state);
+        state.advance_physics(10.0);
+        assert_eq!(y_at(&state), paused_y);
+        state.toggle_pause();
+        state.advance_physics(crate::physics::STEP * 2.0);
+        assert!(y_at(&state) < paused_y);
+    }
+
+    #[test]
+    fn scene_edits_are_blocked_while_playing_and_paused() {
+        let (mut state, _) = state_with_cube_at_y3();
+        // Real history, so a blocked Undo/Redo has something to (not) apply.
+        state.undo_stack.push(Scene::starter());
+        state.redo_stack.push(Scene::starter());
+        assert!(state.can_undo() && state.can_redo());
+        state.play();
+        let before = state.scene.clone();
+        let selected = state.selected;
+        for _ in 0..2 {
+            state.add_cube();
+            state.duplicate_selected();
+            state.delete_selected();
+            state.undo();
+            state.redo();
+            assert!(!state.can_undo() && !state.can_redo());
+            assert_eq!(state.scene, before);
+            assert_eq!(state.selected, selected);
+            state.toggle_pause();
+        }
+        state.stop();
+        state.add_cube();
+        assert_eq!(state.scene.nodes().len(), before.nodes().len() + 1);
+    }
+
+    #[test]
+    fn nodes_without_a_body_keep_their_editor_transform_in_play() {
+        let (mut state, _) = state_with_cube_at_y3();
+        state.play();
+        state.advance_physics(1.0);
+        let sphere = state
+            .scene
+            .nodes()
+            .iter()
+            .find(|n| n.kind == ainsoft_core::NodeKind::Sphere)
+            .expect("starter has a sphere")
+            .clone();
+        assert_eq!(state.display_transform(&sphere), sphere.transform);
     }
 }
