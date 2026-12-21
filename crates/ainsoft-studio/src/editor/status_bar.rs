@@ -17,7 +17,7 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState, info: &FrameInfo) {
                 .hline(r.x_range(), r.top(), Stroke::new(1.0, theme::LINE));
             ui.horizontal_centered(|ui| {
                 ui.add_space(12.0);
-                crumb(ui, "Main");
+                crumb(ui, st.current_world.trim_end_matches(".world"));
                 ui.add_space(8.0);
                 item(
                     ui,
@@ -50,6 +50,11 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState, info: &FrameInfo) {
                 widgets::separator(ui, 18.0);
                 item(ui, None, info.backend_name);
                 item(ui, None, info.adapter_name);
+                if let Some((text, error)) = &st.notice {
+                    widgets::separator(ui, 18.0);
+                    let color = if *error { theme::RED } else { theme::TEXT_SOFT };
+                    ui.label(RichText::new(text).size(14.0).color(color));
+                }
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.add_space(14.0);
