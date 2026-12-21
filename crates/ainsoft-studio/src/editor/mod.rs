@@ -23,10 +23,11 @@ mod top_bar;
 mod viewport;
 mod widgets;
 
-use ainsoft_core::glam::Vec3;
+use ainsoft_core::glam::{Quat, Vec3};
 use ainsoft_core::{Node, NodeId, Scene, Transform};
 
 use crate::physics::PhysicsWorld;
+use ainsoft_renderer::scene_renderer::MAX_OBJECTS;
 
 /// Layout is designed at 1600 x 720 points (landscape phone).
 const DESIGN_W: f32 = 1600.0;
@@ -111,6 +112,13 @@ pub(crate) struct EditorState {
     /// extra runners from it.
     script_program: Option<ainsoft_script::Program>,
     tap_runners: Vec<ainsoft_script::Runner>,
+    /// `say_count` already shown in the console.
+    said_seen: u64,
+    /// Set when an unreadable scene file could not be backed up.
+    save_blocked: bool,
+    /// Last Euler angles typed in the Inspector, so dragging past 90
+    /// degrees is not folded back by the quaternion round trip.
+    pub(crate) rotation_cache: Option<(NodeId, Quat, [f32; 3])>,
     /// Set by the Save button; the app clears it after saving.
     pub(crate) save_requested: bool,
     /// Rect (egui points) the 3D scene should be drawn into.
@@ -162,6 +170,9 @@ impl Default for EditorState {
             script_runner: None,
             script_program: None,
             tap_runners: Vec::new(),
+            said_seen: 0,
+            save_blocked: false,
+            rotation_cache: None,
             save_requested: false,
             viewport_rect: egui::Rect::NOTHING,
             ui_rects: Vec::new(),
@@ -234,6 +245,7 @@ impl EditorState {
                         self.script_console = error.to_string();
                     }
                 }
+                self.said_seen = 0;
                 self.run = RunState::Playing;
             }
             RunState::Paused => self.run = RunState::Playing,
@@ -286,9 +298,13 @@ impl EditorState {
                 self.script_error = true;
                 self.script_console = error.to_string();
                 self.tap_runners.clear();
-            } else if let Some(said) = world.said.last() {
-                self.script_console = said.clone();
+            } else if world.say_count != self.said_seen && !self.script_error {
+                // An error stays on screen until the next Play.
+                if let Some(said) = world.said.last() {
+                    self.script_console = said.clone();
+                }
             }
+            self.said_seen = world.say_count;
         }
     }
 
@@ -342,6 +358,38 @@ impl EditorState {
         self.last_seen = self.scene.clone();
     }
 
+    /// Records the scene before a one-shot action (Add, Delete, ...), so
+    /// each gets its own undo step however fast they are tapped.
+    fn begin_action(&mut self) {
+        self.undo_stack.push(self.scene.clone());
+        if self.undo_stack.len() > 50 {
+            self.undo_stack.remove(0);
+        }
+        self.redo_stack.clear();
+    }
+
+    fn end_action(&mut self) {
+        self.last_seen = self.scene.clone();
+        self.last_checkpoint = std::time::Instant::now() - std::time::Duration::from_secs(2);
+    }
+
+    /// The renderer draws a fixed number of objects, so adding stops there.
+    fn is_full(&mut self) -> bool {
+        let drawn = self
+            .scene
+            .nodes()
+            .iter()
+            .filter(|n| n.kind != ainsoft_core::NodeKind::Ground)
+            .count();
+        let full = drawn >= MAX_OBJECTS;
+        if full {
+            self.script_error = true;
+            self.script_console = format!("scene is full ({MAX_OBJECTS} objects)");
+            log::warn!("{}", self.script_console);
+        }
+        full
+    }
+
     pub(crate) fn can_undo(&self) -> bool {
         self.is_editing() && !self.undo_stack.is_empty()
     }
@@ -357,6 +405,7 @@ impl EditorState {
         if let Some(previous) = self.undo_stack.pop() {
             self.redo_stack.push(self.scene.clone());
             self.scene = previous;
+            self.gravity_edit = self.scene.gravity;
             self.last_checkpoint = std::time::Instant::now() - std::time::Duration::from_secs(2);
             self.last_seen = self.scene.clone();
             if self
@@ -375,6 +424,7 @@ impl EditorState {
         if let Some(next) = self.redo_stack.pop() {
             self.undo_stack.push(self.scene.clone());
             self.scene = next;
+            self.gravity_edit = self.scene.gravity;
             self.last_checkpoint = std::time::Instant::now() - std::time::Duration::from_secs(2);
             self.last_seen = self.scene.clone();
             if self
@@ -387,9 +437,10 @@ impl EditorState {
     }
 
     pub(crate) fn add_cube(&mut self) {
-        if !self.is_editing() {
+        if !self.is_editing() || self.is_full() {
             return;
         }
+        self.begin_action();
         let name = self.unused_name("Cube");
         let id = self.scene.add_node(
             name,
@@ -397,15 +448,17 @@ impl EditorState {
             Transform::from_position(Vec3::new(self.scene.nodes().len() as f32 * 0.3, 0.5, 0.0)),
         );
         self.selected = Some(id);
+        self.end_action();
     }
 
     pub(crate) fn duplicate_selected(&mut self) {
-        if !self.is_editing() {
+        if !self.is_editing() || self.is_full() {
             return;
         }
         let Some(node) = self.selected.and_then(|id| self.scene.node(id)).cloned() else {
             return;
         };
+        self.begin_action();
         let mut transform = node.transform;
         transform.position.x += 1.0;
         let name = self.unused_name(&format!("{} Copy", node.name));
@@ -417,6 +470,7 @@ impl EditorState {
             copy.physics = node.physics;
         }
         self.selected = Some(id);
+        self.end_action();
     }
 
     /// Replaces the scene with the one stored at `path`. A missing file is
@@ -427,6 +481,7 @@ impl EditorState {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
             Err(error) => {
                 log::warn!("cannot read {}: {error}", path.display());
+                self.keep_unreadable(path);
                 return;
             }
         };
@@ -438,14 +493,37 @@ impl EditorState {
                 self.scene = scene;
                 self.undo_stack.clear();
                 self.redo_stack.clear();
+                self.save_blocked = false;
             }
-            Err(error) => log::warn!("ignoring damaged scene {}: {error}", path.display()),
+            Err(error) => {
+                log::warn!("ignoring damaged scene {}: {error}", path.display());
+                self.keep_unreadable(path);
+            }
         }
+    }
+
+    /// Copies a file that would not load to a new name before Save can
+    /// replace it. If even that fails, Save is disabled.
+    fn keep_unreadable(&mut self, path: &std::path::Path) {
+        let backup = (1..1000)
+            .map(|i| path.with_extension(format!("unreadable-{i}")))
+            .find(|candidate| !candidate.exists());
+        let copied = backup.filter(|backup| std::fs::copy(path, backup).is_ok());
+        self.script_error = true;
+        self.script_console = match &copied {
+            Some(backup) => format!("scene did not load; original kept as {}", backup.display()),
+            None => "scene did not load; Save is off to protect the file".to_string(),
+        };
+        self.save_blocked = copied.is_none();
     }
 
     /// Writes the scene next to `path` first, then renames it over the old
     /// file, so a crash mid-write cannot destroy the previous save.
     pub(crate) fn save_scene_file(&self, path: &std::path::Path) {
+        if self.save_blocked {
+            log::error!("not saving over unreadable {}", path.display());
+            return;
+        }
         let result = self
             .scene
             .to_json()
@@ -462,12 +540,37 @@ impl EditorState {
     }
 
     pub(crate) fn delete_selected(&mut self) {
-        if !self.is_editing() {
+        if let Some(id) = self.selected {
+            self.delete_node(id);
+        }
+    }
+
+    pub(crate) fn delete_node(&mut self, id: NodeId) {
+        if !self.is_editing() || self.scene.node(id).is_none() {
             return;
         }
-        if let Some(id) = self.selected.take() {
-            self.scene.remove_node(id);
+        self.begin_action();
+        self.scene.remove_node(id);
+        if self.selected.is_some_and(|s| self.scene.node(s).is_none()) {
+            self.selected = None;
         }
+        self.end_action();
+    }
+
+    pub(crate) fn toggle_visible(&mut self, id: NodeId) {
+        if !self.is_editing() || self.scene.node(id).is_none() {
+            return;
+        }
+        self.begin_action();
+        if let Some(node) = self.scene.node_mut(id) {
+            node.visible = !node.visible;
+        }
+        self.end_action();
+    }
+
+    /// False while a tab covers the 3D view, so touches must not reach it.
+    pub(crate) fn viewport_active(&self) -> bool {
+        self.workspace != Workspace::Script
     }
 }
 
@@ -512,6 +615,9 @@ pub(crate) fn show(ctx: &egui::Context, state: &mut EditorState, info: &FrameInf
             explorer::show(ui, state);
             inspector::show(ui, state);
             viewport::show(ui, state);
+        }
+        if !state.viewport_active() {
+            state.ui_rects.clear();
         }
     });
     if state.is_editing() {
@@ -720,5 +826,160 @@ mod tests {
             .expect("starter has a sphere")
             .clone();
         assert!(state.display_transform(&sphere).position.y <= sphere.transform.position.y);
+    }
+}
+
+#[cfg(test)]
+mod regression_tests {
+    use super::*;
+
+    fn id(state: &EditorState, name: &str) -> NodeId {
+        let node = state.scene.nodes().iter().find(|n| n.name == name);
+        node.expect("node").id
+    }
+
+    fn step(state: &mut EditorState, frames: u32) {
+        for _ in 0..frames {
+            state.advance_physics(crate::physics::STEP);
+        }
+    }
+
+    fn position(state: &EditorState, id: NodeId) -> Vec3 {
+        let node = state.scene.node(id).expect("node");
+        state.display_transform(node).position
+    }
+
+    fn frame(ctx: &egui::Context, state: &mut EditorState) {
+        let info = FrameInfo {
+            fps: 60.0,
+            frame_ms: 16.0,
+            backend_name: "test",
+            adapter_name: "test",
+            surface_px: [1600, 720],
+            native_ppp: 1.0,
+        };
+        let mut out = ctx.run_pass(egui::RawInput::default(), |ctx| show(ctx, state, &info));
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn gravity_change_can_be_undone_and_redone() {
+        let ctx = egui::Context::default();
+        let mut state = EditorState::default();
+        frame(&ctx, &mut state);
+        state.gravity_edit = -1.0;
+        frame(&ctx, &mut state);
+        state.undo();
+        frame(&ctx, &mut state);
+        assert_eq!(state.scene.gravity, -9.81);
+        state.redo();
+        frame(&ctx, &mut state);
+        assert_eq!(state.scene.gravity, -1.0);
+    }
+
+    #[test]
+    fn quick_actions_undo_one_at_a_time() {
+        let mut state = EditorState::default();
+        state.add_cube();
+        state.checkpoint();
+        state.add_cube();
+        state.checkpoint();
+        state.undo();
+        assert_eq!(state.scene.nodes().len(), 5);
+        state.undo();
+        assert_eq!(state.scene.nodes().len(), 4);
+    }
+
+    #[test]
+    fn adding_stops_at_the_renderer_limit() {
+        let mut state = EditorState::default();
+        for _ in 0..MAX_OBJECTS + 5 {
+            state.add_cube();
+        }
+        // Plus the ground, which is not a drawn object.
+        assert_eq!(state.scene.nodes().len(), MAX_OBJECTS + 1);
+    }
+
+    #[test]
+    fn script_tab_turns_the_viewport_off() {
+        let mut state = EditorState::default();
+        assert!(state.viewport_active());
+        state.workspace = Workspace::Script;
+        assert!(!state.viewport_active());
+    }
+
+    #[test]
+    fn save_never_destroys_a_file_that_failed_to_load() {
+        let dir = std::env::temp_dir().join(format!("ainsoft-keep-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("scene.ainsoft.json");
+        std::fs::write(&path, "not json").expect("write");
+        let mut state = EditorState::default();
+        state.load_scene_file(&path);
+        state.save_scene_file(&path);
+        let backup = path.with_extension("unreadable-1");
+        assert_eq!(std::fs::read_to_string(backup).expect("backup"), "not json");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn tap_error_stays_in_the_console() {
+        let mut state = EditorState::default();
+        state.scene.script =
+            "when play:\n    say hello\nwhen tap cube:\n    ghost jump 1\n".to_string();
+        state.play();
+        step(&mut state, 3);
+        state.tap_object("Cube");
+        step(&mut state, 3);
+        assert!(state.script_error);
+        assert!(state.script_console.contains("ghost"));
+    }
+
+    #[test]
+    fn small_stacked_cubes_are_not_pushed_apart() {
+        let mut state = EditorState::default();
+        let low = id(&state, "Cube");
+        let node = state.scene.node_mut(low).expect("cube");
+        node.transform.scale = Vec3::splat(0.5);
+        node.transform.position = Vec3::new(5.0, 0.25, 0.0);
+        let mut top = node.transform;
+        top.position.y = 0.75;
+        let top = state.scene.add_node("Top", None, top);
+        state.play();
+        assert_eq!(position(&state, top).x, 5.0);
+    }
+
+    #[test]
+    fn script_moves_respect_the_ground_without_lifting_it() {
+        let mut state = EditorState::default();
+        state.scene.script =
+            "when play:\n    ground move down 2\n    cube move down 9\n".to_string();
+        let ground = id(&state, "Ground");
+        let cube = id(&state, "Cube");
+        state.scene.node_mut(cube).expect("cube").transform.scale = Vec3::splat(4.0);
+        state
+            .scene
+            .node_mut(cube)
+            .expect("cube")
+            .transform
+            .position
+            .y = 2.0;
+        state.play();
+        step(&mut state, 1);
+        assert_eq!(position(&state, ground).y, -2.0);
+        assert!(position(&state, cube).y > 1.9);
+    }
+
+    #[test]
+    fn duplicate_names_pick_the_first_node_in_play() {
+        let mut state = EditorState::default();
+        let first = id(&state, "Cube");
+        let other = Transform::from_position(Vec3::new(8.0, 0.5, 0.0));
+        let second = state.scene.add_node("cube", None, other);
+        state.scene.script = "when play:\n    cube move up 3\n".to_string();
+        state.play();
+        step(&mut state, 1);
+        assert!(position(&state, first).y > 3.0);
+        assert!(position(&state, second).y < 1.0);
     }
 }
