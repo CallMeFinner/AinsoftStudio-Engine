@@ -219,7 +219,12 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
                     AMBER_TEXT,
                 );
                 ui.add_space(16.0);
-                ui.label(RichText::new("Ready").color(theme::TEXT_SOFT));
+                let (text, color) = match &st.notice {
+                    Some((text, true)) => (text.as_str(), theme::RED),
+                    Some((text, false)) => (text.as_str(), theme::TEXT_SOFT),
+                    None => ("Ready", theme::TEXT_SOFT),
+                };
+                ui.label(RichText::new(text).color(color));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(RichText::new("Android · Landscape").color(theme::MUTED));
                 });
@@ -333,9 +338,12 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
                 ui.add_space(20.0);
                 match st.lobby_settings_tab {
                     1 => {
-                        ui.checkbox(
-                            &mut st.appearance_gloss,
-                            RichText::new("Glossy panels").size(17.0),
+                        ui.add_enabled(
+                            false,
+                            egui::Checkbox::new(
+                                &mut st.appearance_gloss,
+                                RichText::new("Glossy panels (coming soon)").size(17.0),
+                            ),
                         );
                         ui.add_space(10.0);
                         ui.label(
@@ -346,10 +354,13 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
                     }
                     2 => {
                         ui.label(RichText::new("Volume").size(17.0));
-                        ui.add(egui::Slider::new(&mut st.audio_volume, 0.0..=1.0).show_value(true));
+                        ui.add_enabled(
+                            false,
+                            egui::Slider::new(&mut st.audio_volume, 0.0..=1.0).show_value(true),
+                        );
                         ui.add_space(10.0);
                         ui.label(
-                            RichText::new("Audio engine comes with Phase 2 scripting.")
+                            RichText::new("There is no audio engine yet.")
                                 .color(theme::MUTED)
                                 .size(15.0),
                         );
@@ -366,7 +377,7 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
                         );
                         ui.add_space(10.0);
                         ui.label(
-                            RichText::new("Quality tiers live in the editor viewport.")
+                            RichText::new("Quality tiers are not available yet.")
                                 .color(theme::MUTED)
                                 .size(15.0),
                         );
@@ -383,21 +394,14 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
                     }
                     ui.add_space(10.0);
                     if button(ui, vec2(210.0, 50.0), "+  Create World", true) {
-                        let n = st
-                            .project_files
-                            .iter()
-                            .filter(|f| f.ends_with(".world"))
-                            .count()
-                            + 1;
-                        st.project_files.push(format!("World{n}.world"));
-                        st.workspace = Workspace::Model;
+                        st.create_world();
                     }
                 });
             });
             ui.add_space(16.0);
 
             // Filter pills + count
-            let worlds: Vec<String> = st
+            let mut worlds: Vec<String> = st
                 .project_files
                 .iter()
                 .filter(|f| f.ends_with(".world"))
@@ -407,6 +411,12 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
                 })
                 .cloned()
                 .collect();
+            // "All" sorts by name, the other views newest first.
+            if st.lobby_filter == 1 {
+                worlds.sort();
+            } else {
+                worlds.sort_by_cached_key(|name| std::cmp::Reverse(st.world_modified(name)));
+            }
             ui.horizontal(|ui| {
                 for (filter, label) in [(0u8, "Recent"), (1, "All"), (2, "Templates")] {
                     let active = st.lobby_filter == filter;
@@ -459,77 +469,100 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
                 ui.add_space(14.0);
             }
 
-            // Cards row
+            // Cards, wrapping into as many rows as needed.
             let gap = 18.0;
-            let card_w = (ui.available_width() - gap * 2.0) / 3.0;
-            let card_h = 320.0;
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = gap;
-                for (i, name) in worlds.iter().take(2).enumerate() {
-                    let (rect, resp) = ui.allocate_exact_size(vec2(card_w, card_h), Sense::click());
-                    glossy(ui, rect, CARD, if i == 0 { AMBER_EDGE } else { LINE }, 14.0);
-                    let img = Rect::from_min_size(
-                        pos2(rect.left() + 12.0, rect.top() + 12.0),
-                        vec2(card_w - 24.0, 210.0),
-                    );
-                    preview(ui, img, i);
-                    ui.painter().text(
-                        pos2(rect.left() + 16.0, img.bottom() + 34.0),
-                        Align2::LEFT_CENTER,
-                        name,
-                        FontId::proportional(19.0),
-                        theme::TEXT,
-                    );
-                    ui.painter().text(
-                        pos2(rect.left() + 16.0, img.bottom() + 62.0),
-                        Align2::LEFT_CENTER,
-                        if i == 0 {
-                            "Edited today"
-                        } else {
-                            "Edited yesterday"
-                        },
-                        FontId::proportional(15.0),
-                        theme::MUTED,
-                    );
-                    if resp.clicked() {
-                        st.workspace = Workspace::Model;
-                    }
-                }
-                // Blank world card
-                let (rect, resp) = ui.allocate_exact_size(vec2(card_w, card_h), Sense::click());
-                let rect = press_rect(ui, rect, &resp);
-                glossy(ui, rect, BG, LINE, 14.0);
-                ui.painter().text(
-                    pos2(rect.center().x, rect.top() + 110.0),
-                    Align2::CENTER_CENTER,
-                    "+",
-                    FontId::proportional(34.0),
-                    theme::MUTED,
-                );
-                ui.painter().text(
-                    pos2(rect.left() + 16.0, rect.top() + 256.0),
-                    Align2::LEFT_CENTER,
-                    "Blank World",
-                    FontId::proportional(19.0),
-                    theme::TEXT,
-                );
-                ui.painter().text(
-                    pos2(rect.left() + 16.0, rect.top() + 284.0),
-                    Align2::LEFT_CENTER,
-                    "Empty scene",
-                    FontId::proportional(15.0),
-                    theme::MUTED,
-                );
-                if resp.clicked() {
-                    let n = st
-                        .project_files
-                        .iter()
-                        .filter(|f| f.ends_with(".world"))
-                        .count()
-                        + 1;
-                    st.project_files.push(format!("World{n}.world"));
-                    st.workspace = Workspace::Model;
-                }
-            });
+            let card_w = ((ui.available_width() - gap * 2.0) / 3.0).floor() - 1.0;
+            let card = vec2(card_w, 320.0);
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(gap, gap);
+                        for (i, name) in worlds.iter().enumerate() {
+                            world_card(ui, st, card, i, name);
+                        }
+                        blank_card(ui, st, card);
+                    });
+                });
         });
+}
+
+fn edited_label(st: &EditorState, name: &str) -> String {
+    let Some(age) = st
+        .world_modified(name)
+        .map(|time| time.elapsed().unwrap_or_default())
+    else {
+        return "Not saved yet".to_string();
+    };
+    match age.as_secs() / 86_400 {
+        0 => "Edited in the last day".to_string(),
+        1 => "Edited 1 day ago".to_string(),
+        days => format!("Edited {days} days ago"),
+    }
+}
+
+fn world_card(ui: &mut egui::Ui, st: &mut EditorState, size: egui::Vec2, index: usize, name: &str) {
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let edge = if name == st.current_world {
+        AMBER_EDGE
+    } else {
+        LINE
+    };
+    glossy(ui, rect, CARD, edge, 14.0);
+    let img = Rect::from_min_size(
+        pos2(rect.left() + 12.0, rect.top() + 12.0),
+        vec2(size.x - 24.0, 210.0),
+    );
+    preview(ui, img, index);
+    ui.painter().text(
+        pos2(rect.left() + 16.0, img.bottom() + 34.0),
+        Align2::LEFT_CENTER,
+        name,
+        FontId::proportional(19.0),
+        theme::TEXT,
+    );
+    ui.painter().text(
+        pos2(rect.left() + 16.0, img.bottom() + 62.0),
+        Align2::LEFT_CENTER,
+        edited_label(st, name),
+        FontId::proportional(15.0),
+        theme::MUTED,
+    );
+    if resp.clicked() {
+        st.open_world(name);
+    }
+}
+
+fn blank_card(ui: &mut egui::Ui, st: &mut EditorState, size: egui::Vec2) {
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let rect = press_rect(ui, rect, &resp);
+    glossy(ui, rect, BG, LINE, 14.0);
+    let p = ui.painter();
+    p.text(
+        pos2(rect.center().x, rect.top() + 110.0),
+        Align2::CENTER_CENTER,
+        "+",
+        FontId::proportional(34.0),
+        theme::MUTED,
+    );
+    p.text(
+        pos2(rect.left() + 16.0, rect.top() + 256.0),
+        Align2::LEFT_CENTER,
+        "Blank World",
+        FontId::proportional(19.0),
+        theme::TEXT,
+    );
+    p.text(
+        pos2(rect.left() + 16.0, rect.top() + 284.0),
+        Align2::LEFT_CENTER,
+        "Empty scene",
+        FontId::proportional(15.0),
+        theme::MUTED,
+    );
+    if resp.clicked() {
+        st.create_world();
+    }
 }
