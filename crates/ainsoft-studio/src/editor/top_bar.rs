@@ -175,7 +175,7 @@ fn fps_chip(ui: &mut egui::Ui, fps: f32) {
     );
 }
 
-fn decode_b64(input: &str) -> Vec<u8> {
+pub(crate) fn decode_b64(input: &str) -> Vec<u8> {
     let mut out = Vec::new();
     let mut acc = 0u32;
     let mut bits = 0;
