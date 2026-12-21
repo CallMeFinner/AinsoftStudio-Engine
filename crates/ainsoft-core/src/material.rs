@@ -16,7 +16,7 @@ impl Default for Material {
     fn default() -> Self {
         Self {
             name: "Default".to_string(),
-            base_color: [0.8, 0.8, 0.8, 1.0],
+            base_color: [0.91, 0.91, 0.91, 1.0],
             roughness: 0.8,
             metallic: 0.0,
         }
