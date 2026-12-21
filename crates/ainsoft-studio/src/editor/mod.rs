@@ -16,6 +16,7 @@
 mod explorer;
 mod icons;
 mod inspector;
+mod lobby;
 mod script;
 mod status_bar;
 mod theme;
@@ -136,6 +137,10 @@ pub(crate) struct EditorState {
     /// Show the old bottom-right diagnostics text as well.
     pub(crate) show_diagnostics: bool,
     pub(crate) explorer_search: String,
+    pub(crate) project_files: Vec<String>,
+    pub(crate) lobby_filter: u8,
+    pub(crate) lobby_search: String,
+    pub(crate) lobby_settings: bool,
     pub(crate) inspector_filter: String,
     pub(crate) open_transform: bool,
     pub(crate) open_material: bool,
@@ -186,6 +191,10 @@ impl Default for EditorState {
             fit_layout: true,
             show_diagnostics: false,
             explorer_search: String::new(),
+            project_files: vec!["Main.world".into(), "Obby.world".into(), "main.aino".into()],
+            lobby_filter: 0,
+            lobby_search: String::new(),
+            lobby_settings: false,
             inspector_filter: String::new(),
             open_transform: true,
             open_material: true,
@@ -599,7 +608,7 @@ impl EditorState {
 
     /// False while a tab covers the 3D view, so touches must not reach it.
     pub(crate) fn viewport_active(&self) -> bool {
-        self.workspace != Workspace::Script
+        self.workspace != Workspace::Script && self.workspace != Workspace::Home
     }
 }
 
@@ -636,6 +645,11 @@ pub(crate) fn show(ctx: &egui::Context, state: &mut EditorState, info: &FrameInf
     }
     // Panel order matters: top/bottom, then sides, then the center.
     ctx.root_ui(|ui| {
+        if state.workspace == Workspace::Home {
+            lobby::show(ui, state);
+            state.ui_rects.clear();
+            return;
+        }
         top_bar::show(ui, state, info);
         status_bar::show(ui, state, info);
         if state.workspace == Workspace::Script {
@@ -932,6 +946,9 @@ mod regression_tests {
     #[test]
     fn script_tab_turns_the_viewport_off() {
         let mut state = EditorState::default();
+        // Lobby (Home) covers the viewport on first open.
+        assert!(!state.viewport_active());
+        state.workspace = Workspace::Model;
         assert!(state.viewport_active());
         state.workspace = Workspace::Script;
         assert!(!state.viewport_active());
