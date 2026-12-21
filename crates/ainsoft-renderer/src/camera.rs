@@ -74,6 +74,14 @@ impl OrbitCamera {
 
     /// Pinch ratio > 1 zooms in. Distance clamps keep the cube
     /// out of the near plane and inside the far plane.
+    pub fn pan(&mut self, dx_pixels: f32, dy_pixels: f32) {
+        let forward = (self.target - self.position()).normalize_or_zero();
+        let right = forward.cross(Vec3::Y).normalize_or_zero();
+        let up = right.cross(forward).normalize_or_zero();
+        let scale = self.distance * 0.0015;
+        self.target += (-right * dx_pixels + up * dy_pixels) * scale;
+    }
+
     pub fn zoom(&mut self, ratio: f32) {
         if ratio > 0.0 {
             self.distance = (self.distance / ratio).clamp(1.6, 20.0);
