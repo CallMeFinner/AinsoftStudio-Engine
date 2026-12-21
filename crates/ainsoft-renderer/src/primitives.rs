@@ -49,11 +49,11 @@ pub fn plane(size: f32, color: [f32; 3]) -> MeshData {
     mesh
 }
 
-/// UV sphere. Segments are modest: smooth enough at editor
-/// distance, cheap on entry GPUs.
+/// UV sphere. 24 x 36 gives a round silhouette and is still
+/// under 1,000 vertices, cheap on entry GPUs.
 pub fn sphere(radius: f32, color: [f32; 3]) -> MeshData {
-    const RINGS: usize = 12;
-    const SECTORS: usize = 18;
+    const RINGS: usize = 24;
+    const SECTORS: usize = 36;
     let mut mesh = MeshData {
         vertices: Vec::new(),
         indices: Vec::new(),
@@ -74,57 +74,78 @@ pub fn sphere(radius: f32, color: [f32; 3]) -> MeshData {
         for sector in 0..SECTORS {
             let a = (ring * (SECTORS + 1) + sector) as u32;
             let b = a + (SECTORS + 1) as u32;
-            mesh.indices
-                .extend_from_slice(&[a, a + 1, b, a + 1, b + 1, b]);
+            // At the poles one triangle of each pair has zero area.
+            if ring != 0 {
+                mesh.indices.extend_from_slice(&[a, a + 1, b]);
+            }
+            if ring != RINGS - 1 {
+                mesh.indices.extend_from_slice(&[a + 1, b + 1, b]);
+            }
         }
     }
     mesh
 }
 
-/// Cylinder with caps, height along Y.
+/// Cylinder with caps, height along Y. Side normals are radial
+/// per vertex (smooth shading); caps keep their own vertices so
+/// the rim stays sharp.
 pub fn cylinder(radius: f32, height: f32, color: [f32; 3]) -> MeshData {
-    const SECTORS: usize = 18;
+    const SECTORS: usize = 36;
     let mut mesh = MeshData {
         vertices: Vec::new(),
         indices: Vec::new(),
     };
     let half = height / 2.0;
-    for sector in 0..SECTORS {
-        let a0 = 2.0 * std::f32::consts::PI * sector as f32 / SECTORS as f32;
-        let a1 = 2.0 * std::f32::consts::PI * (sector + 1) as f32 / SECTORS as f32;
-        let (x0, z0) = (radius * a0.cos(), radius * a0.sin());
-        let (x1, z1) = (radius * a1.cos(), radius * a1.sin());
-        // Side quad, outward facing.
-        let mid = (a0 + a1) / 2.0;
-        push_quad_normal(
-            &mut mesh,
-            [
-                [x0, -half, z0],
-                [x0, half, z0],
-                [x1, half, z1],
-                [x1, -half, z1],
-            ],
-            color,
-            [mid.cos(), 0.0, mid.sin()],
-        );
-        // Top and bottom cap triangles.
-        let base = mesh.vertices.len() as u32;
-        for position in [
-            [0.0, half, 0.0],
-            [x1, half, z1],
-            [x0, half, z0],
-            [0.0, -half, 0.0],
-            [x0, -half, z0],
-            [x1, -half, z1],
-        ] {
+    let rim: Vec<(f32, f32)> = (0..=SECTORS)
+        .map(|sector| {
+            let a = 2.0 * std::f32::consts::PI * sector as f32 / SECTORS as f32;
+            (a.cos(), a.sin())
+        })
+        .collect();
+
+    // Side: a bottom and top vertex at each rim point.
+    for &(c, s) in &rim {
+        for y in [-half, half] {
             mesh.vertices.push(Vertex {
-                position,
+                position: [radius * c, y, radius * s],
                 color,
-                normal: [0.0, if position[1] > 0.0 { 1.0 } else { -1.0 }, 0.0],
+                normal: [c, 0.0, s],
             });
         }
+    }
+    for sector in 0..SECTORS as u32 {
+        let a = sector * 2;
         mesh.indices
-            .extend_from_slice(&[base, base + 1, base + 2, base + 3, base + 4, base + 5]);
+            .extend_from_slice(&[a, a + 1, a + 3, a, a + 3, a + 2]);
+    }
+
+    // Caps: a center vertex followed by its own rim.
+    for (y, up) in [(half, 1.0), (-half, -1.0)] {
+        let center = mesh.vertices.len() as u32;
+        let normal = [0.0, up, 0.0];
+        mesh.vertices.push(Vertex {
+            position: [0.0, y, 0.0],
+            color,
+            normal,
+        });
+        for &(c, s) in &rim {
+            mesh.vertices.push(Vertex {
+                position: [radius * c, y, radius * s],
+                color,
+                normal,
+            });
+        }
+        for sector in 0..SECTORS as u32 {
+            let p0 = center + 1 + sector;
+            let p1 = p0 + 1;
+            // Winding flips between top and bottom.
+            let tri = if up > 0.0 {
+                [center, p1, p0]
+            } else {
+                [center, p0, p1]
+            };
+            mesh.indices.extend_from_slice(&tri);
+        }
     }
     mesh
 }
