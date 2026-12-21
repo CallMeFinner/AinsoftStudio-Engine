@@ -7,17 +7,30 @@ use crate::{Material, Transform};
 
 /// Bump when the JSON layout changes; loaders reject newer versions
 /// instead of silently misreading them.
-pub const SCENE_FORMAT_VERSION: u32 = 1;
+pub const SCENE_FORMAT_VERSION: u32 = 2;
 
 /// Stable node handle. Ids are never reused inside one scene, so a
 /// stale selection in the editor cannot point at a different node.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct NodeId(pub u64);
 
+/// What a node is. Stored separately from the name so renaming a
+/// node never changes its shape.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NodeKind {
+    Ground,
+    #[default]
+    Cube,
+    Sphere,
+    Cylinder,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Node {
     pub id: NodeId,
     pub name: String,
+    #[serde(default)]
+    pub kind: NodeKind,
     pub parent: Option<NodeId>,
     pub transform: Transform,
     pub material: Material,
@@ -45,19 +58,22 @@ impl Scene {
     /// Starter scene shown on first launch: ground, cube, sphere.
     pub fn starter() -> Self {
         let mut scene = Self::new("Untitled");
-        scene.add_node("Ground", None, Transform::default());
-        scene.add_node(
+        scene.add_node_kind("Ground", NodeKind::Ground, None, Transform::default());
+        scene.add_node_kind(
             "Cube",
+            NodeKind::Cube,
             None,
             Transform::from_position(glam::Vec3::new(0.0, 0.5, 0.0)),
         );
-        scene.add_node(
+        scene.add_node_kind(
             "Sphere",
+            NodeKind::Sphere,
             None,
             Transform::from_position(glam::Vec3::new(1.7, 0.5, 0.0)),
         );
-        scene.add_node(
+        scene.add_node_kind(
             "Cylinder",
+            NodeKind::Cylinder,
             None,
             Transform::from_position(glam::Vec3::new(-1.7, 0.5, 0.0)),
         );
@@ -70,11 +86,22 @@ impl Scene {
         parent: Option<NodeId>,
         transform: Transform,
     ) -> NodeId {
+        self.add_node_kind(name, NodeKind::Cube, parent, transform)
+    }
+
+    pub fn add_node_kind(
+        &mut self,
+        name: impl Into<String>,
+        kind: NodeKind,
+        parent: Option<NodeId>,
+        transform: Transform,
+    ) -> NodeId {
         let id = NodeId(self.next_id);
         self.next_id += 1;
         self.nodes.push(Node {
             id,
             name: name.into(),
+            kind,
             parent,
             transform,
             material: Material::default(),
@@ -142,6 +169,21 @@ impl Scene {
         let mut scene: Scene = serde_json::from_str(text)?;
         if scene.format_version > SCENE_FORMAT_VERSION {
             return Err(SceneError::UnsupportedVersion(scene.format_version));
+        }
+        if scene.format_version < 2 {
+            // Version 1 had no kind field; shape came from the name.
+            for node in &mut scene.nodes {
+                node.kind = if node.name == "Ground" {
+                    NodeKind::Ground
+                } else if node.name.starts_with("Sphere") {
+                    NodeKind::Sphere
+                } else if node.name.starts_with("Cylinder") {
+                    NodeKind::Cylinder
+                } else {
+                    NodeKind::Cube
+                };
+            }
+            scene.format_version = SCENE_FORMAT_VERSION;
         }
         scene.validate()?;
         Ok(scene)
@@ -250,6 +292,26 @@ mod tests {
     fn starter_scene_has_four_root_nodes() {
         let scene = Scene::starter();
         assert_eq!(scene.children_of(None).count(), 4);
+    }
+
+    #[test]
+    fn renaming_never_changes_kind() {
+        let mut scene = Scene::starter();
+        for node in scene.nodes.clone() {
+            scene.node_mut(node.id).unwrap().name = "Ground".into();
+        }
+        let kinds: Vec<NodeKind> = scene.nodes().iter().map(|n| n.kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                NodeKind::Ground,
+                NodeKind::Cube,
+                NodeKind::Sphere,
+                NodeKind::Cylinder
+            ]
+        );
+        let loaded = Scene::from_json(&scene.to_json().unwrap()).unwrap();
+        assert_eq!(loaded.nodes()[2].kind, NodeKind::Sphere);
     }
 
     #[test]
