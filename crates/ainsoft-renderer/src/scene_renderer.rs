@@ -66,7 +66,7 @@ pub const GIZMO_LENGTH: f32 = 0.75;
 /// Overlay buffer layout: depth-tested outline first, gizmo after.
 /// Writing past the buffer is a wgpu validation error, which aborts
 /// the app on release builds, so every part is truncated to its cap.
-pub const MAX_OBJECTS: usize = 64;
+pub const MAX_OBJECTS: usize = 512;
 const OUTLINE_MAX_VERTICES: usize = 1536;
 /// Rotate mode is the largest gizmo: 3 rings x CIRCLE_SEGMENTS thick lines.
 /// (It used to be 512, which cut the Z ring off: 3 * 32 * 6 = 576.)
