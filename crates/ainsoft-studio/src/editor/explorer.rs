@@ -112,7 +112,26 @@ fn explorer_tab(ui: &mut egui::Ui, st: &mut EditorState) {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.add_space(12.0);
             let _ = ui.button("+");
-            if ui.button("Fullscreen").clicked() {
+            // Fullscreen is an icon button beside +, no text label.
+            let (rect, resp) = ui.allocate_exact_size(vec2(34.0, 34.0), Sense::click());
+            let stroke = Stroke::new(
+                2.0,
+                if resp.hovered() {
+                    theme::TEXT
+                } else {
+                    theme::MUTED
+                },
+            );
+            let c = rect.center();
+            let (a, b) = (7.0, 13.0);
+            for (sx, sy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+                let corner = egui::pos2(c.x + sx * b, c.y + sy * b);
+                ui.painter()
+                    .line_segment([corner, egui::pos2(c.x + sx * a, c.y + sy * b)], stroke);
+                ui.painter()
+                    .line_segment([corner, egui::pos2(c.x + sx * b, c.y + sy * a)], stroke);
+            }
+            if resp.clicked() {
                 st.toggle_fullscreen();
             }
         });
