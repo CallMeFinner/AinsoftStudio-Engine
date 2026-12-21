@@ -177,7 +177,7 @@ impl SceneRenderer {
             "ainsoft gizmo pipeline",
             wgpu::CompareFunction::Always,
         );
-        let (vertices, indices) = build_scene(&starter_objects());
+        let (_vertices, indices) = build_scene(&starter_objects());
         let index_count = indices.len() as u32;
         let grid_vertices = primitives::grid(10);
         let grid_count = grid_vertices.len() as u32;
@@ -188,8 +188,9 @@ impl SceneRenderer {
         });
         // Capacity for MAX_OBJECTS spheres (largest primitive), so
         // add/duplicate/delete never reallocates GPU buffers.
-        let max_vertices = vertices.len() * MAX_OBJECTS;
-        let max_indices = indices.len() * MAX_OBJECTS;
+        let sphere = primitives::sphere(0.5, [1.0; 3]);
+        let max_vertices = sphere.vertices.len() * MAX_OBJECTS;
+        let max_indices = sphere.indices.len() * MAX_OBJECTS;
         let vertex_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("ainsoft scene vertices"),
             size: (max_vertices * std::mem::size_of::<Vertex>()) as u64,
@@ -296,16 +297,26 @@ impl SceneRenderer {
         let (origin, dir) = crate::picking::screen_ray(camera, x, y, width, height);
         let mut best: Option<(usize, f32)> = None;
         for (index, object) in self.objects.iter().enumerate() {
-            if let Some(distance) = crate::picking::ray_obb(
-                origin,
-                dir,
-                object.center,
-                object.half,
-                object.rotation,
-                object.scale,
-            ) {
-                if best.is_none_or(|(_, d)| distance < d) {
-                    best = Some((index, distance));
+            let precise = match object.kind {
+                ObjectKind::Sphere => {
+                    let to_center = object.center - origin;
+                    let along = to_center.dot(dir);
+                    along > 0.0 && (to_center - dir * along).length() <= 0.5 * object.scale.x
+                }
+                _ => true,
+            };
+            if precise {
+                if let Some(distance) = crate::picking::ray_obb(
+                    origin,
+                    dir,
+                    object.center,
+                    object.half,
+                    object.rotation,
+                    object.scale,
+                ) {
+                    if best.is_none_or(|(_, d)| distance < d) {
+                        best = Some((index, distance));
+                    }
                 }
             }
         }

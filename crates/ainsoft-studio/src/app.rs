@@ -190,11 +190,17 @@ impl App {
                 half,
                 rotation: transform.rotation,
                 scale: transform.scale,
-                tint: [
-                    node.material.base_color[0].powf(2.2),
-                    node.material.base_color[1].powf(2.2),
-                    node.material.base_color[2].powf(2.2),
-                ],
+                tint: {
+                    // Roughness dims, metallic brightens: visible effect
+                    // until a full PBR pass lands.
+                    let shine = (1.0 - node.material.roughness * 0.4)
+                        * (1.0 + node.material.metallic * 0.5);
+                    [
+                        node.material.base_color[0].powf(2.2) * shine,
+                        node.material.base_color[1].powf(2.2) * shine,
+                        node.material.base_color[2].powf(2.2) * shine,
+                    ]
+                },
             });
             ids.push(node.id);
         }
@@ -443,11 +449,21 @@ impl ApplicationHandler for App {
                                     height,
                                 ) {
                                     self.gizmo_drag = Some((touch.id, axis));
+                                } else if self.editor.tool == editor::Tool::Rotate
+                                    && gpu.scene.selected().is_some()
+                                {
+                                    self.free_drag = Some(touch.id);
                                 }
                             }
                         }
                     }
                     TouchPhase::Moved => {
+                        if !self.touch_start.contains_key(&touch.id)
+                            && self.gizmo_drag.is_none()
+                            && self.free_drag != Some(touch.id)
+                        {
+                            return;
+                        }
                         if let Some(previous) = self.touches.insert(touch.id, pos) {
                             if let Some((drag_id, axis)) = self.gizmo_drag {
                                 if drag_id == touch.id && self.touches.len() == 1 {
@@ -522,6 +538,26 @@ impl ApplicationHandler for App {
                                                 node.transform.rotation = rotation;
                                                 node.transform.scale = scale;
                                             }
+                                        }
+                                    }
+                                }
+                            } else if self.free_drag == Some(touch.id) {
+                                if let Some(gpu) = self.gpu.as_mut() {
+                                    gpu.scene
+                                        .rotate_selected(1, (pos.0 - previous.0) as f32 * 0.01);
+                                    gpu.scene
+                                        .rotate_selected(0, (pos.1 - previous.1) as f32 * 0.01);
+                                    if let Some((center, rotation, scale)) =
+                                        gpu.scene.selected_transform()
+                                    {
+                                        if let Some(node) = self
+                                            .editor
+                                            .selected
+                                            .and_then(|id| self.editor.scene.node_mut(id))
+                                        {
+                                            node.transform.position = center;
+                                            node.transform.rotation = rotation;
+                                            node.transform.scale = scale;
                                         }
                                     }
                                 }
