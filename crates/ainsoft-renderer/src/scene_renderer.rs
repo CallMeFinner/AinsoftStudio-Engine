@@ -528,15 +528,17 @@ impl SceneRenderer {
                 push_ellipse(&mut outline, bottom, x, z, color, eye, OUTLINE_LIFT);
                 // Two side lines at the silhouette, no seam in the middle.
                 let local_eye = rot.inverse() * (eye - c);
-                let flat = Vec3::new(local_eye.x, 0.0, local_eye.z);
-                let radius = h.x * OUTLINE_PAD;
-                if flat.length() > radius * 1.05 {
-                    let dir = flat.normalize();
+                // Treat the oval cross-section as a unit circle.
+                let flat = Vec3::new(local_eye.x / h.x, 0.0, local_eye.z / h.z);
+                let d = flat.length();
+                if d > 1.05 {
+                    let dir = flat / d;
                     let perp = Vec3::new(-dir.z, 0.0, dir.x);
-                    let cos = radius / flat.length();
+                    let cos = 1.0 / d;
                     let sin = (1.0 - cos * cos).sqrt();
                     for sign in [1.0, -1.0] {
-                        let offset = rot * ((dir * cos + perp * sin * sign) * radius);
+                        let p = dir * cos + perp * sin * sign;
+                        let offset = rot * Vec3::new(p.x * h.x, 0.0, p.z * h.z);
                         push_thick_line(
                             &mut outline,
                             top + offset,
@@ -681,7 +683,7 @@ fn build_scene(objects: &[SceneObject]) -> (Vec<Vertex>, Vec<u32>) {
                 // Material base color replaces the mesh color, so
                 // white really is white; shading gives the 3D look.
                 color: object.tint,
-                normal: (object.rotation * Vec3::from_array(vertex.normal))
+                normal: (object.rotation * (Vec3::from_array(vertex.normal) / object.scale))
                     .normalize_or_zero()
                     .to_array(),
             });
