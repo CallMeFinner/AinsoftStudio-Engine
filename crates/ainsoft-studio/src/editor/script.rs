@@ -12,7 +12,7 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Script · main.aino").size(17.0).strong());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("▶ Run").clicked() {
+                    if ui.button("Run").clicked() {
                         run_check(st);
                     }
                 });
@@ -23,15 +23,6 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
             let lines = st.scene.script.lines().count().max(1);
             let height = (ui.available_height() - 120.0).max(160.0);
             ui.horizontal(|ui| {
-                let numbers: String = (1..=lines).map(|n| format!("{n}\n")).collect();
-                ui.add_sized(
-                    [36.0, height],
-                    egui::Label::new(
-                        RichText::new(numbers)
-                            .font(FontId::monospace(15.0))
-                            .color(theme::MUTED),
-                    ),
-                );
                 ScrollArea::vertical().max_height(height).show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.label(
