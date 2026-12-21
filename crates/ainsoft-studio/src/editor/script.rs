@@ -48,6 +48,8 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
                     ("+ spin", "    cube spin y 90\n"),
                     ("+ wait", "    wait 1\n"),
                     ("+ say", "    say hello\n"),
+                    ("+ jump", "    cube jump 5\n"),
+                    ("+ push", "    cube push right 3\n"),
                 ] {
                     if ui.button(label).clicked() {
                         if !st.scene.script.ends_with('\n') {

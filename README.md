@@ -60,7 +60,15 @@ when play:
     cube spin y 90
     wait 1
     cube move down 2
+
+when tap cube:
+    cube jump 5
+    cube push right 3
 ```
+
+Tap events run during Play when the named object is tapped. `jump`
+sets upward velocity and `push` adds velocity in a direction; both
+act on the physics body, so static objects stay put.
 
 ## Building
 

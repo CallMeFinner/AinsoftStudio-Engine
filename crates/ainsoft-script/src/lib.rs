@@ -7,6 +7,10 @@
 //!     cube spin y 90
 //!     wait 1
 //!     cube move down 2
+//!
+//! when tap cube:
+//!     cube jump 5
+//!     cube push right 3
 //! ```
 //! Object names match scene node names, case-insensitive.
 
@@ -30,6 +34,15 @@ pub enum CommandKind {
         axis: Axis,
         degrees: f32,
     },
+    Jump {
+        object: String,
+        power: f32,
+    },
+    Push {
+        object: String,
+        direction: Direction,
+        amount: f32,
+    },
     Wait {
         seconds: f32,
     },
@@ -46,7 +59,7 @@ pub enum CommandKind {
         value: f32,
         skip: usize,
     },
-    Jump {
+    Skip {
         skip: usize,
     },
 }
@@ -81,7 +94,22 @@ pub enum Direction {
 }
 
 impl Direction {
-    fn vector(self) -> glam::Vec3 {
+    fn parse(text: &str, line: usize) -> Result<Self, ScriptError> {
+        match text {
+            "up" => Ok(Self::Up),
+            "down" => Ok(Self::Down),
+            "left" => Ok(Self::Left),
+            "right" => Ok(Self::Right),
+            "forward" => Ok(Self::Forward),
+            "back" => Ok(Self::Back),
+            other => Err(err(
+                line,
+                format!("unknown direction '{other}'. Use up/down/left/right/forward/back"),
+            )),
+        }
+    }
+
+    pub fn vector(self) -> glam::Vec3 {
         match self {
             Self::Up => glam::Vec3::Y,
             Self::Down => glam::Vec3::NEG_Y,
@@ -311,7 +339,7 @@ fn parse_commands(
             if !else_inner.is_empty() {
                 commands.push(Command {
                     line,
-                    kind: CommandKind::Jump {
+                    kind: CommandKind::Skip {
                         skip: else_inner.len(),
                     },
                 });
@@ -356,27 +384,20 @@ fn parse_simple(line: usize, text: &str) -> Result<Command, ScriptError> {
         [w, ..] if w == "say" => CommandKind::Say {
             text: words[1..].join(" "),
         },
-        [_, verb, direction, amount] if verb == "move" => {
-            let direction = match direction.as_str() {
-                "up" => Direction::Up,
-                "down" => Direction::Down,
-                "left" => Direction::Left,
-                "right" => Direction::Right,
-                "forward" => Direction::Forward,
-                "back" => Direction::Back,
-                other => {
-                    return Err(err(
-                        line,
-                        format!("unknown direction '{other}'. Use up/down/left/right/forward/back"),
-                    ))
-                }
-            };
-            CommandKind::Move {
-                object: words[0].clone(),
-                direction,
-                amount: parse_number(amount, line)?,
-            }
-        }
+        [_, verb, amount] if verb == "jump" => CommandKind::Jump {
+            object: words[0].clone(),
+            power: parse_number(amount, line)?,
+        },
+        [_, verb, direction, amount] if verb == "move" => CommandKind::Move {
+            object: words[0].clone(),
+            direction: Direction::parse(direction, line)?,
+            amount: parse_number(amount, line)?,
+        },
+        [_, verb, direction, amount] if verb == "push" => CommandKind::Push {
+            object: words[0].clone(),
+            direction: Direction::parse(direction, line)?,
+            amount: parse_number(amount, line)?,
+        },
         [_, verb, axis, degrees] if verb == "spin" => {
             let axis = match axis.as_str() {
                 "x" => Axis::X,
@@ -396,7 +417,7 @@ fn parse_simple(line: usize, text: &str) -> Result<Command, ScriptError> {
             } else if verb.starts_with('s') {
                 "did you mean 'spin'?"
             } else {
-                "use move, spin, wait, or say"
+                "use move, spin, jump, push, wait, or say"
             };
             return Err(err(line, format!("unknown command '{verb}', {hint}")));
         }
@@ -421,6 +442,10 @@ pub trait ScriptHost {
     fn object_names(&self) -> Vec<String>;
     fn move_object(&mut self, name: &str, delta: glam::Vec3) -> bool;
     fn rotate_object(&mut self, name: &str, rotation: glam::Quat) -> bool;
+    /// Sets upward velocity to `power` (units/second). False = no object.
+    fn jump_object(&mut self, name: &str, power: f32) -> bool;
+    /// Adds `velocity` (units/second) to the object's velocity.
+    fn push_object(&mut self, name: &str, velocity: glam::Vec3) -> bool;
     fn say(&mut self, text: &str);
 }
 
@@ -480,6 +505,14 @@ impl ScriptHost for SceneHost<'_> {
         node.transform.rotation = rotation * node.transform.rotation;
         true
     }
+    // Preview has no physics world, so jump/push only check the object
+    // exists; Play applies the real velocity.
+    fn jump_object(&mut self, name: &str, _power: f32) -> bool {
+        find_id(self.scene, name).is_some()
+    }
+    fn push_object(&mut self, name: &str, _velocity: glam::Vec3) -> bool {
+        find_id(self.scene, name).is_some()
+    }
     fn say(&mut self, text: &str) {
         self.said.push(text.to_string());
     }
@@ -518,12 +551,31 @@ pub struct Runner {
 
 impl Runner {
     pub fn new(program: &Program) -> Self {
-        let commands = program
+        Self::from_commands(
+            program
+                .blocks
+                .iter()
+                .filter(|block| block.event == Event::Play)
+                .flat_map(|block| block.commands.clone())
+                .collect(),
+        )
+    }
+
+    /// Runner for `when tap <name>:` blocks, or `None` when the script
+    /// has no tap block for that object.
+    pub fn for_tap(program: &Program, object: &str) -> Option<Self> {
+        let commands: Vec<Command> = program
             .blocks
             .iter()
-            .filter(|block| block.event == Event::Play)
+            .filter(|block| {
+                matches!(&block.event, Event::Tap(name) if name.eq_ignore_ascii_case(object))
+            })
             .flat_map(|block| block.commands.clone())
             .collect();
+        (!commands.is_empty()).then(|| Self::from_commands(commands))
+    }
+
+    fn from_commands(commands: Vec<Command>) -> Self {
         Self {
             commands,
             index: 0,
@@ -581,7 +633,7 @@ impl Runner {
                         self.index += skip;
                     }
                 }
-                CommandKind::Jump { skip } => {
+                CommandKind::Skip { skip } => {
                     self.index += skip;
                 }
                 CommandKind::Wait { seconds } => {
@@ -609,6 +661,20 @@ impl Runner {
                         Axis::Z => glam::Quat::from_rotation_z(degrees.to_radians()),
                     };
                     if !host.rotate_object(object, rotation) {
+                        return Err(no_object(command.line, object, host));
+                    }
+                }
+                CommandKind::Jump { object, power } => {
+                    if !host.jump_object(object, *power) {
+                        return Err(no_object(command.line, object, host));
+                    }
+                }
+                CommandKind::Push {
+                    object,
+                    direction,
+                    amount,
+                } => {
+                    if !host.push_object(object, direction.vector() * *amount) {
                         return Err(no_object(command.line, object, host));
                     }
                 }
@@ -648,6 +714,34 @@ mod tests {
         let mut scene = Scene::starter();
         run(&program, &mut scene).unwrap();
         assert!((scene.nodes()[1].transform.position.y - 1.5).abs() < 0.001);
+    }
+
+    #[test]
+    fn tap_block_runs_only_on_tap_with_jump_and_push() {
+        let program = parse(
+            "when play:\n    say start\nwhen tap Cube:\n    cube jump 5\n    cube push right 3\n    say tapped\n",
+        )
+        .unwrap();
+        let mut scene = Scene::starter();
+        let mut host = SceneHost {
+            scene: &mut scene,
+            said: Vec::new(),
+        };
+        let mut play = Runner::new(&program);
+        play.tick(0.0, &mut host).unwrap();
+        assert_eq!(host.said, ["start"]);
+        assert!(Runner::for_tap(&program, "Sphere").is_none());
+        let mut tap = Runner::for_tap(&program, "cube").expect("tap block");
+        tap.tick(0.0, &mut host).unwrap();
+        assert_eq!(host.said, ["start", "tapped"]);
+        assert!(tap.is_done());
+        // Bad direction in push names the line.
+        assert_eq!(
+            parse("when tap cube:\n    cube push sideways 3")
+                .unwrap_err()
+                .line,
+            2
+        );
     }
 
     #[test]

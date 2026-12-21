@@ -611,6 +611,7 @@ impl ApplicationHandler for App {
                                     ((pos.0 - start.0).powi(2) + (pos.1 - start.1).powi(2)).sqrt();
                                 if moved < 24.0 && when.elapsed().as_millis() < 350 {
                                     if let Some(gpu) = self.gpu.as_mut() {
+                                        let previous = gpu.scene.selected();
                                         gpu.scene.tap(
                                             &self.camera,
                                             pos.0 as f32,
@@ -618,10 +619,23 @@ impl ApplicationHandler for App {
                                             width,
                                             height,
                                         );
-                                        self.editor.selected = gpu
+                                        let tapped = gpu
                                             .scene
                                             .selected()
                                             .and_then(|i| self.object_ids.get(i).copied());
+                                        if self.editor.is_editing() {
+                                            self.editor.selected = tapped;
+                                        } else {
+                                            // Play tap = script event, not a
+                                            // selection change.
+                                            gpu.scene.select_index(previous);
+                                            if let Some(name) = tapped
+                                                .and_then(|id| self.editor.scene.node(id))
+                                                .map(|node| node.name.clone())
+                                            {
+                                                self.editor.tap_object(&name);
+                                            }
+                                        }
                                     }
                                 }
                             }

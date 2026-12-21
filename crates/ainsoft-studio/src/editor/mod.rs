@@ -107,6 +107,10 @@ pub(crate) struct EditorState {
     /// never writes to `scene`.
     physics: Option<PhysicsWorld>,
     script_runner: Option<ainsoft_script::Runner>,
+    /// Parsed script for the current Play session; tap events spawn
+    /// extra runners from it.
+    script_program: Option<ainsoft_script::Program>,
+    tap_runners: Vec<ainsoft_script::Runner>,
     /// Set by the Save button; the app clears it after saving.
     pub(crate) save_requested: bool,
     /// Rect (egui points) the 3D scene should be drawn into.
@@ -156,6 +160,8 @@ impl Default for EditorState {
             run: RunState::Stopped,
             physics: None,
             script_runner: None,
+            script_program: None,
+            tap_runners: Vec::new(),
             save_requested: false,
             viewport_rect: egui::Rect::NOTHING,
             ui_rects: Vec::new(),
@@ -217,11 +223,13 @@ impl EditorState {
                 match ainsoft_script::parse(&self.scene.script) {
                     Ok(program) => {
                         self.script_runner = Some(ainsoft_script::Runner::new(&program));
+                        self.script_program = Some(program);
                         self.script_error = false;
                         self.script_console = "playing".to_string();
                     }
                     Err(error) => {
                         self.script_runner = None;
+                        self.script_program = None;
                         self.script_error = true;
                         self.script_console = error.to_string();
                     }
@@ -245,6 +253,8 @@ impl EditorState {
     pub(crate) fn stop(&mut self) {
         self.physics = None;
         self.script_runner = None;
+        self.script_program = None;
+        self.tap_runners.clear();
         self.run = RunState::Stopped;
     }
 
@@ -256,14 +266,41 @@ impl EditorState {
         }
         if let Some(world) = self.physics.as_mut() {
             let steps = world.advance(dt);
+            let dt = steps as f32 * crate::physics::STEP;
+            let mut error = None;
             if let Some(runner) = self.script_runner.as_mut() {
-                if let Err(error) = runner.tick(steps as f32 * crate::physics::STEP, world) {
-                    self.script_error = true;
-                    self.script_console = error.to_string();
+                if let Err(e) = runner.tick(dt, world) {
+                    error = Some(e);
                     self.script_runner = None;
-                } else if let Some(said) = world.said.last() {
-                    self.script_console = said.clone();
                 }
+            }
+            self.tap_runners.retain_mut(|runner| {
+                if error.is_none() {
+                    if let Err(e) = runner.tick(dt, world) {
+                        error = Some(e);
+                    }
+                }
+                !runner.is_done()
+            });
+            if let Some(error) = error {
+                self.script_error = true;
+                self.script_console = error.to_string();
+                self.tap_runners.clear();
+            } else if let Some(said) = world.said.last() {
+                self.script_console = said.clone();
+            }
+        }
+    }
+
+    /// A tap on an object during Play runs its `when tap <name>:`
+    /// block. Capped so fast tapping cannot queue runners forever.
+    pub(crate) fn tap_object(&mut self, name: &str) {
+        if self.run != RunState::Playing || self.tap_runners.len() >= 16 {
+            return;
+        }
+        if let Some(program) = &self.script_program {
+            if let Some(runner) = ainsoft_script::Runner::for_tap(program, name) {
+                self.tap_runners.push(runner);
             }
         }
     }
@@ -592,6 +629,38 @@ mod tests {
         let node = state.scene.node(id).expect("exists").clone();
         assert_eq!(state.display_transform(&node).position.y, 3.0);
         assert_eq!(state.scene, before);
+    }
+
+    #[test]
+    fn tap_during_play_runs_tap_block_and_jumps() {
+        let mut state = EditorState::default();
+        let id = cube_id(&state);
+        state.scene.script =
+            "when play:\n    say start\nwhen tap cube:\n    cube jump 5\n".to_string();
+        state.play();
+        for _ in 0..30 {
+            state.advance_physics(crate::physics::STEP);
+        }
+        let y_before = state
+            .display_transform(&state.scene.node(id).unwrap().clone())
+            .position
+            .y;
+        state.tap_object("Cube");
+        for _ in 0..12 {
+            state.advance_physics(crate::physics::STEP);
+        }
+        let y_after = state
+            .display_transform(&state.scene.node(id).unwrap().clone())
+            .position
+            .y;
+        assert!(
+            y_after > y_before + 0.5,
+            "tap jump: y {y_before} -> {y_after}"
+        );
+        // Scene itself untouched, and taps do nothing while stopped.
+        state.stop();
+        state.tap_object("Cube");
+        assert!(state.tap_runners.is_empty());
     }
 
     #[test]

@@ -265,6 +265,12 @@ impl PhysicsWorld {
             scale: tracked.scale,
         })
     }
+
+    fn body_mut(&mut self, name: &str) -> Option<&mut RigidBody> {
+        let id = *self.names.get(&name.to_ascii_lowercase())?;
+        let handle = self.tracked.get(&id)?.handle;
+        self.bodies.get_mut(handle)
+    }
 }
 
 impl ainsoft_script::ScriptHost for PhysicsWorld {
@@ -310,6 +316,30 @@ impl ainsoft_script::ScriptHost for PhysicsWorld {
             true,
         );
         body.set_angvel(PhysVec3::ZERO, true);
+        true
+    }
+
+    fn jump_object(&mut self, name: &str, power: f32) -> bool {
+        let Some(body) = self.body_mut(name) else {
+            return false;
+        };
+        // Clamp so a typo like `jump 500` cannot launch the body away.
+        let velocity = body.linvel();
+        body.set_linvel(
+            PhysVec3::new(velocity.x, power.clamp(0.0, 50.0), velocity.z),
+            true,
+        );
+        true
+    }
+
+    fn push_object(&mut self, name: &str, velocity: glam::Vec3) -> bool {
+        let Some(body) = self.body_mut(name) else {
+            return false;
+        };
+        // Impulse = velocity change x mass, so `push right 3` feels the
+        // same on a heavy cube as on a light one. Fixed bodies ignore it.
+        let change = velocity.clamp_length_max(50.0);
+        body.apply_impulse(to_phys_vec(change) * body.mass(), true);
         true
     }
 
@@ -486,6 +516,22 @@ mod tests {
         let world = PhysicsWorld::from_scene(&scene);
         assert!(world.transform(cube).is_none());
     }
+    #[test]
+    fn script_jump_and_push_change_velocity() {
+        use ainsoft_script::ScriptHost;
+        let (scene, cube) = scene_with_cube(Transform::from_position(Vec3::new(0.0, 0.5, 0.0)));
+        let mut world = PhysicsWorld::from_scene(&scene);
+        assert!(world.jump_object("Cube", 5.0));
+        assert!(world.push_object("cube", Vec3::new(3.0, 0.0, 0.0)));
+        assert!(!world.jump_object("Ghost", 5.0));
+        for _ in 0..12 {
+            world.step();
+        }
+        let position = world.transform(cube).unwrap().position;
+        assert!(position.y > 1.0, "cube did not jump, y={}", position.y);
+        assert!(position.x > 0.3, "cube was not pushed, x={}", position.x);
+    }
+
     #[test]
     fn tilted_cube_starting_inside_ground_is_not_launched() {
         let mut scene = Scene::starter();
