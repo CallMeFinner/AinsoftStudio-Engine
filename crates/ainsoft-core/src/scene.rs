@@ -7,7 +7,7 @@ use crate::{Material, Transform};
 
 /// Bump when the JSON layout changes; loaders reject newer versions
 /// instead of silently misreading them.
-pub const SCENE_FORMAT_VERSION: u32 = 2;
+pub const SCENE_FORMAT_VERSION: u32 = 3;
 
 /// Stable node handle. Ids are never reused inside one scene, so a
 /// stale selection in the editor cannot point at a different node.
@@ -25,6 +25,68 @@ pub enum NodeKind {
     Cylinder,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BodyType {
+    Static,
+    #[default]
+    Dynamic,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PhysicsSettings {
+    #[serde(default)]
+    pub body_type: BodyType,
+    #[serde(default = "default_mass")]
+    pub mass: f32,
+    #[serde(default)]
+    pub restitution: f32,
+    #[serde(default = "default_friction")]
+    pub friction: f32,
+}
+
+fn default_mass() -> f32 {
+    1.0
+}
+
+fn default_friction() -> f32 {
+    0.5
+}
+
+impl Default for PhysicsSettings {
+    fn default() -> Self {
+        Self {
+            body_type: BodyType::Dynamic,
+            mass: 1.0,
+            restitution: 0.0,
+            friction: 0.5,
+        }
+    }
+}
+
+impl PhysicsSettings {
+    pub fn sanitized(mut self) -> Self {
+        if !self.mass.is_finite() {
+            self.mass = 1.0;
+        }
+        self.mass = self.mass.clamp(0.01, 1000.0);
+        self.restitution = if self.restitution.is_finite() {
+            self.restitution.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        self.friction = if self.friction.is_finite() {
+            self.friction.clamp(0.0, 1.0)
+        } else {
+            0.5
+        };
+        self
+    }
+}
+
+fn default_gravity() -> f32 {
+    -9.81
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Node {
     pub id: NodeId,
@@ -34,6 +96,8 @@ pub struct Node {
     pub parent: Option<NodeId>,
     pub transform: Transform,
     pub material: Material,
+    #[serde(default)]
+    pub physics: PhysicsSettings,
     pub visible: bool,
 }
 
@@ -41,6 +105,8 @@ pub struct Node {
 pub struct Scene {
     pub format_version: u32,
     pub name: String,
+    #[serde(default = "default_gravity")]
+    pub gravity: f32,
     nodes: Vec<Node>,
     next_id: u64,
 }
@@ -50,6 +116,7 @@ impl Scene {
         Self {
             format_version: SCENE_FORMAT_VERSION,
             name: name.into(),
+            gravity: -9.81,
             nodes: Vec::new(),
             next_id: 1,
         }
@@ -105,6 +172,14 @@ impl Scene {
             parent,
             transform,
             material: Material::default(),
+            physics: PhysicsSettings {
+                body_type: if kind == NodeKind::Ground {
+                    BodyType::Static
+                } else {
+                    BodyType::Dynamic
+                },
+                ..PhysicsSettings::default()
+            },
             visible: true,
         });
         id
@@ -183,8 +258,8 @@ impl Scene {
                     NodeKind::Cube
                 };
             }
-            scene.format_version = SCENE_FORMAT_VERSION;
         }
+        scene.format_version = SCENE_FORMAT_VERSION;
         scene.validate()?;
         Ok(scene)
     }
@@ -228,7 +303,22 @@ impl Scene {
             if !node.transform.position.is_finite() {
                 node.transform.position = glam::Vec3::ZERO;
             }
+            node.physics = node.physics.sanitized();
+            match node.kind {
+                NodeKind::Sphere => {
+                    let s = node.transform.scale.x;
+                    node.transform.scale = glam::Vec3::splat(s);
+                }
+                NodeKind::Cylinder => {
+                    node.transform.scale.z = node.transform.scale.x;
+                }
+                _ => {}
+            }
         }
+        if !self.gravity.is_finite() {
+            self.gravity = -9.81;
+        }
+        self.gravity = self.gravity.clamp(-100.0, 100.0);
         // A parent cycle leaves nodes unreachable from the root list.
         // Following parents from any node must end within `len` steps.
         let parents: HashMap<NodeId, Option<NodeId>> = self

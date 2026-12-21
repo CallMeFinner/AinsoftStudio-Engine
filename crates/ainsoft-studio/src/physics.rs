@@ -11,7 +11,7 @@
 
 use std::collections::HashMap;
 
-use ainsoft_core::{glam, NodeId, NodeKind, Scene, Transform};
+use ainsoft_core::{glam, BodyType, NodeId, NodeKind, Scene, Transform};
 use rapier3d::glamx::{Pose3, Quat as PhysQuat, Vec3 as PhysVec3};
 use rapier3d::prelude::*;
 
@@ -82,10 +82,8 @@ pub struct PhysicsWorld {
 }
 
 impl PhysicsWorld {
-    /// Phase 1 mapping: `Ground` becomes a static slab whose top face is
-    /// at the node's Y; `Cube` becomes a dynamic box. Other kinds and
-    /// parented nodes have no body yet (Phase 2), so `transform` returns
-    /// `None` for them and the renderer keeps their editor transform.
+    /// Ground is a static slab (top at node Y); other root nodes get
+    /// colliders matching their mesh. Parented nodes have no body yet.
     pub fn from_scene(scene: &Scene) -> Self {
         let mut world = Self {
             pipeline: PhysicsPipeline::new(),
@@ -102,7 +100,7 @@ impl PhysicsWorld {
             multibody_joints: MultibodyJointSet::new(),
             soft_bodies: SoftBodySet::new(),
             ccd: CCDSolver::new(),
-            gravity: PhysVec3::new(0.0, -9.81, 0.0),
+            gravity: PhysVec3::new(0.0, scene.gravity, 0.0),
             tracked: HashMap::new(),
             accumulator: 0.0,
         };
@@ -116,49 +114,41 @@ impl PhysicsWorld {
                 to_phys_vec(t.position),
                 to_phys_quat(safe_rotation(t.rotation)),
             );
-            match node.kind {
-                NodeKind::Ground => {
-                    let body = world.bodies.insert(RigidBodyBuilder::fixed().pose(pose));
-                    // Slab hangs below the origin so its top face sits at
-                    // the node's Y, whatever the thickness.
-                    let slab = ColliderBuilder::cuboid(
-                        GROUND_HALF_EXTENT,
-                        GROUND_HALF_THICKNESS,
-                        GROUND_HALF_EXTENT,
-                    )
-                    .translation(PhysVec3::new(
-                        0.0,
-                        -GROUND_HALF_THICKNESS,
-                        0.0,
-                    ));
-                    world
-                        .colliders
-                        .insert_with_parent(slab, body, &mut world.bodies);
-                    world.tracked.insert(
-                        node.id,
-                        Tracked {
-                            handle: body,
-                            scale: t.scale,
-                        },
-                    );
-                }
+            let settings = node.physics.sanitized();
+            let dynamic = settings.body_type == BodyType::Dynamic && node.kind != NodeKind::Ground;
+            let builder = if dynamic {
+                RigidBodyBuilder::dynamic()
+            } else {
+                RigidBodyBuilder::fixed()
+            };
+            let body = world.bodies.insert(builder.pose(pose));
+            let shape = match node.kind {
+                NodeKind::Ground => ColliderBuilder::cuboid(
+                    GROUND_HALF_EXTENT,
+                    GROUND_HALF_THICKNESS,
+                    GROUND_HALF_EXTENT,
+                )
+                .translation(PhysVec3::new(0.0, -GROUND_HALF_THICKNESS, 0.0)),
                 NodeKind::Cube => {
-                    let body = world.bodies.insert(RigidBodyBuilder::dynamic().pose(pose));
                     let half = t.scale * 0.5;
-                    let shape = ColliderBuilder::cuboid(half.x, half.y, half.z);
-                    world
-                        .colliders
-                        .insert_with_parent(shape, body, &mut world.bodies);
-                    world.tracked.insert(
-                        node.id,
-                        Tracked {
-                            handle: body,
-                            scale: t.scale,
-                        },
-                    );
+                    ColliderBuilder::cuboid(half.x, half.y, half.z)
                 }
-                NodeKind::Sphere | NodeKind::Cylinder => {}
+                NodeKind::Sphere => ColliderBuilder::ball(0.5 * t.scale.x),
+                NodeKind::Cylinder => ColliderBuilder::cylinder(0.5 * t.scale.y, 0.4 * t.scale.x),
             }
+            .restitution(settings.restitution)
+            .friction(settings.friction)
+            .density(if dynamic { settings.mass } else { 1.0 });
+            world
+                .colliders
+                .insert_with_parent(shape, body, &mut world.bodies);
+            world.tracked.insert(
+                node.id,
+                Tracked {
+                    handle: body,
+                    scale: t.scale,
+                },
+            );
         }
         world
     }
@@ -296,7 +286,7 @@ mod tests {
     }
 
     #[test]
-    fn nodes_without_a_body_return_none() {
+    fn sphere_has_a_body_and_unknown_id_returns_none() {
         let scene = Scene::starter();
         let sphere = scene
             .nodes()
@@ -305,7 +295,48 @@ mod tests {
             .map(|n| n.id)
             .expect("starter has a sphere");
         let world = PhysicsWorld::from_scene(&scene);
-        assert!(world.transform(sphere).is_none());
+        assert!(world.transform(sphere).is_some());
         assert!(world.transform(NodeId(9999)).is_none());
+    }
+
+    #[test]
+    fn sphere_and_cylinder_land_on_ground() {
+        let mut scene = Scene::starter();
+        for node in scene.nodes().to_vec() {
+            if node.kind != NodeKind::Ground {
+                scene.node_mut(node.id).unwrap().transform.position.y = 3.0;
+            }
+        }
+        let mut world = PhysicsWorld::from_scene(&scene);
+        for _ in 0..240 {
+            world.step();
+        }
+        for node in scene.nodes() {
+            if node.kind == NodeKind::Sphere || node.kind == NodeKind::Cylinder {
+                let y = world.transform(node.id).unwrap().position.y;
+                assert!((y - 0.5).abs() < 0.05, "{:?} y={y}", node.kind);
+            }
+        }
+    }
+
+    #[test]
+    fn static_and_zero_gravity_do_not_fall() {
+        let mut scene = Scene::starter();
+        let cube = scene.nodes()[1].id;
+        scene.node_mut(cube).unwrap().transform.position.y = 3.0;
+        scene.node_mut(cube).unwrap().physics.body_type = BodyType::Static;
+        let mut world = PhysicsWorld::from_scene(&scene);
+        for _ in 0..120 {
+            world.step();
+        }
+        assert!((world.transform(cube).unwrap().position.y - 3.0).abs() < 0.01);
+
+        scene.node_mut(cube).unwrap().physics.body_type = BodyType::Dynamic;
+        scene.gravity = 0.0;
+        let mut world = PhysicsWorld::from_scene(&scene);
+        for _ in 0..120 {
+            world.step();
+        }
+        assert!((world.transform(cube).unwrap().position.y - 3.0).abs() < 0.01);
     }
 }
