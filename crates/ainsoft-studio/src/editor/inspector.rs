@@ -121,8 +121,17 @@ fn content(ui: &mut egui::Ui, st: &mut EditorState) {
                 }
 
                 // Rotation is stored as a quaternion; edit it as YXZ euler degrees.
-                let (ey, ex, ez) = shown.rotation.to_euler(EulerRot::YXZ);
-                let mut rotation = [ex.to_degrees(), ey.to_degrees(), ez.to_degrees()];
+                let mut rotation = match st.rotation_cache {
+                    Some((cached, quat, angles))
+                        if cached == id && quat.abs_diff_eq(shown.rotation, 1e-5) =>
+                    {
+                        angles
+                    }
+                    _ => {
+                        let (ey, ex, ez) = shown.rotation.to_euler(EulerRot::YXZ);
+                        [ex.to_degrees(), ey.to_degrees(), ez.to_degrees()]
+                    }
+                };
                 if widgets::vec3_row(ui, "Rotation", &mut rotation, 0.5, None) && editing {
                     node.transform.rotation = Quat::from_euler(
                         EulerRot::YXZ,
@@ -130,6 +139,7 @@ fn content(ui: &mut egui::Ui, st: &mut EditorState) {
                         rotation[0].to_radians(),
                         rotation[2].to_radians(),
                     );
+                    st.rotation_cache = Some((id, node.transform.rotation, rotation));
                 }
 
                 let mut scale = shown.scale.to_array();
