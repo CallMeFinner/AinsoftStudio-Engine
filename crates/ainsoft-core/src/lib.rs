@@ -11,5 +11,6 @@ pub mod transform;
 /// version the scene types are built with.
 pub use glam;
 pub use material::Material;
+pub use scene::{clamp_position, MAX_COORDINATE};
 pub use scene::{BodyType, Node, NodeId, NodeKind, PhysicsSettings, Scene, SCENE_FORMAT_VERSION};
 pub use transform::Transform;
