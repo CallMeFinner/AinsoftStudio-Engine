@@ -84,7 +84,7 @@ impl PhysicsSettings {
 }
 
 fn default_script() -> String {
-    "when play:\n    say hello\n".to_string()
+    "on start:\n    say hello\n".to_string()
 }
 
 fn default_gravity() -> f32 {
@@ -103,6 +103,8 @@ pub struct Node {
     #[serde(default)]
     pub physics: PhysicsSettings,
     pub visible: bool,
+    #[serde(default)]
+    pub script: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -188,6 +190,7 @@ impl Scene {
                 ..PhysicsSettings::default()
             },
             visible: true,
+            script: String::new(),
         });
         id
     }
