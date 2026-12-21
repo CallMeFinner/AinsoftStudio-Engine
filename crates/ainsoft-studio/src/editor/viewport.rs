@@ -33,9 +33,15 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
                 project([0.0, 1.0, 0.0]),
                 project([0.0, 0.0, 1.0]),
             ];
-            axes_gizmo(ui.painter(), rect.left_top() + vec2(82.0, 72.0), dirs);
+            if !st.fullscreen {
+                axes_gizmo(ui.painter(), rect.left_top() + vec2(82.0, 72.0), dirs);
+            }
 
             st.ui_rects.clear();
+            if st.fullscreen {
+                fullscreen_button(&ctx, st, pos2(rect.right() - 16.0, rect.bottom() - 16.0));
+                return;
+            }
             let bar = tool_bar(&ctx, st, pos2(rect.center().x, rect.top() + 24.0));
             // Persp is ~140 wide. If the viewport is too narrow to fit it
             // beside the tool bar, put it under the bar, not on top of it.
@@ -167,16 +173,27 @@ fn fullscreen_button(ctx: &egui::Context, st: &mut EditorState, pos: Pos2) {
         .fixed_pos(pos)
         .pivot(Align2::RIGHT_BOTTOM)
         .show(ctx, |ui| {
-            if widgets::icon_button(
-                ui,
-                Icon::Expand,
-                vec2(48.0, 44.0),
-                widgets::Tone::Plain,
-                st.fullscreen,
-                true,
-            )
-            .clicked()
-            {
+            // Icon only, no background plate.
+            let (rect, resp) = ui.allocate_exact_size(vec2(48.0, 44.0), egui::Sense::click());
+            let press = ui
+                .ctx()
+                .animate_value_with_time(
+                    Id::unique("fullscreen_press"),
+                    if resp.is_pointer_button_down_on() {
+                        1.0
+                    } else {
+                        0.0
+                    },
+                    0.08,
+                )
+                .clamp(0.0, 1.0);
+            Icon::Expand.paint(
+                ui.painter(),
+                rect.center(),
+                26.0 * (1.0 - 0.12 * press),
+                theme::TEXT,
+            );
+            if resp.clicked() {
                 st.toggle_fullscreen();
             }
         });
