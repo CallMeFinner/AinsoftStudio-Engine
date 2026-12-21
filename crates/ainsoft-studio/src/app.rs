@@ -97,7 +97,8 @@ impl App {
         };
 
         let now = Instant::now();
-        self.fps.tick(now.duration_since(self.last_frame));
+        let frame_dt = now.duration_since(self.last_frame);
+        self.fps.tick(frame_dt);
         self.last_frame = now;
 
         let window_size = window.inner_size();
@@ -151,6 +152,13 @@ impl App {
                 checker::show(ctx, &info);
             }
         });
+        // Physics runs after the UI pass so a Play press this frame already
+        // counts; only `Playing` feeds time in (Pause adds none).
+        self.editor.advance_physics(frame_dt.as_secs_f32());
+        if !self.editor.is_editing() {
+            // A drag that began before Play must not keep editing.
+            self.gizmo_drag = None;
+        }
         if std::mem::take(&mut self.editor.save_requested) {
             match &self.scene_path {
                 Some(path) => self.editor.save_scene_file(path),
@@ -175,12 +183,13 @@ impl App {
                 ),
                 _ => (ObjectKind::Cube, ainsoft_core::glam::Vec3::splat(0.5)),
             };
+            let transform = self.editor.display_transform(node);
             objects.push(SceneObject {
                 kind,
-                center: node.transform.position,
+                center: transform.position,
                 half,
-                rotation: node.transform.rotation,
-                scale: node.transform.scale,
+                rotation: transform.rotation,
+                scale: transform.scale,
                 tint: [
                     node.material.base_color[0].powf(2.2),
                     node.material.base_color[1].powf(2.2),
@@ -424,7 +433,7 @@ impl ApplicationHandler for App {
                             self.touch_start.clear();
                         }
                         // Grab a gizmo arrow before orbiting.
-                        if self.touches.len() == 1 {
+                        if self.touches.len() == 1 && self.editor.is_editing() {
                             if let Some(gpu) = self.gpu.as_ref() {
                                 if let Some(axis) = gpu.scene.gizmo_grab(
                                     &self.camera,

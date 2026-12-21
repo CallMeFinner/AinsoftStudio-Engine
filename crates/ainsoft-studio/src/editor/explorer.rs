@@ -132,6 +132,9 @@ fn explorer_tab(ui: &mut egui::Ui, st: &mut EditorState) {
                 }
             }
             Act::Delete(id) => {
+                if !st.is_editing() {
+                    continue;
+                }
                 st.scene.remove_node(id);
                 if st.selected.is_some_and(|s| st.scene.node(s).is_none()) {
                     st.selected = None;

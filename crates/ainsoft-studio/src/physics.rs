@@ -1,0 +1,311 @@
+//! Play-mode physics (Phase 1).
+//!
+//! The editor `Scene` is never touched while playing: `from_scene`
+//! copies what physics needs into a private Rapier world, `step`
+//! advances that world, and `transform` reports where a node is now.
+//! Stop drops the world, so the scene is exactly as it was before Play.
+//!
+//! Rapier builds on glam 0.33 (through glamx) while the engine is on
+//! glam 0.34, so the two never share a type. Every value crosses the
+//! boundary as a plain `[f32; N]` array (`to_array` / `from_array`).
+
+use std::collections::HashMap;
+
+use ainsoft_core::{glam, NodeId, NodeKind, Scene, Transform};
+use rapier3d::glamx::{Pose3, Quat as PhysQuat, Vec3 as PhysVec3};
+use rapier3d::prelude::*;
+
+/// Fixed simulation step: 60 Hz, independent of the render frame rate.
+pub const STEP: f32 = 1.0 / 60.0;
+
+/// Longest stretch of simulated time one frame may owe. A hitch (app
+/// backgrounded, slow frame) must not trigger a catch-up spiral, so
+/// anything beyond this is discarded.
+pub const MAX_ACCUMULATED: f32 = 5.0 * STEP;
+
+/// Half the side of the ground slab on X and Z. Big enough that nothing
+/// in an editor scene walks off it; the grid is only visual.
+const GROUND_HALF_EXTENT: f32 = 500.0;
+const GROUND_HALF_THICKNESS: f32 = 0.5;
+
+fn to_phys_vec(v: glam::Vec3) -> PhysVec3 {
+    PhysVec3::from_array(v.to_array())
+}
+
+fn to_phys_quat(q: glam::Quat) -> PhysQuat {
+    PhysQuat::from_array(q.to_array())
+}
+
+fn from_phys_vec(v: PhysVec3) -> glam::Vec3 {
+    glam::Vec3::from_array(v.to_array())
+}
+
+fn from_phys_quat(q: PhysQuat) -> glam::Quat {
+    glam::Quat::from_array(q.to_array())
+}
+
+/// Unit quaternion for Rapier even if the scene holds a NaN or
+/// unnormalized rotation (same repair `Transform::to_matrix` applies).
+fn safe_rotation(q: glam::Quat) -> glam::Quat {
+    if q.is_normalized() {
+        q
+    } else if q.is_finite() && q.length_squared() > 1e-12 {
+        q.normalize()
+    } else {
+        glam::Quat::IDENTITY
+    }
+}
+
+struct Tracked {
+    handle: RigidBodyHandle,
+    /// Scale is not simulated; it is carried through so `transform`
+    /// returns a complete `Transform` the renderer can use as is.
+    scale: glam::Vec3,
+}
+
+/// A private Rapier world built from one `Scene` snapshot.
+pub struct PhysicsWorld {
+    pipeline: PhysicsPipeline,
+    params: IntegrationParameters,
+    islands: IslandManager,
+    broad_phase: BroadPhaseBvh,
+    narrow_phase: NarrowPhase,
+    bodies: RigidBodySet,
+    colliders: ColliderSet,
+    impulse_joints: ImpulseJointSet,
+    multibody_joints: MultibodyJointSet,
+    soft_bodies: SoftBodySet,
+    ccd: CCDSolver,
+    gravity: PhysVec3,
+    tracked: HashMap<NodeId, Tracked>,
+    accumulator: f32,
+}
+
+impl PhysicsWorld {
+    /// Phase 1 mapping: `Ground` becomes a static slab whose top face is
+    /// at the node's Y; `Cube` becomes a dynamic box. Other kinds and
+    /// parented nodes have no body yet (Phase 2), so `transform` returns
+    /// `None` for them and the renderer keeps their editor transform.
+    pub fn from_scene(scene: &Scene) -> Self {
+        let mut world = Self {
+            pipeline: PhysicsPipeline::new(),
+            params: IntegrationParameters {
+                dt: STEP,
+                ..IntegrationParameters::default()
+            },
+            islands: IslandManager::new(),
+            broad_phase: BroadPhaseBvh::new(),
+            narrow_phase: NarrowPhase::new(),
+            bodies: RigidBodySet::new(),
+            colliders: ColliderSet::new(),
+            impulse_joints: ImpulseJointSet::new(),
+            multibody_joints: MultibodyJointSet::new(),
+            soft_bodies: SoftBodySet::new(),
+            ccd: CCDSolver::new(),
+            gravity: PhysVec3::new(0.0, -9.81, 0.0),
+            tracked: HashMap::new(),
+            accumulator: 0.0,
+        };
+
+        for node in scene.nodes() {
+            if node.parent.is_some() {
+                continue;
+            }
+            let t = node.transform;
+            let pose = Pose3::from_parts(
+                to_phys_vec(t.position),
+                to_phys_quat(safe_rotation(t.rotation)),
+            );
+            match node.kind {
+                NodeKind::Ground => {
+                    let body = world.bodies.insert(RigidBodyBuilder::fixed().pose(pose));
+                    // Slab hangs below the origin so its top face sits at
+                    // the node's Y, whatever the thickness.
+                    let slab = ColliderBuilder::cuboid(
+                        GROUND_HALF_EXTENT,
+                        GROUND_HALF_THICKNESS,
+                        GROUND_HALF_EXTENT,
+                    )
+                    .translation(PhysVec3::new(
+                        0.0,
+                        -GROUND_HALF_THICKNESS,
+                        0.0,
+                    ));
+                    world
+                        .colliders
+                        .insert_with_parent(slab, body, &mut world.bodies);
+                    world.tracked.insert(
+                        node.id,
+                        Tracked {
+                            handle: body,
+                            scale: t.scale,
+                        },
+                    );
+                }
+                NodeKind::Cube => {
+                    let body = world.bodies.insert(RigidBodyBuilder::dynamic().pose(pose));
+                    let half = t.scale * 0.5;
+                    let shape = ColliderBuilder::cuboid(half.x, half.y, half.z);
+                    world
+                        .colliders
+                        .insert_with_parent(shape, body, &mut world.bodies);
+                    world.tracked.insert(
+                        node.id,
+                        Tracked {
+                            handle: body,
+                            scale: t.scale,
+                        },
+                    );
+                }
+                NodeKind::Sphere | NodeKind::Cylinder => {}
+            }
+        }
+        world
+    }
+
+    /// Runs one fixed step.
+    pub fn step(&mut self) {
+        self.pipeline.step(
+            self.gravity,
+            &self.params,
+            &mut self.islands,
+            &mut self.broad_phase,
+            &mut self.narrow_phase,
+            &mut self.bodies,
+            &mut self.colliders,
+            &mut self.impulse_joints,
+            &mut self.multibody_joints,
+            &mut self.soft_bodies,
+            &mut self.ccd,
+            &(),
+            &(),
+        );
+    }
+
+    /// Feeds one frame's elapsed time in and runs as many fixed steps as
+    /// it covers. The accumulator is capped at `MAX_ACCUMULATED` (excess
+    /// discarded). While paused, simply do not call this: no time is
+    /// added, so Resume continues without a catch-up burst.
+    /// Returns the number of steps run.
+    pub fn advance(&mut self, dt: f32) -> u32 {
+        if !dt.is_finite() || dt <= 0.0 {
+            return 0;
+        }
+        self.accumulator = (self.accumulator + dt).min(MAX_ACCUMULATED);
+        let mut steps = 0;
+        while self.accumulator >= STEP {
+            self.step();
+            self.accumulator -= STEP;
+            steps += 1;
+        }
+        steps
+    }
+
+    /// Current simulated transform of `id`, or `None` if it has no body.
+    pub fn transform(&self, id: NodeId) -> Option<Transform> {
+        let tracked = self.tracked.get(&id)?;
+        let pose = self.bodies.get(tracked.handle)?.position();
+        Some(Transform {
+            position: from_phys_vec(pose.translation),
+            rotation: from_phys_quat(pose.rotation),
+            scale: tracked.scale,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use glam::{Quat, Vec3};
+
+    fn assert_near(a: Vec3, b: Vec3) {
+        assert!((a - b).length() < 1e-5, "{a:?} != {b:?}");
+    }
+
+    fn scene_with_cube(transform: Transform) -> (Scene, NodeId) {
+        let mut scene = Scene::new("Test");
+        scene.add_node_kind("Ground", NodeKind::Ground, None, Transform::default());
+        let cube = scene.add_node_kind("Cube", NodeKind::Cube, None, transform);
+        (scene, cube)
+    }
+
+    /// Gate 1: what goes in is what comes out before any step, with
+    /// distinct X/Y/Z so a swapped or mirrored axis cannot hide.
+    #[test]
+    fn round_trip_before_step_keeps_transform() {
+        let original = Transform {
+            position: Vec3::new(1.25, 3.5, -2.75),
+            rotation: Quat::from_euler(glam::EulerRot::YXZ, 0.4, 0.3, 0.2),
+            scale: Vec3::new(1.0, 2.0, 3.0),
+        };
+        let (scene, cube) = scene_with_cube(original);
+        let world = PhysicsWorld::from_scene(&scene);
+        let out = world.transform(cube).expect("cube has a body");
+
+        assert_near(out.position, original.position);
+        assert_near(out.scale, original.scale);
+        assert!(
+            out.rotation.dot(original.rotation).abs() > 1.0 - 1e-6,
+            "{:?} != {:?}",
+            out.rotation,
+            original.rotation
+        );
+    }
+
+    /// Gate 2: 120 steps (2 s) from y=3 lands the cube on the ground
+    /// (center y ~ 0.5) and the editor scene is byte-for-byte unchanged.
+    #[test]
+    fn cube_falls_and_lands_without_touching_scene() {
+        let (scene, cube) = scene_with_cube(Transform::from_position(Vec3::new(0.0, 3.0, 0.0)));
+        let before = scene.to_json().expect("serialize");
+
+        let mut world = PhysicsWorld::from_scene(&scene);
+        for _ in 0..120 {
+            world.step();
+        }
+        let y = world.transform(cube).expect("cube has a body").position.y;
+        assert!((y - 0.5).abs() < 0.02, "cube settled at y={y}");
+        assert_eq!(scene.to_json().expect("serialize"), before);
+    }
+
+    #[test]
+    fn advance_caps_accumulator_and_discards_excess() {
+        let (scene, _) = scene_with_cube(Transform::from_position(Vec3::new(0.0, 3.0, 0.0)));
+        let mut world = PhysicsWorld::from_scene(&scene);
+        // A 2 s hitch owes 120 steps but may only run the cap.
+        assert_eq!(world.advance(2.0), 5);
+        // Nothing carried over: a tiny next frame runs nothing.
+        assert_eq!(world.advance(STEP * 0.25), 0);
+    }
+
+    #[test]
+    fn advance_accumulates_fractional_time() {
+        let (scene, _) = scene_with_cube(Transform::default());
+        let mut world = PhysicsWorld::from_scene(&scene);
+        assert_eq!(world.advance(STEP * 0.6), 0);
+        assert_eq!(world.advance(STEP * 0.6), 1);
+    }
+
+    #[test]
+    fn advance_ignores_bad_dt() {
+        let (scene, _) = scene_with_cube(Transform::default());
+        let mut world = PhysicsWorld::from_scene(&scene);
+        for dt in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+            assert_eq!(world.advance(dt), 0);
+        }
+    }
+
+    #[test]
+    fn nodes_without_a_body_return_none() {
+        let scene = Scene::starter();
+        let sphere = scene
+            .nodes()
+            .iter()
+            .find(|n| n.kind == NodeKind::Sphere)
+            .map(|n| n.id)
+            .expect("starter has a sphere");
+        let world = PhysicsWorld::from_scene(&scene);
+        assert!(world.transform(sphere).is_none());
+        assert!(world.transform(NodeId(9999)).is_none());
+    }
+}
