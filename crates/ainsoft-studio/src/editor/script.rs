@@ -19,6 +19,7 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
             });
             ui.add_space(8.0);
 
+            let editing = st.is_editing();
             let lines = st.scene.script.lines().count().max(1);
             let height = (ui.available_height() - 120.0).max(160.0);
             ui.horizontal(|ui| {
@@ -32,12 +33,22 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
                     ),
                 );
                 ScrollArea::vertical().max_height(height).show(ui, |ui| {
-                    ui.add_sized(
-                        [ui.available_width(), height],
-                        TextEdit::multiline(&mut st.scene.script)
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(
+                                (1..=lines).map(|n| format!("{n}\n")).collect::<String>(),
+                            )
                             .font(FontId::monospace(15.0))
-                            .desired_width(f32::INFINITY),
-                    );
+                            .color(theme::MUTED),
+                        );
+                        ui.add_sized(
+                            [ui.available_width(), height],
+                            TextEdit::multiline(&mut st.scene.script)
+                                .font(FontId::monospace(15.0))
+                                .desired_width(f32::INFINITY)
+                                .interactive(editing),
+                        );
+                    });
                 });
             });
 
@@ -82,8 +93,14 @@ fn run_check(st: &mut EditorState) {
             match ainsoft_script::run(&program, &mut preview) {
                 Ok(waited) => {
                     st.script_error = false;
-                    st.script_console =
-                        format!("ok, {} block(s), wait {waited:.1}s", program.blocks.len());
+                    st.script_console = format!(
+                        "ok, {} play block(s), wait {waited:.1}s",
+                        program
+                            .blocks
+                            .iter()
+                            .filter(|b| b.event == ainsoft_script::Event::Play)
+                            .count()
+                    );
                 }
                 Err(error) => {
                     st.script_error = true;
