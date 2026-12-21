@@ -59,13 +59,7 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
                         // + beside X: make a new world file.
                         if ui.button("+").clicked() {
                             st.left_tab = LeftTab::Files;
-                            let n = st
-                                .project_files
-                                .iter()
-                                .filter(|f| f.ends_with(".world"))
-                                .count()
-                                + 1;
-                            st.project_files.push(format!("World{n}.world"));
+                            st.add_world();
                         }
                     });
                 });
@@ -155,7 +149,9 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
                                     ui.add_space(36.0);
                                     ui.label(RichText::new(*badge).color(theme::ACCENT).size(13.0));
                                     ui.label(RichText::new(&file).color(theme::TEXT));
-                                    let protected = file == "Main.world" || file == "main.aino";
+                                    let protected = file == "Main.world"
+                                        || file == "main.aino"
+                                        || file == st.current_world;
                                     if !protected
                                         && ui
                                             .with_layout(
@@ -174,7 +170,7 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
                             }
                         }
                         if let Some(file) = remove {
-                            st.project_files.retain(|f| f != &file);
+                            st.remove_file(&file);
                         }
                     }
                 }
@@ -190,10 +186,11 @@ fn explorer_tab(ui: &mut egui::Ui, st: &mut EditorState) {
     ui.add_space(12.0);
     ui.horizontal(|ui| {
         ui.add_space(12.0);
-        let _ = ui.button("Multi");
+        // Multi-select is not built yet.
+        ui.add_enabled(false, egui::Button::new("Multi"));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.add_space(12.0);
-            let _ = ui.button("+");
+            ui.add_enabled(false, egui::Button::new("+"));
             // Minimize icon next to fullscreen: second click exits
             // fullscreen; otherwise it hides the panel.
             if widgets::icon_button(
@@ -257,18 +254,15 @@ fn explorer_tab(ui: &mut egui::Ui, st: &mut EditorState) {
                 st.toggle_visible(id);
             }
         }
-        if widgets::icon_button(
+        // Node locking is not built yet.
+        widgets::icon_button(
             ui,
             Icon::Lock,
             vec2(38.0, 38.0),
             widgets::Tone::Plain,
-            st.explorer_locked,
-            true,
-        )
-        .clicked()
-        {
-            st.explorer_locked = !st.explorer_locked;
-        }
+            false,
+            false,
+        );
         if widgets::icon_button(
             ui,
             Icon::Trash,
