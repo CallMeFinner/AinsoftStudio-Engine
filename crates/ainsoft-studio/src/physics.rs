@@ -9,7 +9,7 @@
 //! glam 0.34, so the two never share a type. Every value crosses the
 //! boundary as a plain `[f32; N]` array (`to_array` / `from_array`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use ainsoft_core::{glam, BodyType, NodeId, NodeKind, Scene, Transform};
 use rapier3d::glamx::{Pose3, Quat as PhysQuat, Vec3 as PhysVec3};
@@ -147,6 +147,12 @@ pub struct PhysicsWorld {
     ground: Option<NodeId>,
     kinds: HashMap<NodeId, NodeKind>,
     accumulator: f32,
+    /// Node name behind each collider (the ground is left out).
+    collider_names: HashMap<ColliderHandle, String>,
+    /// Pairs that were already touching after the previous step.
+    touching: HashSet<(ColliderHandle, ColliderHandle)>,
+    /// Names of objects that started touching another object.
+    collisions: Vec<String>,
 }
 
 impl PhysicsWorld {
@@ -177,6 +183,9 @@ impl PhysicsWorld {
             ground: None,
             kinds: HashMap::new(),
             accumulator: 0.0,
+            collider_names: HashMap::new(),
+            touching: HashSet::new(),
+            collisions: Vec::new(),
         };
 
         let ground_top: Option<f32> = scene
@@ -224,7 +233,12 @@ impl PhysicsWorld {
                 // Only bodies buried in each other are moved apart; stacked
                 // or touching ones stay where they were authored.
                 while let Some(other) = placed.iter().find(|other| own.deeply_overlaps(other)) {
-                    own.center.x = other.center.x + other.half.x + own.half.x + 0.001;
+                    let x = other.center.x + other.half.x + own.half.x + 0.001;
+                    // At huge coordinates the step rounds away to nothing.
+                    if x <= own.center.x {
+                        break;
+                    }
+                    own.center.x = x;
                 }
                 position = own.center;
                 placed.push(own);
@@ -257,9 +271,12 @@ impl PhysicsWorld {
             } else {
                 shape
             };
-            world
+            let collider = world
                 .colliders
                 .insert_with_parent(shape, body, &mut world.bodies);
+            if node.kind != NodeKind::Ground {
+                world.collider_names.insert(collider, node.name.clone());
+            }
             // First node wins on duplicate names, like the preview.
             world
                 .names
@@ -297,6 +314,33 @@ impl PhysicsWorld {
             &(),
             &(),
         );
+        self.record_collisions();
+    }
+
+    /// Notes every pair of objects that began touching in this step.
+    fn record_collisions(&mut self) {
+        let now: HashSet<_> = self
+            .narrow_phase
+            .contact_pairs()
+            .filter(|pair| pair.has_any_active_contact())
+            .map(|pair| (pair.collider1, pair.collider2))
+            .filter(|(a, b)| {
+                self.collider_names.contains_key(a) && self.collider_names.contains_key(b)
+            })
+            .collect();
+        let mut started: Vec<_> = now
+            .difference(&self.touching)
+            .flat_map(|(a, b)| [&self.collider_names[a], &self.collider_names[b]])
+            .cloned()
+            .collect();
+        started.sort();
+        self.collisions.append(&mut started);
+        self.touching = now;
+    }
+
+    /// Objects that started touching another object since the last call.
+    pub fn take_collisions(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.collisions)
     }
 
     /// Feeds one frame's elapsed time in and runs as many fixed steps as
@@ -357,7 +401,8 @@ impl ainsoft_script::ScriptHost for PhysicsWorld {
             return false;
         };
         let pose = *body.position();
-        let mut target = pose.translation + to_phys_vec(delta);
+        let moved = from_phys_vec(pose.translation) + delta;
+        let mut target = to_phys_vec(ainsoft_core::clamp_position(moved));
         // A script move must not push an object under the ground. It never
         // lifts one that already starts lower, and the ground itself (and a
         // scene without ground) moves freely.
@@ -440,6 +485,28 @@ mod tests {
         scene.add_node_kind("Ground", NodeKind::Ground, None, Transform::default());
         let cube = scene.add_node_kind("Cube", NodeKind::Cube, None, transform);
         (scene, cube)
+    }
+
+    #[test]
+    fn landing_on_an_object_reports_one_collision_per_side() {
+        let (mut scene, lower) =
+            scene_with_cube(Transform::from_position(Vec3::new(0.0, 0.5, 0.0)));
+        scene.node_mut(lower).expect("cube").physics.body_type = BodyType::Dynamic;
+        let upper = scene.add_node_kind(
+            "Box",
+            NodeKind::Cube,
+            None,
+            Transform::from_position(Vec3::new(0.0, 3.0, 0.0)),
+        );
+        scene.node_mut(upper).expect("box").physics.body_type = BodyType::Dynamic;
+        let mut world = PhysicsWorld::from_scene(&scene);
+        let mut hits = Vec::new();
+        for _ in 0..180 {
+            world.step();
+            hits.append(&mut world.take_collisions());
+        }
+        assert_eq!(hits.iter().filter(|n| *n == "Box").count(), 1, "{hits:?}");
+        assert_eq!(hits.iter().filter(|n| *n == "Cube").count(), 1, "{hits:?}");
     }
 
     /// Gate 1: what goes in is what comes out before any step, with
