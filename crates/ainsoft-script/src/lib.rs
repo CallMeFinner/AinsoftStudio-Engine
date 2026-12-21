@@ -62,6 +62,10 @@ pub enum CommandKind {
     Skip {
         skip: usize,
     },
+    /// End of a `repeat forever:` body: jump back `back` commands.
+    Loop {
+        back: usize,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -154,6 +158,30 @@ fn err(line: usize, message: impl Into<String>) -> ScriptError {
     }
 }
 
+/// Removes a `#` comment. A `#` inside quotes is text. On a `say` line
+/// only a `#` followed by a space (or ending the line) starts a comment,
+/// so `say Level #1` keeps its number.
+fn strip_comment(raw: &str) -> &str {
+    let is_say = raw
+        .split_whitespace()
+        .next()
+        .is_some_and(|word| word.eq_ignore_ascii_case("say"));
+    let mut quoted = false;
+    for (at, ch) in raw.char_indices() {
+        match ch {
+            '"' => quoted = !quoted,
+            '#' if !quoted => {
+                let next = raw[at + 1..].chars().next();
+                if !is_say || next.is_none_or(char::is_whitespace) {
+                    return &raw[..at];
+                }
+            }
+            _ => {}
+        }
+    }
+    raw
+}
+
 /// Tokenizer: words, quoted names ("Cube 2"), and numbers.
 fn tokenize(text: &str, line: usize) -> Result<Vec<String>, ScriptError> {
     let mut tokens = Vec::new();
@@ -218,8 +246,8 @@ pub fn parse(source: &str) -> Result<Program, ScriptError> {
             .take_while(|c| c.is_whitespace())
             .map(|c| if c == '\t' { 4 } else { 1 })
             .sum::<usize>();
-        let text = raw.split('#').next().unwrap_or("").trim().to_string();
-        if text.is_empty() || text.starts_with('#') {
+        let text = strip_comment(raw).trim().to_string();
+        if text.is_empty() {
             continue;
         }
         let lower = text.to_ascii_lowercase();
@@ -297,8 +325,9 @@ fn parse_commands(
         };
         if lower.starts_with("repeat ") && lower.ends_with(':') {
             let count_text = lower[7..lower.len() - 1].trim();
-            let count = if count_text == "forever" {
-                1000
+            let forever = count_text == "forever";
+            let count = if forever {
+                1
             } else {
                 let n = parse_number(count_text, line)?;
                 if n < 0.0 || n.fract() != 0.0 || n > 1000.0 {
@@ -307,12 +336,21 @@ fn parse_commands(
                 n as usize
             };
             let (body_lines, next) = body(i + 1);
+            if body_lines.is_empty() {
+                return Err(err(line, "'repeat' needs an indented body"));
+            }
             let inner = parse_commands(&body_lines, functions, depth + 1)?;
             for _ in 0..count {
                 commands.extend(inner.clone());
                 if commands.len() > 10000 {
                     return Err(err(line, "script too large (step budget)"));
                 }
+            }
+            if forever {
+                commands.push(Command {
+                    line,
+                    kind: CommandKind::Loop { back: inner.len() },
+                });
             }
             i = next;
             continue;
@@ -323,35 +361,39 @@ fn parse_commands(
                 return Err(err(line, "expected 'if <name> > <number>:'"));
             }
             let (body_lines, next) = body(i + 1);
+            if body_lines.is_empty() {
+                return Err(err(line, "'if' needs an indented body"));
+            }
             let inner = parse_commands(&body_lines, functions, depth + 1)?;
             let mut else_inner = Vec::new();
             let mut after = next;
-            if next < lines.len()
-                && (lines[next].2.eq_ignore_ascii_case("else:")
-                    || lines[next].2.to_ascii_lowercase().starts_with("else if "))
-            {
-                let (else_lines, next2) = {
-                    let mut out = Vec::new();
+            if next < lines.len() && lines[next].1 == *indent {
+                if lines[next].2.eq_ignore_ascii_case("else:") {
+                    let (else_lines, next2) = body(next + 1);
+                    if else_lines.is_empty() {
+                        return Err(err(lines[next].0, "'else' needs an indented body"));
+                    }
+                    else_inner = parse_commands(&else_lines, functions, depth + 1)?;
+                    after = next2;
+                } else if is_else_if(&lines[next].2) {
+                    // Parse the rest of the chain as an `if` of its own:
+                    // this `if`, its body and every later branch.
+                    let mut chain = vec![(lines[next].0, *indent, lines[next].2[5..].to_string())];
                     let mut j = next + 1;
-                    while j < lines.len() && lines[j].1 > *indent {
-                        out.push(lines[j].clone());
+                    while j < lines.len() {
+                        let (_, ind, txt) = &lines[j];
+                        let same_chain = *ind > *indent
+                            || (*ind == *indent
+                                && (txt.eq_ignore_ascii_case("else:") || is_else_if(txt)));
+                        if !same_chain {
+                            break;
+                        }
+                        chain.push(lines[j].clone());
                         j += 1;
                     }
-                    (out, j)
-                };
-                let else_lines = if lines[next].2.to_ascii_lowercase().starts_with("else if ") {
-                    let mut v = vec![(lines[next].0, *indent + 4, lines[next].2[5..].to_string())];
-                    v.extend(
-                        else_lines
-                            .into_iter()
-                            .map(|(l, ind, txt)| (l, ind + 4, txt)),
-                    );
-                    v
-                } else {
-                    else_lines
-                };
-                else_inner = parse_commands(&else_lines, functions, depth + 1)?;
-                after = next2;
+                    else_inner = parse_commands(&chain, functions, depth + 1)?;
+                    after = j;
+                }
             }
             commands.push(Command {
                 line,
@@ -375,6 +417,9 @@ fn parse_commands(
             i = after;
             continue;
         }
+        if lower == "else:" || is_else_if(&lower) {
+            return Err(err(line, "'else' without a matching 'if'"));
+        }
         if let Some(body_lines) = functions.get(&lower) {
             commands.extend(parse_commands(body_lines, functions, depth + 1)?);
             if commands.len() > 10000 {
@@ -387,6 +432,10 @@ fn parse_commands(
         i += 1;
     }
     Ok(commands)
+}
+
+fn is_else_if(text: &str) -> bool {
+    text.to_ascii_lowercase().starts_with("else if ")
 }
 
 fn parse_simple(line: usize, text: &str) -> Result<Command, ScriptError> {
@@ -484,12 +533,15 @@ pub trait ScriptHost {
 }
 
 pub fn run_block(block: &Block, host: &mut dyn ScriptHost) -> Result<f32, ScriptError> {
-    let program = Program {
-        blocks: vec![block.clone()],
-    };
-    let mut runner = Runner::new(&program);
+    let mut runner = Runner::from_commands(block.commands.clone());
+    drive(&mut runner, host)
+}
+
+/// Runs a runner to the end with instant waits (preview/tests).
+/// `repeat forever` bodies run once, so this always returns.
+fn drive(runner: &mut Runner, host: &mut dyn ScriptHost) -> Result<f32, ScriptError> {
+    runner.preview = true;
     let mut waited = 0.0;
-    // Drive waits instantly for preview/tests.
     for _ in 0..1_000_000 {
         if runner.is_done() {
             break;
@@ -576,13 +628,9 @@ pub fn run(program: &Program, scene: &mut Scene) -> Result<f32, ScriptError> {
         scene,
         said: Vec::new(),
     };
-    let mut waited = 0.0;
-    for block in &program.blocks {
-        if block.event == Event::Play {
-            waited += run_block(block, &mut host)?;
-        }
-    }
-    Ok(waited)
+    // One runner for every `when play:` block, exactly like Play, so
+    // variables carry over the same way in both.
+    drive(&mut Runner::new(program), &mut host)
 }
 
 /// Resumable runner: `wait` yields across frames instead of blocking.
@@ -591,6 +639,8 @@ pub struct Runner {
     index: usize,
     wait_left: f32,
     vars: std::collections::HashMap<String, f32>,
+    /// Preview mode: `repeat forever` does not loop.
+    preview: bool,
 }
 
 impl Runner {
@@ -625,6 +675,7 @@ impl Runner {
             index: 0,
             wait_left: 0.0,
             vars: std::collections::HashMap::new(),
+            preview: false,
         }
     }
 
@@ -689,6 +740,20 @@ impl Runner {
                 }
                 CommandKind::Skip { skip } => {
                     self.index += skip;
+                }
+                CommandKind::Loop { back } => {
+                    if !self.preview {
+                        // index already points past this command.
+                        self.index -= back + 1;
+                        // One pass per 1/60 s of script time, so the speed
+                        // depends on neither screen nor frame rate.
+                        let left = 1.0 / 60.0 - leftover;
+                        if left > 0.0 {
+                            self.wait_left = left;
+                            return Ok(());
+                        }
+                        leftover = -left;
+                    }
                 }
                 CommandKind::Wait { seconds } => {
                     self.wait_left = (seconds.max(0.0) - leftover).max(0.0);
@@ -812,6 +877,91 @@ mod tests {
         // Parser never panics on junk.
         for junk in ["", "when", "\"open", "when play:\n x", "when tap :"] {
             let _ = parse(junk);
+        }
+    }
+
+    fn said(source: &str) -> Vec<String> {
+        let program = parse(source).unwrap();
+        let mut scene = Scene::starter();
+        let mut host = SceneHost {
+            scene: &mut scene,
+            said: Vec::new(),
+        };
+        drive(&mut Runner::new(&program), &mut host).unwrap();
+        host.said
+    }
+
+    #[test]
+    fn else_if_chains_pick_one_branch() {
+        for (n, expected) in [(1, "a"), (2, "b"), (3, "c"), (4, "d")] {
+            let source = format!(
+                "when play:\n    n = {n}\n    if n == 1:\n        say a\n    else if n == 2:\n        say b\n    else if n == 3:\n        say c\n    else:\n        say d\n    say end\n"
+            );
+            assert_eq!(said(&source), [expected, "end"]);
+        }
+    }
+
+    #[test]
+    fn hash_in_text_and_names_is_not_a_comment() {
+        assert_eq!(
+            said("when play: # start\n    say Level #1 # note\n"),
+            ["Level #1"]
+        );
+        assert!(parse("when play:\n    \"Cube #2\" move up 1\n").is_ok());
+    }
+
+    #[test]
+    fn missing_indented_body_is_an_error() {
+        let error = parse("when play:\n    repeat 3:\n    say a\n").unwrap_err();
+        assert_eq!(error.line, 2);
+        assert!(parse("when play:\n    else:\n        say a\n").is_err());
+    }
+
+    #[test]
+    fn repeat_forever_keeps_going_in_play_and_once_in_preview() {
+        let body = "        say x\n".repeat(11);
+        let source = format!("when play:\n    repeat forever:\n{body}");
+        assert_eq!(said(&source).len(), 11);
+        let program = parse("when play:\n    repeat forever:\n        say x\n").unwrap();
+        let mut scene = Scene::starter();
+        let mut host = SceneHost {
+            scene: &mut scene,
+            said: Vec::new(),
+        };
+        let mut runner = Runner::new(&program);
+        for _ in 0..2000 {
+            runner.tick(1.0 / 60.0, &mut host).unwrap();
+        }
+        assert_eq!(host.said.len(), 2000);
+        assert!(!runner.is_done());
+    }
+
+    #[test]
+    fn preview_shares_variables_between_play_blocks() {
+        let program = parse("when play:\n    n = 1\nwhen play:\n    n = n + 1\n").unwrap();
+        assert!(run(&program, &mut Scene::starter()).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod frame_rate_tests {
+    use super::*;
+
+    #[test]
+    fn repeat_forever_speed_is_independent_of_frame_rate() {
+        let program = parse("when play:\n    repeat forever:\n        say x\n").unwrap();
+        for (frames, dt) in [(120, 1.0 / 120.0), (60, 1.0 / 60.0), (30, 1.0 / 30.0)] {
+            let mut scene = Scene::starter();
+            let mut host = SceneHost {
+                scene: &mut scene,
+                said: Vec::new(),
+            };
+            let mut runner = Runner::new(&program);
+            for _ in 0..frames {
+                runner.tick(dt, &mut host).unwrap();
+            }
+            let count = host.said.len();
+            assert!((59..=62).contains(&count), "{count} passes at dt {dt}");
         }
     }
 }
