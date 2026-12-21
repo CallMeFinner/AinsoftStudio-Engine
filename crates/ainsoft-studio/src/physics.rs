@@ -301,29 +301,6 @@ impl ainsoft_script::ScriptHost for PhysicsWorld {
         true
     }
 
-    fn teleport_object(&mut self, name: &str, position: glam::Vec3) -> bool {
-        let Some(&id) = self.names.get(&name.to_ascii_lowercase()) else {
-            return false;
-        };
-        let Some(tracked) = self.tracked.get(&id) else {
-            return false;
-        };
-        let Some(body) = self.bodies.get_mut(tracked.handle) else {
-            return false;
-        };
-        let pose = *body.position();
-        let mut target = to_phys_vec(position);
-        target.y = target.y.max(0.5);
-        body.set_position(Pose3::from_parts(target, pose.rotation), true);
-        body.set_linvel(PhysVec3::ZERO, true);
-        true
-    }
-    fn scale_object(&mut self, name: &str, _amount: f32) -> bool {
-        self.names.contains_key(&name.to_ascii_lowercase())
-    }
-    fn set_visible(&mut self, name: &str, _visible: bool) -> bool {
-        self.names.contains_key(&name.to_ascii_lowercase())
-    }
     fn rotate_object(&mut self, name: &str, rotation: glam::Quat) -> bool {
         let Some(&id) = self.names.get(&name.to_ascii_lowercase()) else {
             return false;
