@@ -55,13 +55,13 @@ to the edited scene unchanged.
 Aino is designed for beginners creating games on a phone:
 
 ```text
-when play:
+on start:
     cube move up 2
     cube spin y 90
     wait 1
     cube move down 2
 
-when tap cube:
+on tap cube:
     cube jump 5
     cube push right 3
 ```
