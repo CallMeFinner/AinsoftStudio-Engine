@@ -65,10 +65,34 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
                 match st.left_tab {
                     LeftTab::Explorer => explorer_tab(ui, st),
                     LeftTab::Files => {
-                        ui.add_space(16.0);
+                        ui.add_space(12.0);
+                        for file in st.project_files.clone() {
+                            ui.horizontal(|ui| {
+                                ui.add_space(16.0);
+                                ui.label(RichText::new(file).color(theme::TEXT));
+                            });
+                            ui.add_space(6.0);
+                        }
                         ui.horizontal(|ui| {
                             ui.add_space(16.0);
-                            ui.label(RichText::new("No project files yet.").color(theme::MUTED));
+                            if ui.button("+ World").clicked() {
+                                let n = st
+                                    .project_files
+                                    .iter()
+                                    .filter(|f| f.ends_with(".world"))
+                                    .count()
+                                    + 1;
+                                st.project_files.push(format!("World{n}.world"));
+                            }
+                            if ui.button("+ Script").clicked() {
+                                let n = st
+                                    .project_files
+                                    .iter()
+                                    .filter(|f| f.ends_with(".aino"))
+                                    .count()
+                                    + 1;
+                                st.project_files.push(format!("script{n}.aino"));
+                            }
                         });
                     }
                 }
@@ -84,9 +108,27 @@ fn explorer_tab(ui: &mut egui::Ui, st: &mut EditorState) {
     ui.add_space(12.0);
     ui.horizontal(|ui| {
         ui.add_space(12.0);
+        let _ = ui.button("Multi");
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.add_space(12.0);
+            let _ = ui.button("+");
+            if ui.button("Fullscreen").clicked() {
+                st.toggle_fullscreen();
+            }
+        });
+    });
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        ui.add_space(12.0);
         let width = ui.available_width() - 12.0;
         ui.allocate_ui(vec2(width, 34.0), |ui| {
-            widgets::search_field(ui, &mut st.explorer_search, "Search...", Icon::Search, 34.0);
+            widgets::search_field(
+                ui,
+                &mut st.explorer_search,
+                "Search nodes...",
+                Icon::Search,
+                34.0,
+            );
         });
     });
     ui.add_space(8.0);
