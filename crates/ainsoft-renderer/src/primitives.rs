@@ -52,8 +52,8 @@ pub fn plane(size: f32, color: [f32; 3]) -> MeshData {
 /// UV sphere. 24 x 36 gives a round silhouette and is still
 /// under 1,000 vertices, cheap on entry GPUs.
 pub fn sphere(radius: f32, color: [f32; 3]) -> MeshData {
-    const RINGS: usize = 24;
-    const SECTORS: usize = 36;
+    const RINGS: usize = 18;
+    const SECTORS: usize = 28;
     let mut mesh = MeshData {
         vertices: Vec::new(),
         indices: Vec::new(),
@@ -90,7 +90,7 @@ pub fn sphere(radius: f32, color: [f32; 3]) -> MeshData {
 /// per vertex (smooth shading); caps keep their own vertices so
 /// the rim stays sharp.
 pub fn cylinder(radius: f32, height: f32, color: [f32; 3]) -> MeshData {
-    const SECTORS: usize = 36;
+    const SECTORS: usize = 28;
     let mut mesh = MeshData {
         vertices: Vec::new(),
         indices: Vec::new(),

@@ -134,6 +134,7 @@ impl PhysicsWorld {
             .iter()
             .find(|n| n.kind == NodeKind::Ground)
             .map(|n| n.transform.position.y);
+        let mut placed: Vec<glam::Vec3> = Vec::new();
         for node in scene.nodes() {
             if node.parent.is_some() {
                 continue;
@@ -162,6 +163,16 @@ impl PhysicsWorld {
                         position.y += top - lowest + 0.001;
                     }
                 }
+            }
+            if dynamic {
+                while placed.iter().any(|other| {
+                    (other.x - position.x).abs() < 1.0
+                        && (other.y - position.y).abs() < 1.0
+                        && (other.z - position.z).abs() < 1.0
+                }) {
+                    position.x += 1.05;
+                }
+                placed.push(position);
             }
             let pose = Pose3::from_parts(to_phys_vec(position), to_phys_quat(rotation));
             let body = world.bodies.insert(builder.pose(pose));
