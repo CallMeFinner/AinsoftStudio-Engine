@@ -13,7 +13,13 @@
 use ainsoft_core::{glam, Scene};
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum Command {
+pub struct Command {
+    pub line: usize,
+    pub kind: CommandKind,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum CommandKind {
     Move {
         object: String,
         direction: Direction,
@@ -27,6 +33,21 @@ pub enum Command {
     Wait {
         seconds: f32,
     },
+    Say {
+        text: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Event {
+    Play,
+    Tap(String),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Block {
+    pub event: Event,
+    pub commands: Vec<Command>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,7 +82,7 @@ pub enum Axis {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Program {
-    pub commands: Vec<Command>,
+    pub blocks: Vec<Block>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -85,72 +106,133 @@ fn err(line: usize, message: impl Into<String>) -> ScriptError {
     }
 }
 
-/// Lexer + parser in one pass over lines; Aino v1 is line-based so
-/// errors always point at one exact line.
+/// Tokenizer: words, quoted names ("Cube 2"), and numbers.
+fn tokenize(text: &str, line: usize) -> Result<Vec<String>, ScriptError> {
+    let mut tokens = Vec::new();
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch.is_whitespace() {
+            continue;
+        }
+        if ch == '"' {
+            let mut word = String::new();
+            let mut closed = false;
+            for next in chars.by_ref() {
+                if next == '"' {
+                    closed = true;
+                    break;
+                }
+                word.push(next);
+            }
+            if !closed {
+                return Err(err(line, "missing closing quote"));
+            }
+            tokens.push(word);
+        } else {
+            let mut word = String::from(ch);
+            while let Some(&next) = chars.peek() {
+                if next.is_whitespace() {
+                    break;
+                }
+                word.push(next);
+                chars.next();
+            }
+            tokens.push(word);
+        }
+    }
+    Ok(tokens)
+}
+
 pub fn parse(source: &str) -> Result<Program, ScriptError> {
-    let mut commands = Vec::new();
-    let mut in_play = false;
+    let mut blocks: Vec<Block> = Vec::new();
     for (index, raw) in source.lines().enumerate() {
         let line = index + 1;
         let text = raw.trim();
         if text.is_empty() || text.starts_with('#') {
             continue;
         }
-        if text.eq_ignore_ascii_case("when play:") {
-            in_play = true;
+        let lower = text.to_ascii_lowercase();
+        if lower == "when play:" {
+            blocks.push(Block {
+                event: Event::Play,
+                commands: Vec::new(),
+            });
             continue;
         }
-        if !in_play {
-            return Err(err(line, "start with 'when play:'"));
+        if lower.starts_with("when tap ") && lower.ends_with(':') {
+            let name = text[9..text.len() - 1].trim().trim_matches('"').to_string();
+            blocks.push(Block {
+                event: Event::Tap(name),
+                commands: Vec::new(),
+            });
+            continue;
         }
-        let words: Vec<&str> = text.split_whitespace().collect();
-        match words.as_slice() {
-            ["wait", amount] => {
-                let seconds = parse_number(amount, line)?;
-                commands.push(Command::Wait { seconds });
-            }
-            [object, "move", direction, amount] => {
-                let direction = match direction.to_ascii_lowercase().as_str() {
+        let Some(block) = blocks.last_mut() else {
+            return Err(err(line, "start with 'when play:'"));
+        };
+        let words = tokenize(text, line)?;
+        let lower_words: Vec<String> = words.iter().map(|w| w.to_ascii_lowercase()).collect();
+        let kind = match lower_words.as_slice() {
+            [w, amount] if w == "wait" => CommandKind::Wait {
+                seconds: parse_number(amount, line)?,
+            },
+            [w, ..] if w == "say" => CommandKind::Say {
+                text: words[1..].join(" "),
+            },
+            [_, verb, direction, amount] if verb == "move" => {
+                let direction = match direction.as_str() {
                     "up" => Direction::Up,
                     "down" => Direction::Down,
                     "left" => Direction::Left,
                     "right" => Direction::Right,
                     "forward" => Direction::Forward,
                     "back" => Direction::Back,
-                    other => return Err(err(line, format!("unknown direction '{other}'"))),
+                    other => {
+                        return Err(err(
+                            line,
+                            format!(
+                                "unknown direction '{other}'. Use up/down/left/right/forward/back"
+                            ),
+                        ))
+                    }
                 };
-                commands.push(Command::Move {
-                    object: (*object).to_string(),
+                CommandKind::Move {
+                    object: words[0].clone(),
                     direction,
                     amount: parse_number(amount, line)?,
-                });
+                }
             }
-            [object, "spin", axis, degrees] => {
-                let axis = match axis.to_ascii_lowercase().as_str() {
+            [_, verb, axis, degrees] if verb == "spin" => {
+                let axis = match axis.as_str() {
                     "x" => Axis::X,
                     "y" => Axis::Y,
                     "z" => Axis::Z,
                     other => return Err(err(line, format!("unknown axis '{other}'"))),
                 };
-                commands.push(Command::Spin {
-                    object: (*object).to_string(),
+                CommandKind::Spin {
+                    object: words[0].clone(),
                     axis,
                     degrees: parse_number(degrees, line)?,
-                });
+                }
             }
-            _ => {
-                return Err(err(
-                    line,
-                    "expected '<object> move <direction> <amount>', \
-                     '<object> spin <x|y|z> <degrees>', or 'wait <seconds>'",
-                ))
+            [_, verb, ..] => {
+                let hint = if verb.starts_with('m') || verb == "fly" {
+                    "did you mean 'move'?"
+                } else if verb.starts_with('s') {
+                    "did you mean 'spin'?"
+                } else {
+                    "use move, spin, wait, or say"
+                };
+                return Err(err(line, format!("unknown command '{verb}', {hint}")));
             }
-        }
+            _ => return Err(err(line, "expected '<object> move <direction> <amount>'")),
+        };
+        block.commands.push(Command { line, kind });
     }
-    if !in_play {
+    if blocks.is_empty() {
         return Err(err(1, "start with 'when play:'"));
     }
-    Ok(Program { commands })
+    Ok(Program { blocks })
 }
 
 fn parse_number(text: &str, line: usize) -> Result<f32, ScriptError> {
@@ -163,52 +245,110 @@ fn parse_number(text: &str, line: usize) -> Result<f32, ScriptError> {
     Ok(value)
 }
 
-/// Runs a program against scene transforms. Returns total wait
-/// seconds; timed execution arrives with the Play integration.
-pub fn run(program: &Program, scene: &mut Scene) -> Result<f32, ScriptError> {
+/// Host the script acts on. Play implements this over the physics
+/// world, so scripts never write the editor Scene.
+pub trait ScriptHost {
+    fn object_names(&self) -> Vec<String>;
+    fn move_object(&mut self, name: &str, delta: glam::Vec3) -> bool;
+    fn rotate_object(&mut self, name: &str, rotation: glam::Quat) -> bool;
+    fn say(&mut self, text: &str);
+}
+
+pub fn run_block(block: &Block, host: &mut dyn ScriptHost) -> Result<f32, ScriptError> {
     let mut waited = 0.0;
-    for (index, command) in program.commands.iter().enumerate() {
-        let line = index + 2;
-        match command {
-            Command::Wait { seconds } => waited += seconds.max(0.0),
-            Command::Move {
+    for command in &block.commands {
+        match &command.kind {
+            CommandKind::Wait { seconds } => waited += seconds.max(0.0),
+            CommandKind::Say { text } => host.say(text),
+            CommandKind::Move {
                 object,
                 direction,
                 amount,
             } => {
-                let node = find_mut(scene, object, line)?;
-                node.transform.position += direction.vector() * *amount;
+                if !host.move_object(object, direction.vector() * *amount) {
+                    return Err(no_object(command.line, object, host));
+                }
             }
-            Command::Spin {
+            CommandKind::Spin {
                 object,
                 axis,
                 degrees,
             } => {
-                let node = find_mut(scene, object, line)?;
                 let rotation = match axis {
                     Axis::X => glam::Quat::from_rotation_x(degrees.to_radians()),
                     Axis::Y => glam::Quat::from_rotation_y(degrees.to_radians()),
                     Axis::Z => glam::Quat::from_rotation_z(degrees.to_radians()),
                 };
-                node.transform.rotation = rotation * node.transform.rotation;
+                if !host.rotate_object(object, rotation) {
+                    return Err(no_object(command.line, object, host));
+                }
             }
         }
     }
     Ok(waited)
 }
 
-fn find_mut<'a>(
-    scene: &'a mut Scene,
-    object: &str,
-    line: usize,
-) -> Result<&'a mut ainsoft_core::Node, ScriptError> {
-    let id = scene
+fn no_object(line: usize, object: &str, host: &dyn ScriptHost) -> ScriptError {
+    err(
+        line,
+        format!(
+            "no object '{object}'. Objects: {}",
+            host.object_names().join(", ")
+        ),
+    )
+}
+
+/// Scene host for tests and editor preview.
+pub struct SceneHost<'a> {
+    pub scene: &'a mut Scene,
+    pub said: Vec<String>,
+}
+
+impl ScriptHost for SceneHost<'_> {
+    fn object_names(&self) -> Vec<String> {
+        self.scene.nodes().iter().map(|n| n.name.clone()).collect()
+    }
+    fn move_object(&mut self, name: &str, delta: glam::Vec3) -> bool {
+        let Some(id) = find_id(self.scene, name) else {
+            return false;
+        };
+        self.scene.node_mut(id).expect("id").transform.position += delta;
+        true
+    }
+    fn rotate_object(&mut self, name: &str, rotation: glam::Quat) -> bool {
+        let Some(id) = find_id(self.scene, name) else {
+            return false;
+        };
+        let node = self.scene.node_mut(id).expect("id");
+        node.transform.rotation = rotation * node.transform.rotation;
+        true
+    }
+    fn say(&mut self, text: &str) {
+        self.said.push(text.to_string());
+    }
+}
+
+fn find_id(scene: &Scene, name: &str) -> Option<ainsoft_core::NodeId> {
+    scene
         .nodes()
         .iter()
-        .find(|node| node.name.eq_ignore_ascii_case(object))
+        .find(|node| node.name.eq_ignore_ascii_case(name))
         .map(|node| node.id)
-        .ok_or_else(|| err(line, format!("no object named '{object}'")))?;
-    Ok(scene.node_mut(id).expect("id came from scene"))
+}
+
+/// Runs the `when play:` block against a scene (preview/tests).
+pub fn run(program: &Program, scene: &mut Scene) -> Result<f32, ScriptError> {
+    let mut host = SceneHost {
+        scene,
+        said: Vec::new(),
+    };
+    let mut waited = 0.0;
+    for block in &program.blocks {
+        if block.event == Event::Play {
+            waited += run_block(block, &mut host)?;
+        }
+    }
+    Ok(waited)
 }
 
 #[cfg(test)]
@@ -236,7 +376,16 @@ mod tests {
     fn errors_name_the_line() {
         assert_eq!(parse("cube move up 2").unwrap_err().line, 1);
         assert_eq!(parse("when play:\n    cube fly up 2").unwrap_err().line, 2);
-        let program = parse("when play:\n    ghost move up 1").unwrap();
-        assert!(run(&program, &mut Scene::starter()).is_err());
+        let program = parse("when play:\n\n# comment\n    ghost move up 1").unwrap();
+        let error = run(&program, &mut Scene::starter()).unwrap_err();
+        assert_eq!(error.line, 4);
+        assert!(error.message.contains("Objects:"));
+        // Quoted names and case-insensitive verbs.
+        let program = parse("when play:\n    \"Cube\" MOVE UP 1").unwrap();
+        assert!(run(&program, &mut Scene::starter()).is_ok());
+        // Parser never panics on junk.
+        for junk in ["", "when", "\"open", "when play:\n x", "when tap :"] {
+            let _ = parse(junk);
+        }
     }
 }
