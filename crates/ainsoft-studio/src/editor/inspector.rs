@@ -28,26 +28,45 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
     }
     egui::Panel::right("ainsoft_inspector")
         .default_size(360.0)
-        .size_range(280.0..=520.0)
+        .size_range(300.0..=520.0)
         .resizable(true)
         .frame(widgets::gutter_frame())
         .show(ui, |ui| {
-            widgets::drag_handle(ui, ui.max_rect().left() + 6.0);
             widgets::panel_frame().show(ui, |ui| {
                 ui.set_min_size(ui.available_size());
+                header(ui, st);
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| content(ui, st));
             });
+            // Painted after the panel so its fill cannot cover the
+            // handle; x is the panel border itself, so the bar sits
+            // on the border line instead of beside it.
+            widgets::drag_handle(ui, ui.max_rect().left() - 3.0);
         });
 }
 
-fn content(ui: &mut egui::Ui, st: &mut EditorState) {
-    ui.spacing_mut().item_spacing = vec2(8.0, 12.0);
-
-    ui.horizontal(|ui| {
-        ui.add_space(12.0);
-        let width = (ui.available_width() - 12.0 - 48.0).max(60.0);
+/// Filter row. It sits outside the scroll area so it never scrolls away,
+/// and the buttons are placed first so they always keep their room.
+fn header(ui: &mut egui::Ui, st: &mut EditorState) {
+    ui.add_space(8.0);
+    let size = vec2(ui.available_width(), 38.0);
+    let layout = egui::Layout::right_to_left(egui::Align::Center);
+    ui.allocate_ui_with_layout(size, layout, |ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        ui.add_space(8.0);
+        widgets::icon_button(
+            ui,
+            Icon::Sliders,
+            vec2(38.0, 38.0),
+            widgets::Tone::Plain,
+            false,
+            true,
+        );
+        if widgets::close_button(ui) {
+            st.show_inspector = false;
+        }
+        let width = (ui.available_width() - 8.0).max(60.0);
         ui.allocate_ui(vec2(width, 38.0), |ui| {
             widgets::search_field(
                 ui,
@@ -57,19 +76,12 @@ fn content(ui: &mut egui::Ui, st: &mut EditorState) {
                 38.0,
             );
         });
-        if widgets::close_button(ui) {
-            st.show_inspector = false;
-        }
-        widgets::icon_button(
-            ui,
-            Icon::Sliders,
-            vec2(38.0, 38.0),
-            widgets::Tone::Plain,
-            false,
-            true,
-        );
     });
-    ui.add_space(4.0);
+    ui.add_space(8.0);
+}
+
+fn content(ui: &mut egui::Ui, st: &mut EditorState) {
+    ui.spacing_mut().item_spacing = vec2(8.0, 12.0);
 
     let Some(id) = st.selected else {
         ui.horizontal(|ui| {

@@ -326,6 +326,11 @@ pub(crate) fn axis_field(
                 drag = drag.range(range);
             }
             let drag_width = (inner - 20.0 - 4.0).max(16.0);
+            // The theme's 40 px minimum and 12 px padding made the
+            // DragValue wider than its slot, pushing rows off the panel.
+            ui.spacing_mut().interact_size = vec2(drag_width, 24.0);
+            ui.spacing_mut().button_padding.x = 2.0;
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
             changed = ui.add_sized([drag_width, 24.0], drag).changed();
         });
     });
@@ -341,14 +346,26 @@ pub(crate) fn vec3_row(
     range: Option<RangeInclusive<f32>>,
 ) -> bool {
     let mut changed = false;
+    let total = ui.available_width();
+    let gap = ui.spacing().item_spacing.x;
+    let inline = ((total - 70.0 - 3.0 * gap) / 3.0).floor();
+    // Narrow panel: put the label above so the fields stay readable.
+    let stacked = inline < 72.0;
+    let width = if stacked {
+        ((total - 2.0 * gap) / 3.0).floor()
+    } else {
+        inline
+    };
+    if stacked {
+        ui.label(RichText::new(label).size(15.0));
+    }
     ui.horizontal(|ui| {
-        let total = ui.available_width();
-        ui.add_sized(
-            [70.0, 38.0],
-            egui::Label::new(RichText::new(label).size(15.0)),
-        );
-        let gap = ui.spacing().item_spacing.x;
-        let width = ((total - 70.0 - 3.0 * gap) / 3.0).floor().max(40.0);
+        if !stacked {
+            ui.add_sized(
+                [70.0, 38.0],
+                egui::Label::new(RichText::new(label).size(15.0)),
+            );
+        }
         for (i, value) in v.iter_mut().enumerate() {
             changed |= axis_field(ui, i, value, width, speed, range.clone());
         }

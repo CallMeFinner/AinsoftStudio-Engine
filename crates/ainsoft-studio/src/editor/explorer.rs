@@ -1,7 +1,7 @@
 //! Left panel: Explorer (scene hierarchy) and Files tabs.
 
 use ainsoft_core::{Node, NodeId, Scene};
-use egui::{pos2, vec2, Align2, FontId, Rect, RichText, Sense, Stroke, StrokeKind};
+use egui::{pos2, vec2, FontId, Rect, RichText, Sense, Stroke, StrokeKind};
 
 use super::icons::Icon;
 use super::widgets;
@@ -36,11 +36,10 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
     }
     egui::Panel::left("ainsoft_explorer")
         .default_size(240.0)
-        .size_range(180.0..=420.0)
+        .size_range(220.0..=420.0)
         .resizable(true)
         .frame(widgets::gutter_frame())
         .show(ui, |ui| {
-            widgets::drag_handle(ui, ui.max_rect().right() - 6.0);
             widgets::panel_frame().show(ui, |ui| {
                 ui.set_min_size(ui.available_size());
                 ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
@@ -74,6 +73,10 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
                     }
                 }
             });
+            // Painted after the panel so its fill cannot cover the
+            // handle; x is the panel border itself, so the bar sits
+            // on the border line instead of beside it.
+            widgets::drag_handle(ui, ui.max_rect().right() + 3.0);
         });
 }
 
@@ -215,13 +218,21 @@ fn row(ui: &mut egui::Ui, node: &Node, depth: usize, selected: bool, acts: &mut 
     };
     let x0 = rect.left() + 12.0 + depth as f32 * 16.0;
     icon_for(&node.name).paint(p, pos2(x0 + 9.0, rect.center().y), 18.0, theme::TEXT_SOFT);
-    p.text(
-        pos2(x0 + 32.0, rect.center().y),
-        Align2::LEFT_CENTER,
-        &node.name,
+    let name_left = x0 + 32.0;
+    let name_right = if selected {
+        del_rect.left()
+    } else {
+        eye_rect.left()
+    } - 4.0;
+    let mut job = egui::text::LayoutJob::simple_singleline(
+        node.name.clone(),
         FontId::proportional(15.0),
         text_color,
     );
+    job.wrap = egui::text::TextWrapping::truncate_at_width((name_right - name_left).max(0.0));
+    let galley = p.layout_job(job);
+    let top = rect.center().y - galley.size().y / 2.0;
+    p.galley(pos2(name_left, top), galley, text_color);
     let eye_color = if node.visible {
         theme::TEXT_SOFT
     } else {
