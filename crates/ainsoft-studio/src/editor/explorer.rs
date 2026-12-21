@@ -126,22 +126,8 @@ fn explorer_tab(ui: &mut egui::Ui, st: &mut EditorState) {
     for act in acts {
         match act {
             Act::Select(id) => st.selected = Some(id),
-            Act::ToggleVisible(id) => {
-                if st.is_editing() {
-                    if let Some(node) = st.scene.node_mut(id) {
-                        node.visible = !node.visible;
-                    }
-                }
-            }
-            Act::Delete(id) => {
-                if !st.is_editing() {
-                    continue;
-                }
-                st.scene.remove_node(id);
-                if st.selected.is_some_and(|s| st.scene.node(s).is_none()) {
-                    st.selected = None;
-                }
-            }
+            Act::ToggleVisible(id) => st.toggle_visible(id),
+            Act::Delete(id) => st.delete_node(id),
         }
     }
 }
