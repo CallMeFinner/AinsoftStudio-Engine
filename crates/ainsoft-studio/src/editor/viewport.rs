@@ -52,7 +52,9 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
             };
             persp_button(&ctx, st, pos2(rect.right() - 16.0, persp_y));
             action_bar(&ctx, st, pos2(rect.center().x, rect.bottom() - 24.0));
-            fullscreen_button(&ctx, st, pos2(rect.right() - 34.0, rect.bottom() - 26.0));
+            // No fullscreen icon in the viewport; the Explorer icon
+            // button beside + enters fullscreen. The icon only
+            // appears while fullscreen, to exit.
         });
 }
 
