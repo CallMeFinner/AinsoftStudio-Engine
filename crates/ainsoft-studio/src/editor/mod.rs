@@ -231,7 +231,16 @@ impl EditorState {
         match self.run {
             RunState::Stopped => {
                 self.physics = Some(PhysicsWorld::from_scene(&self.scene));
-                match ainsoft_script::parse(&self.scene.script) {
+                match ainsoft_script::parse(&{
+                    let mut all = self.scene.script.clone();
+                    for node in self.scene.nodes() {
+                        if !node.script.trim().is_empty() {
+                            all.push('\n');
+                            all.push_str(&node.script);
+                        }
+                    }
+                    all
+                }) {
                     Ok(program) => {
                         self.script_runner = Some(ainsoft_script::Runner::new(&program));
                         self.script_program = Some(program);
@@ -308,8 +317,28 @@ impl EditorState {
         }
     }
 
-    /// A tap on an object during Play runs its `when tap <name>:`
+    /// A tap on an object during Play runs its `on tap <name>:`
     /// block. Capped so fast tapping cannot queue runners forever.
+    pub(crate) fn collide_object(&mut self, name: &str) {
+        if self.run != RunState::Playing || self.tap_runners.len() >= 16 {
+            return;
+        }
+        if let Some(program) = &self.script_program {
+            if let Some(runner) = ainsoft_script::Runner::for_collide(program, name) {
+                self.tap_runners.push(runner);
+            }
+        }
+    }
+    pub(crate) fn key_object(&mut self, key: &str) {
+        if self.run != RunState::Playing || self.tap_runners.len() >= 16 {
+            return;
+        }
+        if let Some(program) = &self.script_program {
+            if let Some(runner) = ainsoft_script::Runner::for_key(program, key) {
+                self.tap_runners.push(runner);
+            }
+        }
+    }
     pub(crate) fn tap_object(&mut self, name: &str) {
         if self.run != RunState::Playing || self.tap_runners.len() >= 16 {
             return;
@@ -711,7 +740,7 @@ mod tests {
         let mut state = EditorState::default();
         let id = cube_id(&state);
         state.scene.node_mut(id).expect("exists").transform.position = Vec3::new(0.0, 3.0, 0.0);
-        state.scene.script = "when play:\n".to_string();
+        state.scene.script = "on start:\n".to_string();
         (state, id)
     }
 
@@ -742,7 +771,7 @@ mod tests {
         let mut state = EditorState::default();
         let id = cube_id(&state);
         state.scene.script =
-            "when play:\n    say start\nwhen tap cube:\n    cube jump 5\n".to_string();
+            "on start:\n    say start\non tap cube:\n    cube jump 5\n".to_string();
         state.play();
         for _ in 0..30 {
             state.advance_physics(crate::physics::STEP);
@@ -926,7 +955,7 @@ mod regression_tests {
     fn tap_error_stays_in_the_console() {
         let mut state = EditorState::default();
         state.scene.script =
-            "when play:\n    say hello\nwhen tap cube:\n    ghost jump 1\n".to_string();
+            "on start:\n    say hello\non tap cube:\n    ghost jump 1\n".to_string();
         state.play();
         step(&mut state, 3);
         state.tap_object("Cube");
@@ -953,7 +982,7 @@ mod regression_tests {
     fn script_moves_respect_the_ground_without_lifting_it() {
         let mut state = EditorState::default();
         state.scene.script =
-            "when play:\n    ground move down 2\n    cube move down 9\n".to_string();
+            "on start:\n    ground move down 2\n    cube move down 9\n".to_string();
         let ground = id(&state, "Ground");
         let cube = id(&state, "Cube");
         state.scene.node_mut(cube).expect("cube").transform.scale = Vec3::splat(4.0);
@@ -976,7 +1005,7 @@ mod regression_tests {
         let first = id(&state, "Cube");
         let other = Transform::from_position(Vec3::new(8.0, 0.5, 0.0));
         let second = state.scene.add_node("cube", None, other);
-        state.scene.script = "when play:\n    cube move up 3\n".to_string();
+        state.scene.script = "on start:\n    cube move up 3\n".to_string();
         state.play();
         step(&mut state, 1);
         assert!(position(&state, first).y > 3.0);
