@@ -24,7 +24,9 @@ use app::App;
 
 fn run_with_event_loop(event_loop: EventLoop<()>, data_dir: Option<std::path::PathBuf>) {
     let mut app = App::new(data_dir);
-    event_loop.set_control_flow(ControlFlow::Poll);
+    // Redraw requests drive the frame loop. `Poll` would also spin a CPU
+    // core while the app is in the background.
+    event_loop.set_control_flow(ControlFlow::Wait);
     if let Err(error) = event_loop.run_app(&mut app) {
         log::error!("event loop error: {error}");
     }
