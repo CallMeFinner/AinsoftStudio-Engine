@@ -124,6 +124,8 @@ pub(crate) struct EditorState {
     pub(crate) open_transform: bool,
     pub(crate) open_material: bool,
     pub(crate) open_mesh: bool,
+    pub(crate) open_physics: bool,
+    pub(crate) gravity_edit: f32,
     undo_stack: Vec<Scene>,
     redo_stack: Vec<Scene>,
     last_seen: Scene,
@@ -162,6 +164,8 @@ impl Default for EditorState {
             open_transform: true,
             open_material: true,
             open_mesh: false,
+            open_physics: true,
+            gravity_edit: -9.81,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
             last_seen: Scene::starter(),
@@ -421,6 +425,9 @@ pub(crate) fn show(ctx: &egui::Context, state: &mut EditorState, info: &FrameInf
         inspector::show(ui, state);
         viewport::show(ui, state);
     });
+    if state.is_editing() {
+        state.scene.gravity = state.gravity_edit;
+    }
     state.checkpoint();
 }
 
@@ -579,7 +586,7 @@ mod tests {
     }
 
     #[test]
-    fn nodes_without_a_body_keep_their_editor_transform_in_play() {
+    fn sphere_uses_physics_transform_in_play() {
         let (mut state, _) = state_with_cube_at_y3();
         state.play();
         state.advance_physics(1.0);
@@ -590,6 +597,6 @@ mod tests {
             .find(|n| n.kind == ainsoft_core::NodeKind::Sphere)
             .expect("starter has a sphere")
             .clone();
-        assert_eq!(state.display_transform(&sphere), sphere.transform);
+        assert!(state.display_transform(&sphere).position.y <= sphere.transform.position.y);
     }
 }

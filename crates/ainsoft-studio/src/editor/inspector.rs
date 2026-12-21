@@ -93,7 +93,10 @@ fn content(ui: &mut egui::Ui, st: &mut EditorState) {
     let filter = st.inspector_filter.trim().to_lowercase();
     let wants = |title: &str| filter.is_empty() || title.to_lowercase().contains(&filter);
 
-    if !["transform", "material", "mesh"].iter().any(|t| wants(t)) {
+    if !["transform", "material", "mesh", "physics"]
+        .iter()
+        .any(|t| wants(t))
+    {
         ui.horizontal(|ui| {
             ui.add_space(16.0);
             ui.label(RichText::new("No matching sections.").color(theme::MUTED));
@@ -132,6 +135,16 @@ fn content(ui: &mut egui::Ui, st: &mut EditorState) {
                 let mut scale = shown.scale.to_array();
                 if widgets::vec3_row(ui, "Scale", &mut scale, 0.01, Some(0.1..=10.0)) && editing {
                     node.transform.scale = scale.into();
+                    match node.kind {
+                        ainsoft_core::NodeKind::Sphere => {
+                            node.transform.scale =
+                                ainsoft_core::glam::Vec3::splat(node.transform.scale.x);
+                        }
+                        ainsoft_core::NodeKind::Cylinder => {
+                            node.transform.scale.z = node.transform.scale.x;
+                        }
+                        _ => {}
+                    }
                 }
             });
         });
@@ -139,64 +152,121 @@ fn content(ui: &mut egui::Ui, st: &mut EditorState) {
 
     if wants("material") {
         widgets::section(ui, Icon::Drop, "Material", &mut st.open_material, |ui| {
-            let mut material = node.material.clone();
-            let mut changed = false;
+            ui.add_enabled_ui(editing, |ui| {
+                let mut material = node.material.clone();
+                let mut changed = false;
 
-            ui.horizontal(|ui| {
-                ui.add_sized(
-                    [76.0, 40.0],
-                    egui::Label::new(RichText::new("Color").size(15.0)),
-                );
-                ui.scope(|ui| {
-                    ui.spacing_mut().interact_size = vec2(40.0, 40.0);
-                    changed |= ui
-                        .color_edit_button_rgba_unmultiplied(&mut material.base_color)
-                        .changed();
+                ui.horizontal(|ui| {
+                    ui.add_sized(
+                        [76.0, 40.0],
+                        egui::Label::new(RichText::new("Color").size(15.0)),
+                    );
+                    ui.scope(|ui| {
+                        ui.spacing_mut().interact_size = vec2(40.0, 40.0);
+                        changed |= ui
+                            .color_edit_button_rgba_unmultiplied(&mut material.base_color)
+                            .changed();
+                    });
+                    let (r, _) =
+                        ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
+                    let p = ui.painter();
+                    p.rect_filled(r, 8.0, theme::FIELD_BG);
+                    p.rect_stroke(r, 8.0, Stroke::new(1.0, theme::LINE), StrokeKind::Inside);
+                    p.text(
+                        r.left_center() + vec2(14.0, 0.0),
+                        Align2::LEFT_CENTER,
+                        hex(material.base_color),
+                        FontId::proportional(15.0),
+                        theme::TEXT,
+                    );
                 });
-                let (r, _) =
-                    ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
-                let p = ui.painter();
-                p.rect_filled(r, 8.0, theme::FIELD_BG);
-                p.rect_stroke(r, 8.0, Stroke::new(1.0, theme::LINE), StrokeKind::Inside);
-                p.text(
-                    r.left_center() + vec2(14.0, 0.0),
-                    Align2::LEFT_CENTER,
-                    hex(material.base_color),
-                    FontId::proportional(15.0),
-                    theme::TEXT,
-                );
+
+                changed |= widgets::slider_row(ui, "Roughness", &mut material.roughness, true);
+                changed |= widgets::slider_row(ui, "Metallic", &mut material.metallic, true);
+                // Material has no emission field yet; shown disabled so the
+                // layout matches. Wire it up when the PBR fields land.
+                let mut emission = 0.0;
+                widgets::slider_row(ui, "Emission", &mut emission, false);
+
+                if changed && editing {
+                    node.material = material.sanitized();
+                }
             });
+        });
+    }
 
-            changed |= widgets::slider_row(ui, "Roughness", &mut material.roughness, true);
-            changed |= widgets::slider_row(ui, "Metallic", &mut material.metallic, true);
-            // Material has no emission field yet; shown disabled so the
-            // layout matches. Wire it up when the PBR fields land.
-            let mut emission = 0.0;
-            widgets::slider_row(ui, "Emission", &mut emission, false);
-
-            if changed {
-                node.material = material.sanitized();
-            }
+    if wants("physics") {
+        widgets::section(ui, Icon::Cube, "Physics", &mut st.open_physics, |ui| {
+            ui.add_enabled_ui(editing, |ui| {
+                ui.horizontal(|ui| {
+                    let dynamic = node.physics.body_type == ainsoft_core::BodyType::Dynamic;
+                    if ui.selectable_label(dynamic, "Dynamic").clicked() && editing {
+                        node.physics.body_type = ainsoft_core::BodyType::Dynamic;
+                    }
+                    if ui.selectable_label(!dynamic, "Static").clicked() && editing {
+                        node.physics.body_type = ainsoft_core::BodyType::Static;
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.add_sized(
+                        [76.0, 32.0],
+                        egui::Label::new(RichText::new("Mass").size(15.0)),
+                    );
+                    let mut mass = node.physics.mass;
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut mass)
+                                .range(0.01..=1000.0)
+                                .speed(0.1),
+                        )
+                        .changed()
+                        && editing
+                    {
+                        node.physics.mass = mass;
+                    }
+                });
+                let mut bounce = node.physics.restitution;
+                if widgets::slider_row(ui, "Bounciness", &mut bounce, editing) && editing {
+                    node.physics.restitution = bounce.clamp(0.0, 1.0);
+                }
+                ui.horizontal(|ui| {
+                    ui.add_sized(
+                        [76.0, 32.0],
+                        egui::Label::new(RichText::new("Gravity").size(15.0)),
+                    );
+                    ui.add(
+                        egui::DragValue::new(&mut st.gravity_edit)
+                            .range(-100.0..=100.0)
+                            .speed(0.1),
+                    );
+                });
+                let mut friction = node.physics.friction;
+                if widgets::slider_row(ui, "Friction", &mut friction, editing) && editing {
+                    node.physics.friction = friction.clamp(0.0, 1.0);
+                }
+            });
         });
     }
 
     if wants("mesh") {
         widgets::section(ui, Icon::Cube, "Mesh", &mut st.open_mesh, |ui| {
-            ui.horizontal(|ui| {
-                ui.add_sized(
-                    [76.0, 32.0],
-                    egui::Label::new(RichText::new("Name").size(15.0)),
-                );
-                ui.add(egui::TextEdit::singleline(&mut node.name).desired_width(f32::INFINITY));
+            ui.add_enabled_ui(editing, |ui| {
+                ui.horizontal(|ui| {
+                    ui.add_sized(
+                        [76.0, 32.0],
+                        egui::Label::new(RichText::new("Name").size(15.0)),
+                    );
+                    ui.add(egui::TextEdit::singleline(&mut node.name).desired_width(f32::INFINITY));
+                });
+                ui.horizontal(|ui| {
+                    ui.add_sized(
+                        [76.0, 32.0],
+                        egui::Label::new(RichText::new("Visible").size(15.0)),
+                    );
+                    ui.checkbox(&mut node.visible, "");
+                });
+                ui.label(RichText::new(format!("Node id {}", node.id.0)).color(theme::MUTED));
             });
-            ui.horizontal(|ui| {
-                ui.add_sized(
-                    [76.0, 32.0],
-                    egui::Label::new(RichText::new("Visible").size(15.0)),
-                );
-                ui.checkbox(&mut node.visible, "");
-            });
-            ui.label(RichText::new(format!("Node id {}", node.id.0)).color(theme::MUTED));
         });
     }
 }
