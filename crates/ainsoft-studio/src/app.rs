@@ -155,6 +155,13 @@ impl App {
         // Physics runs after the UI pass so a Play press this frame already
         // counts; only `Playing` feeds time in (Pause adds none).
         self.editor.advance_physics(frame_dt.as_secs_f32());
+        if !self.editor.viewport_active() {
+            // Fingers on the 3D view before the tab changed stop here.
+            self.touches.clear();
+            self.touch_start.clear();
+            self.gizmo_drag = None;
+            self.mouse_drag = None;
+        }
         if !self.editor.is_editing() {
             // A drag that began before Play must not keep editing.
             self.gizmo_drag = None;
@@ -165,6 +172,7 @@ impl App {
                 None => log::warn!("save requested but no writable folder is available"),
             }
         }
+        let srgb_surface = gpu.config.format.is_srgb();
         // Dynamic objects: every visible non-ground node is a
         // renderer object; shape from its stored kind, not its name.
         let mut objects = Vec::new();
@@ -195,11 +203,7 @@ impl App {
                     // until a full PBR pass lands.
                     let shine = (1.0 - node.material.roughness * 0.4)
                         * (1.0 + node.material.metallic * 0.5);
-                    [
-                        node.material.base_color[0].powf(2.2) * shine,
-                        node.material.base_color[1].powf(2.2) * shine,
-                        node.material.base_color[2].powf(2.2) * shine,
-                    ]
+                    tint(node.material.base_color, shine, srgb_surface)
                 },
             });
             ids.push(node.id);
@@ -320,6 +324,22 @@ impl App {
     }
 }
 
+/// Vertex color for a linear material color. An sRGB surface encodes on
+/// write; any other surface needs the value encoded here, or the object
+/// comes out much darker than its Inspector swatch.
+fn tint(base: [f32; 4], shine: f32, srgb_surface: bool) -> [f32; 3] {
+    [base[0], base[1], base[2]].map(|channel| {
+        let linear = (channel * shine).clamp(0.0, 1.0);
+        if srgb_surface {
+            linear
+        } else if linear <= 0.003_130_8 {
+            linear * 12.92
+        } else {
+            1.055 * linear.powf(1.0 / 2.4) - 0.055
+        }
+    })
+}
+
 impl ApplicationHandler for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_none() {
@@ -406,7 +426,8 @@ impl ApplicationHandler for App {
                         // Outside the 3D viewport = panel/bar UI.
                         // egui_wants_pointer_input lags one event, so
                         // test the rect directly or tool taps deselect.
-                        if pos.0 < 0.0
+                        if !self.editor.viewport_active()
+                            || pos.0 < 0.0
                             || pos.1 < 0.0
                             || pos.0 > width as f64
                             || pos.1 > height as f64
@@ -658,7 +679,7 @@ impl ApplicationHandler for App {
                             && cy >= vy as f64
                             && cx <= (vx + vw) as f64
                             && cy <= (vy + vh) as f64;
-                        inside.then_some(self.cursor)
+                        (inside && self.editor.viewport_active()).then_some(self.cursor)
                     }
                     ElementState::Released => None,
                 };
@@ -675,7 +696,7 @@ impl ApplicationHandler for App {
                     self.mouse_drag = Some((position.x, position.y));
                 }
             }
-            WindowEvent::MouseWheel { delta, .. } => {
+            WindowEvent::MouseWheel { delta, .. } if self.editor.viewport_active() => {
                 let lines = match delta {
                     MouseScrollDelta::LineDelta(_, y) => y,
                     MouseScrollDelta::PixelDelta(pos) => pos.y as f32 * 0.01,
