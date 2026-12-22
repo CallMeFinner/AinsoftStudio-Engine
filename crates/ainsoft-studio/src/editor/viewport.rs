@@ -48,19 +48,14 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
                 fullscreen_button(&ctx, st, pos2(rect.right() - 34.0, rect.bottom() - 26.0));
                 return;
             }
-            let bar = tool_bar(&ctx, st, pos2(rect.center().x, rect.top() + 24.0));
-            let extras = extra_bar(&ctx, st, pos2(rect.center().x, bar.bottom() + 6.0));
+            // LT: transform tools, under the axis gizmo.
+            let bar = tool_bar(&ctx, st, pos2(rect.left() + 10.0, rect.top() + 150.0));
             if st.fly_mode {
-                fly_pad(&ctx, st, pos2(rect.left() + 16.0, rect.bottom() - 70.0));
+                fly_pad(&ctx, st, pos2(bar.right() + 8.0, rect.bottom() - 70.0));
             }
-            // Persp is ~140 wide. If the viewport is too narrow to fit it
-            // beside the tool bar, put it under the bar, not on top of it.
-            let persp_y = if bar.right() + 156.0 > rect.right() {
-                extras.bottom() + 8.0
-            } else {
-                rect.top() + 26.0
-            };
-            persp_button(&ctx, st, pos2(rect.right() - 16.0, persp_y));
+            persp_button(&ctx, st, pos2(rect.right() - 16.0, rect.top() + 26.0));
+            // RT: snapping and camera helpers, under Persp.
+            extra_bar(&ctx, st, pos2(rect.right() - 10.0, rect.top() + 76.0));
             if st.is_editing() {
                 selection_chip(&ctx, st, pos2(rect.center().x, rect.bottom() - 78.0));
             }
@@ -75,11 +70,11 @@ fn tool_bar(ctx: &egui::Context, st: &mut EditorState, pos: Pos2) -> egui::Rect 
     let shown = Area::new(Id::unique("ainsoft_vp_tools"))
         .order(Order::Foreground)
         .fixed_pos(pos)
-        .pivot(Align2::CENTER_TOP)
+        .pivot(Align2::LEFT_TOP)
         .show(ctx, |ui| {
             widgets::float_frame().show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 2.0;
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
                     for tool in Tool::ALL {
                         let clicked = Pill::new(tool.label())
                             .icon(tool.icon())
@@ -103,11 +98,11 @@ fn extra_bar(ctx: &egui::Context, st: &mut EditorState, pos: Pos2) -> egui::Rect
     let shown = Area::new(Id::unique("ainsoft_vp_extra"))
         .order(Order::Foreground)
         .fixed_pos(pos)
-        .pivot(Align2::CENTER_TOP)
+        .pivot(Align2::RIGHT_TOP)
         .show(ctx, |ui| {
             widgets::float_frame().show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 2.0;
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
                     let pill = |ui: &mut egui::Ui, text: &str, on: bool| {
                         Pill::new(text).selected(on).height(30.0).show(ui).clicked()
                     };
