@@ -54,6 +54,9 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
                 rect.top() + 26.0
             };
             persp_button(&ctx, st, pos2(rect.right() - 16.0, persp_y));
+            if st.is_editing() {
+                selection_chip(&ctx, st, pos2(rect.center().x, rect.bottom() - 78.0));
+            }
             action_bar(&ctx, st, pos2(rect.center().x, rect.bottom() - 24.0));
             // No fullscreen icon in the viewport; the Explorer icon
             // button beside + enters fullscreen. The icon only
@@ -102,6 +105,44 @@ fn persp_button(ctx: &egui::Context, st: &mut EditorState, pos: Pos2) {
                     .height(38.0)
                     .chevron()
                     .show(ui);
+            });
+        });
+    st.ui_rects.push(shown.response.rect);
+}
+
+/// Says why the viewport behaves differently: Multi is on, or the
+/// selection is locked. Tapping it while locked unlocks.
+fn selection_chip(ctx: &egui::Context, st: &mut EditorState, pos: Pos2) {
+    let locked = st.all_targets_locked();
+    let t = ctx.animate_bool_with_time(Id::unique("vp_chip"), locked || st.multi_mode, 0.18);
+    if !(locked || st.multi_mode) {
+        return;
+    }
+    let count = st.targets().len();
+    let (icon, text) = if locked {
+        (Icon::Lock, "Locked - tap to unlock".to_string())
+    } else if count == 0 {
+        (Icon::Layers, "Multi: tap objects to select".to_string())
+    } else {
+        (Icon::Layers, format!("Multi: {count} selected"))
+    };
+    let shown = Area::new(Id::unique("ainsoft_vp_chip"))
+        .order(Order::Foreground)
+        .fixed_pos(pos + vec2(0.0, 10.0 * (1.0 - t)))
+        .pivot(Align2::CENTER_BOTTOM)
+        .show(ctx, |ui| {
+            ui.multiply_opacity(t);
+            widgets::float_frame().show(ui, |ui| {
+                if Pill::new(&text)
+                    .icon(icon)
+                    .selected(!locked)
+                    .height(30.0)
+                    .show(ui)
+                    .clicked()
+                    && locked
+                {
+                    st.toggle_lock_targets();
+                }
             });
         });
     st.ui_rects.push(shown.response.rect);

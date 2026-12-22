@@ -24,7 +24,7 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState, info: &FrameInfo) {
                     Some(st.tool.icon()),
                     &format!("{} tool", st.tool.label()),
                 );
-                let selected = usize::from(st.selected.is_some());
+                let selected = st.targets().len();
                 item(ui, Some(Icon::Check), &format!("{selected} selected"));
                 widgets::separator(ui, 18.0);
                 // Console button between selected and nodes.

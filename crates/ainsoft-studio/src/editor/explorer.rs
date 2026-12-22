@@ -13,6 +13,7 @@ enum Act {
     Select(NodeId),
     ToggleVisible(NodeId),
     Delete(NodeId),
+    Unlock(NodeId),
 }
 
 pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
@@ -195,15 +196,14 @@ fn explorer_tab(ui: &mut egui::Ui, st: &mut EditorState) {
     ui.add_space(12.0);
     ui.horizontal(|ui| {
         ui.add_space(12.0);
-        if ui.selectable_label(st.multi_mode, "Multi").clicked() {
-            st.multi_mode = !st.multi_mode;
-            if st.multi_mode {
-                if let Some(id) = st.selected {
-                    st.multi_selected = vec![id];
-                }
-            } else {
-                st.multi_selected.clear();
-            }
+        if widgets::Pill::new("Multi")
+            .icon(Icon::Layers)
+            .selected(st.multi_mode)
+            .height(32.0)
+            .show(ui)
+            .clicked()
+        {
+            st.set_multi(!st.multi_mode);
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.add_space(12.0);
@@ -235,64 +235,35 @@ fn explorer_tab(ui: &mut egui::Ui, st: &mut EditorState) {
             }
         });
     });
+    multi_banner(ui, st);
     ui.add_space(8.0);
-    // Action row like the reference: duplicate / eye / delete.
+    // Action row: duplicate / eye / lock / delete, for the whole selection.
     ui.horizontal(|ui| {
         ui.add_space(12.0);
-        if widgets::icon_button(
-            ui,
-            Icon::Duplicate,
-            vec2(32.0, 32.0),
-            widgets::Tone::Plain,
-            false,
-            st.selected.is_some(),
-        )
-        .clicked()
-        {
+        let any = !st.targets().is_empty();
+        let locked = st.all_targets_locked();
+        let button = |ui: &mut egui::Ui, icon, active, enabled| {
+            widgets::icon_button(
+                ui,
+                icon,
+                vec2(32.0, 32.0),
+                widgets::Tone::Plain,
+                active,
+                enabled,
+            )
+            .clicked()
+        };
+        if button(ui, Icon::Duplicate, false, any) {
             st.duplicate_selected();
         }
-        if widgets::icon_button(
-            ui,
-            Icon::Eye,
-            vec2(32.0, 32.0),
-            widgets::Tone::Plain,
-            false,
-            st.selected.is_some(),
-        )
-        .clicked()
-        {
-            if let Some(id) = st.selected {
-                st.toggle_visible(id);
-            }
+        if button(ui, Icon::Eye, false, any) {
+            st.toggle_visible_many(&st.targets());
         }
-        if widgets::icon_button(
-            ui,
-            Icon::Lock,
-            vec2(32.0, 32.0),
-            widgets::Tone::Plain,
-            st.selected.is_some_and(|id| st.locked_nodes.contains(&id)),
-            st.selected.is_some(),
-        )
-        .clicked()
-        {
-            if let Some(id) = st.selected {
-                if st.locked_nodes.contains(&id) {
-                    st.locked_nodes.retain(|x| *x != id);
-                } else {
-                    st.locked_nodes.push(id);
-                }
-            }
+        let lock_icon = if locked { Icon::Lock } else { Icon::Unlock };
+        if button(ui, lock_icon, locked, any) {
+            st.toggle_lock_targets();
         }
-        if widgets::icon_button(
-            ui,
-            Icon::Trash,
-            vec2(32.0, 32.0),
-            widgets::Tone::Plain,
-            false,
-            st.selected.is_some(),
-        )
-        .clicked()
-        {
+        if button(ui, Icon::Trash, false, st.any_target_unlocked()) {
             st.delete_selected();
         }
     });
@@ -332,7 +303,12 @@ fn explorer_tab(ui: &mut egui::Ui, st: &mut EditorState) {
             ui.add_space(6.0);
             for (id, depth) in rows {
                 if let Some(node) = st.scene.node(id) {
-                    row(ui, node, depth + 1, st.selected == Some(id), &mut acts);
+                    let state = RowState {
+                        selected: st.is_selected(id),
+                        locked: st.is_locked(id),
+                        multi: st.multi_mode,
+                    };
+                    row(ui, node, depth + 1, state, &mut acts);
                     ui.add_space(6.0);
                 }
             }
@@ -357,11 +333,52 @@ fn explorer_tab(ui: &mut egui::Ui, st: &mut EditorState) {
 
     for act in acts {
         match act {
-            Act::Select(id) => st.selected = Some(id),
+            Act::Select(id) => st.pick(Some(id)),
+            Act::Unlock(id) => st.unlock(id),
             Act::ToggleVisible(id) => st.toggle_visible(id),
             Act::Delete(id) => st.delete_node(id),
         }
     }
+}
+
+/// Slides open while Multi is on: what mode this is, how many are
+/// picked, and quick All / Clear.
+fn multi_banner(ui: &mut egui::Ui, st: &mut EditorState) {
+    let t = ui
+        .ctx()
+        .animate_bool_with_time(egui::Id::unique("multi_banner"), st.multi_mode, 0.18);
+    if t <= 0.0 {
+        return;
+    }
+    ui.add_space(8.0 * t);
+    ui.scope(|ui| {
+        ui.multiply_opacity(t);
+        ui.horizontal(|ui| {
+            ui.add_space(12.0);
+            ui.label(
+                RichText::new(format!("{} selected", st.multi_selected.len()))
+                    .size(14.0)
+                    .color(theme::ACCENT),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_space(12.0);
+                if ui.button("Clear").clicked() {
+                    st.select_all_of(Vec::new());
+                }
+                if ui.button("All").clicked() {
+                    // The ground is left out so group moves do not drag it.
+                    let ids = st
+                        .scene
+                        .nodes()
+                        .iter()
+                        .filter(|n| n.kind != ainsoft_core::NodeKind::Ground)
+                        .map(|n| n.id)
+                        .collect();
+                    st.select_all_of(ids);
+                }
+            });
+        });
+    });
 }
 
 /// Hierarchy order with depth, or a flat list of matches while searching.
@@ -403,25 +420,44 @@ fn icon_for(kind: ainsoft_core::NodeKind) -> Icon {
     }
 }
 
-fn row(ui: &mut egui::Ui, node: &Node, depth: usize, selected: bool, acts: &mut Vec<Act>) {
+struct RowState {
+    selected: bool,
+    locked: bool,
+    multi: bool,
+}
+
+fn row(ui: &mut egui::Ui, node: &Node, depth: usize, state: RowState, acts: &mut Vec<Act>) {
+    let RowState {
+        selected,
+        locked,
+        multi,
+    } = state;
     let (full, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
     let rect = full.shrink2(vec2(10.0, 0.0));
     let eye_rect =
         Rect::from_center_size(pos2(rect.right() - 22.0, rect.center().y), vec2(28.0, 28.0));
-    let del_rect =
+    // Second slot: the lock badge, or else the trash of a single selection.
+    let slot_rect =
         Rect::from_center_size(pos2(rect.right() - 54.0, rect.center().y), vec2(28.0, 28.0));
     let eye = ui.interact(
         eye_rect,
         ui.scope_id().with(("eye", node.id.0)),
         Sense::click(),
     );
-    let del = selected.then(|| {
+    let has_slot = locked || (selected && !multi);
+    let slot = has_slot.then(|| {
         ui.interact(
-            del_rect,
-            ui.scope_id().with(("del", node.id.0)),
+            slot_rect,
+            ui.scope_id().with(("slot", node.id.0)),
             Sense::click(),
         )
     });
+    // Checkboxes slide in with Multi; lock badges pop in.
+    let ctx = ui.ctx();
+    let check = ctx.animate_bool_with_time(egui::Id::unique("row_checks"), multi, 0.18);
+    let tick =
+        ctx.animate_bool_with_time(egui::Id::unique(("row_tick", node.id.0)), selected, 0.12);
+    let pop = ctx.animate_bool_with_time(egui::Id::unique(("row_lock", node.id.0)), locked, 0.2);
 
     let p = ui.painter();
     if selected {
@@ -440,11 +476,26 @@ fn row(ui: &mut egui::Ui, node: &Node, depth: usize, selected: bool, acts: &mut 
     } else {
         theme::MUTED
     };
-    let x0 = rect.left() + 12.0 + depth as f32 * 16.0;
+    let mut x0 = rect.left() + 12.0 + depth as f32 * 16.0;
+    if check > 0.0 {
+        let center = pos2(rect.left() + 14.0, rect.center().y);
+        let square = Rect::from_center_size(center, vec2(15.0, 15.0) * check);
+        p.rect_stroke(
+            square,
+            4.0,
+            Stroke::new(1.4, theme::MUTED),
+            StrokeKind::Inside,
+        );
+        if tick > 0.0 {
+            p.rect_filled(square, 4.0, theme::ACCENT.gamma_multiply(tick));
+            Icon::Check.paint(p, center, 11.0 * tick, egui::Color32::WHITE);
+        }
+        x0 += 10.0 * check;
+    }
     icon_for(node.kind).paint(p, pos2(x0 + 9.0, rect.center().y), 18.0, theme::TEXT_SOFT);
     let name_left = x0 + 32.0;
-    let name_right = if selected {
-        del_rect.left()
+    let name_right = if has_slot {
+        slot_rect.left()
     } else {
         eye_rect.left()
     } - 4.0;
@@ -472,12 +523,19 @@ fn row(ui: &mut egui::Ui, node: &Node, depth: usize, selected: bool, acts: &mut 
             Stroke::new(1.6, eye_color),
         );
     }
-    if del.is_some() {
-        Icon::Trash.paint(p, del_rect.center(), 18.0, theme::TEXT_SOFT);
+    if locked {
+        let size = 18.0 * (1.0 + 0.4 * (pop * std::f32::consts::PI).sin());
+        Icon::Lock.paint(p, slot_rect.center(), size, theme::AMBER);
+    } else if has_slot {
+        Icon::Trash.paint(p, slot_rect.center(), 18.0, theme::TEXT_SOFT);
     }
 
-    if del.is_some_and(|d| d.clicked()) {
-        acts.push(Act::Delete(node.id));
+    if slot.is_some_and(|r| r.clicked()) {
+        acts.push(if locked {
+            Act::Unlock(node.id)
+        } else {
+            Act::Delete(node.id)
+        });
     } else if eye.clicked() {
         acts.push(Act::ToggleVisible(node.id));
     } else if resp.clicked() {

@@ -105,7 +105,31 @@ fn content(ui: &mut egui::Ui, st: &mut EditorState) {
     }
     // While a Play session exists the scene is frozen: show where the
     // simulation has the node, read-only, instead of the stale editor value.
-    let editing = st.is_editing();
+    let scene_editing = st.is_editing();
+    let locked = st.is_locked(id);
+    let editing = scene_editing && !locked;
+    let count = st.targets().len();
+    if st.multi_mode && count > 1 {
+        let name = st
+            .scene
+            .node(id)
+            .map(|n| n.name.clone())
+            .unwrap_or_default();
+        note(
+            ui,
+            theme::ACCENT,
+            &format!("{count} selected. Fields edit {name}; gizmo drags apply to all unlocked."),
+        );
+    }
+    if locked {
+        note(ui, theme::AMBER, "Locked. Unlock to edit.");
+        ui.horizontal(|ui| {
+            ui.add_space(16.0);
+            if ui.button("Unlock").clicked() {
+                st.unlock(id);
+            }
+        });
+    }
     let live = st.scene.node(id).map(|node| st.display_transform(node));
     let Some(node) = st.scene.node_mut(id) else {
         return;
@@ -203,38 +227,40 @@ fn content(ui: &mut egui::Ui, st: &mut EditorState) {
 
     if wants("physics") {
         widgets::section(ui, Icon::Cube, "Physics", &mut st.open_physics, |ui| {
-            ui.add_enabled_ui(editing, |ui| {
-                ui.horizontal(|ui| {
-                    let dynamic = node.physics.body_type == ainsoft_core::BodyType::Dynamic;
-                    if ui.selectable_label(dynamic, "Dynamic").clicked() && editing {
-                        node.physics.body_type = ainsoft_core::BodyType::Dynamic;
-                    }
-                    if ui.selectable_label(!dynamic, "Static").clicked() && editing {
-                        node.physics.body_type = ainsoft_core::BodyType::Static;
+            ui.add_enabled_ui(scene_editing, |ui| {
+                ui.add_enabled_ui(editing, |ui| {
+                    ui.horizontal(|ui| {
+                        let dynamic = node.physics.body_type == ainsoft_core::BodyType::Dynamic;
+                        if ui.selectable_label(dynamic, "Dynamic").clicked() && editing {
+                            node.physics.body_type = ainsoft_core::BodyType::Dynamic;
+                        }
+                        if ui.selectable_label(!dynamic, "Static").clicked() && editing {
+                            node.physics.body_type = ainsoft_core::BodyType::Static;
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.add_sized(
+                            [76.0, 32.0],
+                            egui::Label::new(RichText::new("Mass").size(15.0)),
+                        );
+                        let mut mass = node.physics.mass;
+                        if ui
+                            .add(
+                                egui::DragValue::new(&mut mass)
+                                    .range(0.01..=1000.0)
+                                    .speed(0.1),
+                            )
+                            .changed()
+                            && editing
+                        {
+                            node.physics.mass = mass;
+                        }
+                    });
+                    let mut bounce = node.physics.restitution;
+                    if widgets::slider_row(ui, "Bounciness", &mut bounce, editing) && editing {
+                        node.physics.restitution = bounce.clamp(0.0, 1.0);
                     }
                 });
-                ui.horizontal(|ui| {
-                    ui.add_sized(
-                        [76.0, 32.0],
-                        egui::Label::new(RichText::new("Mass").size(15.0)),
-                    );
-                    let mut mass = node.physics.mass;
-                    if ui
-                        .add(
-                            egui::DragValue::new(&mut mass)
-                                .range(0.01..=1000.0)
-                                .speed(0.1),
-                        )
-                        .changed()
-                        && editing
-                    {
-                        node.physics.mass = mass;
-                    }
-                });
-                let mut bounce = node.physics.restitution;
-                if widgets::slider_row(ui, "Bounciness", &mut bounce, editing) && editing {
-                    node.physics.restitution = bounce.clamp(0.0, 1.0);
-                }
                 ui.horizontal(|ui| {
                     ui.add_sized(
                         [76.0, 32.0],
@@ -277,8 +303,19 @@ fn content(ui: &mut egui::Ui, st: &mut EditorState) {
     }
 }
 
+fn note(ui: &mut egui::Ui, color: egui::Color32, text: &str) {
+    ui.horizontal(|ui| {
+        ui.add_space(16.0);
+        ui.add(egui::Label::new(RichText::new(text).size(14.0).color(color)).wrap());
+    });
+}
+
 /// Keeps locked axes equal, following whichever field was just edited.
-fn locked_scale(kind: ainsoft_core::NodeKind, old: [f32; 3], mut new: [f32; 3]) -> [f32; 3] {
+pub(super) fn locked_scale(
+    kind: ainsoft_core::NodeKind,
+    old: [f32; 3],
+    mut new: [f32; 3],
+) -> [f32; 3] {
     let edited = (0..3).find(|&i| new[i] != old[i]).unwrap_or(0);
     let value = new[edited];
     match kind {

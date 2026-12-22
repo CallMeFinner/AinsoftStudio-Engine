@@ -24,6 +24,7 @@ pub(crate) const CRUMB_BG: Color32 = Color32::from_rgb(0x10, 0x20, 0x3f);
 pub(crate) const TAB_BLUE: Color32 = Color32::from_rgb(0x1d, 0x56, 0xc4);
 pub(crate) const HOVER: Color32 = Color32::from_rgb(0x12, 0x20, 0x3c);
 
+pub(crate) const AMBER: Color32 = Color32::from_rgb(0xe0, 0xa8, 0x2e);
 pub(crate) const GREEN: Color32 = Color32::from_rgb(0x22, 0xc5, 0x5e);
 pub(crate) const GREEN_BG: Color32 = Color32::from_rgb(0x0f, 0x3a, 0x22);
 pub(crate) const GREEN_EDGE: Color32 = Color32::from_rgb(0x1f, 0x7a, 0x45);

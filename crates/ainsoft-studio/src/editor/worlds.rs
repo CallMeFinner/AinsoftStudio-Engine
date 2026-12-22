@@ -108,11 +108,11 @@ impl EditorState {
     }
 
     fn replace_scene(&mut self, scene: Scene) {
-        self.selected = scene.nodes().first().map(|n| n.id);
         self.gravity_edit = scene.gravity;
         self.last_seen = scene.clone();
         self.saved_scene = scene.clone();
         self.scene = scene;
+        self.reset_selection();
         self.undo_stack.clear();
         self.redo_stack.clear();
         self.save_blocked = false;

@@ -19,6 +19,7 @@ mod icons;
 mod inspector;
 mod lobby;
 mod script;
+mod selection;
 mod status_bar;
 mod theme;
 mod top_bar;
@@ -493,12 +494,7 @@ impl EditorState {
             self.gravity_edit = self.scene.gravity;
             self.last_checkpoint = std::time::Instant::now() - std::time::Duration::from_secs(2);
             self.last_seen = self.scene.clone();
-            if self
-                .selected
-                .is_some_and(|id| self.scene.node(id).is_none())
-            {
-                self.selected = None;
-            }
+            self.prune_selection();
         }
     }
 
@@ -512,12 +508,7 @@ impl EditorState {
             self.gravity_edit = self.scene.gravity;
             self.last_checkpoint = std::time::Instant::now() - std::time::Duration::from_secs(2);
             self.last_seen = self.scene.clone();
-            if self
-                .selected
-                .is_some_and(|id| self.scene.node(id).is_none())
-            {
-                self.selected = None;
-            }
+            self.prune_selection();
         }
     }
 
@@ -558,7 +549,7 @@ impl EditorState {
         if let Some(node) = self.scene.node_mut(id) {
             node.kind = kind;
         }
-        self.selected = Some(id);
+        self.select_all_of(vec![id]);
         self.end_action();
     }
 
@@ -572,29 +563,42 @@ impl EditorState {
         let id = self
             .scene
             .add_node(name, None, Transform::from_position(position));
-        self.selected = Some(id);
+        self.select_all_of(vec![id]);
         self.end_action();
     }
 
+    /// Copies every selected node as one undo step.
     pub(crate) fn duplicate_selected(&mut self) {
         if !self.is_editing() || self.is_full() {
             return;
         }
-        let Some(node) = self.selected.and_then(|id| self.scene.node(id)).cloned() else {
+        let nodes: Vec<_> = self
+            .targets()
+            .into_iter()
+            .filter_map(|id| self.scene.node(id).cloned())
+            .collect();
+        if nodes.is_empty() {
             return;
-        };
-        self.begin_action();
-        let mut transform = node.transform;
-        transform.position.x += 1.0;
-        let name = self.unused_name(&format!("{} Copy", node.name));
-        let id = self.scene.add_node(name, node.parent, transform);
-        if let Some(copy) = self.scene.node_mut(id) {
-            copy.kind = node.kind;
-            copy.material = node.material.clone();
-            copy.visible = node.visible;
-            copy.physics = node.physics;
         }
-        self.selected = Some(id);
+        self.begin_action();
+        let mut copies = Vec::new();
+        for node in nodes {
+            if self.is_full() {
+                break;
+            }
+            let mut transform = node.transform;
+            transform.position.x += 1.0;
+            let name = self.unused_name(&format!("{} Copy", node.name));
+            let id = self.scene.add_node(name, node.parent, transform);
+            if let Some(copy) = self.scene.node_mut(id) {
+                copy.kind = node.kind;
+                copy.material = node.material.clone();
+                copy.visible = node.visible;
+                copy.physics = node.physics;
+            }
+            copies.push(id);
+        }
+        self.select_all_of(copies);
         self.end_action();
     }
 
@@ -612,10 +616,10 @@ impl EditorState {
         };
         match Scene::from_json(&text) {
             Ok(scene) => {
-                self.selected = scene.nodes().first().map(|n| n.id);
                 self.gravity_edit = scene.gravity;
                 self.last_seen = scene.clone();
                 self.scene = scene;
+                self.reset_selection();
                 self.undo_stack.clear();
                 self.redo_stack.clear();
                 self.saved_scene = self.scene.clone();
@@ -656,19 +660,57 @@ impl EditorState {
     }
 
     pub(crate) fn delete_selected(&mut self) {
-        if let Some(id) = self.selected {
-            self.delete_node(id);
-        }
+        self.delete_nodes(&self.targets());
     }
 
     pub(crate) fn delete_node(&mut self, id: NodeId) {
-        if !self.is_editing() || self.scene.node(id).is_none() {
+        self.delete_nodes(&[id]);
+    }
+
+    /// Deletes the unlocked nodes among `ids` as one undo step. A node
+    /// with a locked descendant stays too, since deleting it takes both.
+    fn delete_nodes(&mut self, ids: &[NodeId]) {
+        let doomed: Vec<_> = ids
+            .iter()
+            .copied()
+            .filter(|id| self.scene.node(*id).is_some())
+            .filter(|id| {
+                !self.locked_nodes.iter().any(|locked| {
+                    let mut at = Some(*locked);
+                    while let Some(node) = at {
+                        if node == *id {
+                            return true;
+                        }
+                        at = self.scene.node(node).and_then(|n| n.parent);
+                    }
+                    false
+                })
+            })
+            .collect();
+        if !self.is_editing() || doomed.is_empty() {
             return;
         }
         self.begin_action();
-        self.scene.remove_node(id);
-        if self.selected.is_some_and(|s| self.scene.node(s).is_none()) {
-            self.selected = None;
+        for id in doomed {
+            self.scene.remove_node(id);
+        }
+        self.prune_selection();
+        self.end_action();
+    }
+
+    /// Hides every node in `ids` if any is visible, else shows them all.
+    pub(crate) fn toggle_visible_many(&mut self, ids: &[NodeId]) {
+        if !self.is_editing() || ids.is_empty() {
+            return;
+        }
+        let show = !ids
+            .iter()
+            .any(|id| self.scene.node(*id).is_some_and(|n| n.visible));
+        self.begin_action();
+        for id in ids {
+            if let Some(node) = self.scene.node_mut(*id) {
+                node.visible = show;
+            }
         }
         self.end_action();
     }
@@ -1063,6 +1105,25 @@ mod regression_tests {
         assert_eq!(state.scene.nodes().len(), 5);
         state.undo();
         assert_eq!(state.scene.nodes().len(), 4);
+    }
+
+    #[test]
+    fn multi_and_lock_ui_draws_without_panicking() {
+        let ctx = egui::Context::default();
+        let mut state = EditorState {
+            workspace: Workspace::Model,
+            ..EditorState::default()
+        };
+        state.set_multi(true);
+        state.pick(Some(id(&state, "Sphere")));
+        for _ in 0..3 {
+            frame(&ctx, &mut state);
+        }
+        state.toggle_lock_targets();
+        for _ in 0..3 {
+            frame(&ctx, &mut state);
+        }
+        assert!(state.all_targets_locked());
     }
 
     #[test]

@@ -19,6 +19,7 @@ pub(crate) enum Icon {
     Minimize,
     Compress,
     Lock,
+    Unlock,
     Cone,
     Capsule,
     Torus,
@@ -309,6 +310,18 @@ impl Icon {
                     StrokeKind::Inside,
                 ));
                 add(path(&arc(0.0, -0.02, 0.22, 0.30, PI, TAU, 12)));
+                add(Shape::circle_filled(q(0.0, 0.20), size * 0.07, color));
+            }
+            Icon::Unlock => {
+                add(Shape::rect_stroke(
+                    rect(-0.34, -0.02, 0.34, 0.42),
+                    CornerRadius::same(2),
+                    st,
+                    StrokeKind::Inside,
+                ));
+                // Shackle swung open to the side.
+                add(path(&arc(0.30, -0.20, 0.20, 0.24, PI, TAU, 12)));
+                add(path(&[(0.10, -0.20), (0.10, -0.02)]));
                 add(Shape::circle_filled(q(0.0, 0.20), size * 0.07, color));
             }
             Icon::Minimize => {

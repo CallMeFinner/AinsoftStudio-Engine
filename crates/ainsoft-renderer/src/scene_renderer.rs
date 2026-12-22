@@ -32,6 +32,9 @@ pub struct SceneRenderer {
     gizmo_pipeline: wgpu::RenderPipeline,
     objects: Vec<SceneObject>,
     selected: Option<usize>,
+    /// Other members of a multi-selection: outlined, no gizmo.
+    group: Vec<usize>,
+    gizmo_visible: bool,
     scene_dirty: bool,
     gizmo_mode: GizmoMode,
 }
@@ -72,7 +75,7 @@ pub const GIZMO_LENGTH: f32 = 0.75;
 /// Writing past the buffer is a wgpu validation error, which aborts
 /// the app on release builds, so every part is truncated to its cap.
 pub const MAX_OBJECTS: usize = 512;
-const OUTLINE_MAX_VERTICES: usize = 6144;
+const OUTLINE_MAX_VERTICES: usize = 65_536;
 /// Rotate mode is the largest gizmo: 3 rings x CIRCLE_SEGMENTS thick lines.
 /// (It used to be 512, which cut the Z ring off: 3 * 32 * 6 = 576.)
 const GIZMO_MAX_VERTICES: usize = 3 * CIRCLE_SEGMENTS * VERTS_PER_THICK_LINE;
@@ -231,6 +234,8 @@ impl SceneRenderer {
             gizmo_pipeline,
             objects: starter_objects(),
             selected: None,
+            group: Vec::new(),
+            gizmo_visible: true,
             scene_dirty: true,
             gizmo_mode: GizmoMode::Move,
         }
@@ -290,6 +295,15 @@ impl SceneRenderer {
         }
     }
 
+    pub fn set_group(&mut self, group: Vec<usize>) {
+        self.group = group;
+    }
+
+    /// Hidden for locked objects, which also cannot be grabbed.
+    pub fn set_gizmo_visible(&mut self, visible: bool) {
+        self.gizmo_visible = visible;
+    }
+
     pub fn selected(&self) -> Option<usize> {
         self.selected
     }
@@ -338,6 +352,9 @@ impl SceneRenderer {
         width: f32,
         height: f32,
     ) -> Option<usize> {
+        if !self.gizmo_visible {
+            return None;
+        }
         let center = self.object_center(self.selected?)?;
         let (origin, dir) = crate::picking::screen_ray(camera, x, y, width, height);
         let threshold = (camera.distance * 0.04).max(0.12);
@@ -476,7 +493,10 @@ impl SceneRenderer {
             return (Vec::new(), Vec::new());
         };
         let c = object.center;
-        let outline = mesh_outline(object, eye);
+        let mut outline = mesh_outline(object, eye);
+        for other in self.group.iter().filter_map(|i| self.objects.get(*i)) {
+            outline.extend(mesh_outline(other, eye));
+        }
         // Gizmo by tool: arrows (move), rings (rotate), cube tips (scale).
         let mut gizmo = Vec::new();
         let axis_colors = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.2, 1.0]];
@@ -534,6 +554,9 @@ impl SceneRenderer {
                     }
                 }
             }
+        }
+        if !self.gizmo_visible {
+            gizmo.clear();
         }
         (outline, gizmo)
     }

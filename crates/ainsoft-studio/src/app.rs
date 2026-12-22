@@ -227,6 +227,15 @@ impl App {
             .and_then(|id| ids.iter().position(|n| *n == id));
         gpu.scene.set_objects(objects);
         gpu.scene.select_index(selected_index);
+        let group = self.editor.targets();
+        gpu.scene.set_group(
+            ids.iter()
+                .enumerate()
+                .filter(|(i, id)| Some(*i) != selected_index && group.contains(id))
+                .map(|(i, _)| i)
+                .collect(),
+        );
+        gpu.scene.set_gizmo_visible(!self.editor.primary_locked());
         gpu.scene.set_gizmo_mode(match self.editor.tool {
             editor::Tool::Rotate => GizmoMode::Rotate,
             editor::Tool::Scale => GizmoMode::Scale,
@@ -591,16 +600,13 @@ impl ApplicationHandler for App {
                                         if let Some((center, rotation, scale)) =
                                             gpu.scene.selected_transform()
                                         {
-                                            if let Some(node) = self
-                                                .editor
-                                                .selected
-                                                .and_then(|id| self.editor.scene.node_mut(id))
-                                            {
-                                                node.transform.position =
-                                                    ainsoft_core::clamp_position(center);
-                                                node.transform.rotation = rotation;
-                                                node.transform.scale = scale;
-                                            }
+                                            self.editor.transform_primary(
+                                                ainsoft_core::Transform {
+                                                    position: ainsoft_core::clamp_position(center),
+                                                    rotation,
+                                                    scale,
+                                                },
+                                            );
                                         }
                                     }
                                 }
@@ -613,15 +619,11 @@ impl ApplicationHandler for App {
                                     if let Some((center, rotation, scale)) =
                                         gpu.scene.selected_transform()
                                     {
-                                        if let Some(node) = self
-                                            .editor
-                                            .selected
-                                            .and_then(|id| self.editor.scene.node_mut(id))
-                                        {
-                                            node.transform.position = center;
-                                            node.transform.rotation = rotation;
-                                            node.transform.scale = scale;
-                                        }
+                                        self.editor.transform_primary(ainsoft_core::Transform {
+                                            position: center,
+                                            rotation,
+                                            scale,
+                                        });
                                     }
                                 }
                             } else if self.touches.len() == 1 {
@@ -691,7 +693,7 @@ impl ApplicationHandler for App {
                                             .selected()
                                             .and_then(|i| self.object_ids.get(i).copied());
                                         if self.editor.is_editing() {
-                                            self.editor.selected = tapped;
+                                            self.editor.pick(tapped);
                                         } else {
                                             // Play tap = script event, not a
                                             // selection change.
