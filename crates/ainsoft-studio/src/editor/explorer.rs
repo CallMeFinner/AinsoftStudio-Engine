@@ -263,8 +263,8 @@ fn explorer_tab(ui: &mut egui::Ui, st: &mut EditorState) {
                             "Cylinder",
                             Icon::Cylinder,
                         ),
-                        ("Plane", ainsoft_core::NodeKind::Plane, "Plane", Icon::Grid),
-                        ("Cone", ainsoft_core::NodeKind::Cone, "Cone", Icon::Cube),
+                        ("Plane", ainsoft_core::NodeKind::Plane, "Plane", Icon::Plane),
+                        ("Cone", ainsoft_core::NodeKind::Cone, "Cone", Icon::Cone),
                         (
                             "Capsule",
                             ainsoft_core::NodeKind::Capsule,
