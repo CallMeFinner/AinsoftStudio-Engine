@@ -334,18 +334,13 @@ impl Icon {
                 }
             }
             Icon::Ungroup => {
-                add(Shape::rect_stroke(
-                    rect(-0.42, -0.42, -0.04, -0.04),
-                    2.0,
-                    st,
-                    StrokeKind::Inside,
-                ));
-                add(Shape::rect_stroke(
-                    rect(0.04, 0.04, 0.42, 0.42),
-                    2.0,
-                    st,
-                    StrokeKind::Inside,
-                ));
+                // Broken frame with a cross: take the group apart.
+                add(path(&[(-0.44, -0.20), (-0.44, -0.44), (-0.20, -0.44)]));
+                add(path(&[(0.20, -0.44), (0.44, -0.44), (0.44, -0.20)]));
+                add(path(&[(0.44, 0.20), (0.44, 0.44), (0.20, 0.44)]));
+                add(path(&[(-0.20, 0.44), (-0.44, 0.44), (-0.44, 0.20)]));
+                add(path(&[(-0.18, -0.18), (0.18, 0.18)]));
+                add(path(&[(-0.18, 0.18), (0.18, -0.18)]));
             }
             Icon::Minimize => {
                 add(path(&[(-0.4, 0.18), (0.4, 0.18)]));
