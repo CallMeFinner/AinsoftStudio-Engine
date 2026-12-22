@@ -14,16 +14,21 @@
 #![allow(dead_code)]
 
 mod add_menu;
+mod commands;
 mod explorer;
 mod files;
 mod group;
+mod hierarchy;
 mod icons;
 mod inspector;
 mod lobby;
 mod menu;
 mod pivot;
+mod prefab;
+mod recovery;
 mod script;
 mod selection;
+mod snap;
 mod status_bar;
 mod theme;
 mod top_bar;
@@ -38,6 +43,7 @@ use ainsoft_core::{Node, NodeId, Scene, Transform};
 
 use crate::physics::PhysicsWorld;
 use ainsoft_renderer::scene_renderer::MAX_OBJECTS;
+pub(crate) use snap::base_half;
 
 /// Layout is designed at 1600 x 720 points (landscape phone).
 const DESIGN_W: f32 = 1600.0;
@@ -119,6 +125,22 @@ pub(crate) struct EditorState {
     pub(crate) environment_closed: bool,
     /// (yaw, pitch) the viewport camera should turn to.
     pub(crate) view_request: Option<(f32, f32)>,
+    /// (center, radius) the camera should frame.
+    pub(crate) focus_request: Option<(Vec3, f32)>,
+    /// One-finger drag looks around instead of orbiting.
+    pub(crate) fly_mode: bool,
+    /// (right, up, forward) held on the fly buttons this frame.
+    pub(crate) fly_input: Vec3,
+    pub(crate) snap_grid: bool,
+    pub(crate) snap_angle: bool,
+    pub(crate) snap_surface: bool,
+    /// Drag distance not yet turned into a snap step.
+    snap_rem: f32,
+    pub(crate) show_commands: bool,
+    pub(crate) command_search: String,
+    /// Unsaved work found on disk, waiting for Restore or Discard.
+    recovery: Option<Scene>,
+    recovery_at: std::time::Instant,
     /// Multi was switched on only to hold a tapped group.
     pub(crate) workspace: Workspace,
     pub(crate) tool: Tool,
@@ -223,6 +245,17 @@ impl Default for EditorState {
             world_closed: false,
             environment_closed: false,
             view_request: None,
+            focus_request: None,
+            fly_mode: false,
+            fly_input: Vec3::ZERO,
+            snap_grid: false,
+            snap_angle: false,
+            snap_surface: false,
+            snap_rem: 0.0,
+            show_commands: false,
+            command_search: String::new(),
+            recovery: None,
+            recovery_at: std::time::Instant::now(),
             workspace: Workspace::Home,
             tool: Tool::Select,
             left_tab: LeftTab::Explorer,
@@ -486,6 +519,10 @@ impl EditorState {
 
     /// The renderer draws a fixed number of objects, so adding stops there.
     fn is_full(&mut self) -> bool {
+        !self.has_room(1)
+    }
+
+    fn has_room(&mut self, extra: usize) -> bool {
         let drawn = self
             .scene
             .nodes()
@@ -497,13 +534,13 @@ impl EditorState {
                 )
             })
             .count();
-        let full = drawn >= MAX_OBJECTS;
+        let full = drawn + extra > MAX_OBJECTS;
         if full {
             self.script_error = true;
             self.script_console = format!("scene is full ({MAX_OBJECTS} objects)");
             log::warn!("{}", self.script_console);
         }
-        full
+        !full
     }
 
     pub(crate) fn can_undo(&self) -> bool {
@@ -599,37 +636,64 @@ impl EditorState {
         self.end_action();
     }
 
-    /// Copies every selected node as one undo step.
+    /// Copies every selected node, with its children, as one undo step.
     pub(crate) fn duplicate_selected(&mut self) {
-        if !self.is_editing() || self.is_full() {
+        if !self.is_editing() {
             return;
         }
-        let nodes: Vec<_> = self
+        let picked: Vec<NodeId> = self
             .targets()
             .into_iter()
-            .filter_map(|id| self.scene.node(id).cloned())
+            .filter(|id| {
+                self.scene
+                    .node(*id)
+                    .is_some_and(|n| n.kind != ainsoft_core::NodeKind::Ground)
+            })
             .collect();
-        if nodes.is_empty() {
+        let roots = hierarchy::roots(&self.scene, &picked);
+        let shapes = roots
+            .iter()
+            .flat_map(|id| std::iter::once(*id).chain(hierarchy::descendants(&self.scene, *id)))
+            .filter(|id| {
+                self.scene
+                    .node(*id)
+                    .is_some_and(|n| n.kind != ainsoft_core::NodeKind::Group)
+            })
+            .count();
+        if roots.is_empty() || !self.has_room(shapes) {
             return;
         }
         self.begin_action();
+        let source = self.scene.clone();
         let mut copies = Vec::new();
-        for node in nodes {
-            if self.is_full() {
-                break;
+        for root in roots {
+            let Some(parent) = source.node(root).map(|n| n.parent) else {
+                continue;
+            };
+            let made = hierarchy::copy_subtree(&source, root, &mut self.scene, parent);
+            for (old, new) in made {
+                let Some(was) = source.node(old) else {
+                    continue;
+                };
+                let base = if old == root {
+                    format!("{} Copy", was.name)
+                } else {
+                    was.name.clone()
+                };
+                if let Some(node) = self.scene.node_mut(new) {
+                    node.name.clear();
+                }
+                let name = self.unused_name(&base);
+                if let Some(node) = self.scene.node_mut(new) {
+                    node.name = name;
+                    if node.kind != ainsoft_core::NodeKind::Group {
+                        node.transform.position.x += 1.0;
+                    }
+                }
+                if old == root {
+                    copies.push(new);
+                }
             }
-            let mut transform = node.transform;
-            transform.position.x += 1.0;
-            let name = self.unused_name(&format!("{} Copy", node.name));
-            let id = self.scene.add_node(name, node.parent, transform);
-            if let Some(copy) = self.scene.node_mut(id) {
-                copy.kind = node.kind;
-                copy.material = node.material.clone();
-                copy.visible = node.visible;
-                copy.physics = node.physics;
-                copy.environment = node.environment;
-            }
-            copies.push(id);
         }
         self.select_all_of(copies);
         self.end_action();
@@ -841,6 +905,7 @@ pub(crate) fn show(ctx: &egui::Context, state: &mut EditorState, info: &FrameInf
     // Panel order matters: top/bottom, then sides, then the center.
     let was_home = state.workspace == Workspace::Home;
     ctx.root_ui(|ui| {
+        recovery::show(ui.ctx(), state);
         if state.workspace == Workspace::Home {
             lobby::show(ui, state);
             state.ui_rects.clear();
@@ -858,6 +923,7 @@ pub(crate) fn show(ctx: &egui::Context, state: &mut EditorState, info: &FrameInf
             viewport::show(ui, state);
             add_menu::show(ui.ctx(), state);
         }
+        commands::show(ui.ctx(), state);
         if !state.viewport_active() {
             state.ui_rects.clear();
         }
@@ -871,11 +937,54 @@ pub(crate) fn show(ctx: &egui::Context, state: &mut EditorState, info: &FrameInf
     }
     let holding = state.gizmo_held || ctx.input(|input| input.pointer.any_down());
     state.checkpoint(holding);
+    if !holding {
+        state.tick_recovery();
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Draws every workspace and popup once, to catch panics in layout.
+    #[test]
+    fn every_screen_draws() {
+        let ctx = egui::Context::default();
+        let mut state = EditorState {
+            fly_mode: true,
+            show_commands: true,
+            recovery: Some(Scene::starter()),
+            ..Default::default()
+        };
+        state.group_selected();
+        let info = FrameInfo {
+            fps: 60.0,
+            frame_ms: 16.0,
+            backend_name: "test",
+            adapter_name: "test",
+            surface_px: [1600, 720],
+            native_ppp: 1.0,
+        };
+        for workspace in [
+            Workspace::Home,
+            Workspace::Model,
+            Workspace::Ui,
+            Workspace::Script,
+        ] {
+            state.workspace = workspace;
+            for _ in 0..3 {
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1600.0, 720.0),
+                    )),
+                    ..Default::default()
+                };
+                let mut out = ctx.run_pass(input, |c| show(c, &mut state, &info));
+                out.textures_delta.clear();
+            }
+        }
+    }
 
     #[test]
     fn starter_selects_the_cube() {
