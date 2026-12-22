@@ -55,19 +55,52 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
                                         "Button" => "[ Button ]",
                                         "Image" => "[ Image ]",
                                         "Score" => "Score: 0",
-                                        "Health Bar" => "HP ██████░░",
+                                        "Health Bar" => "HP 100",
                                         "Timer" => "00:00",
-                                        "Joystick" => "◯ Joystick",
-                                        "Jump Button" => "( Jump )",
-                                        _ => "II Pause",
+                                        "Joystick" => "Joystick",
+                                        "Jump Button" => "Jump",
+                                        _ => "II",
                                     };
-                                    if ui
-                                        .add_sized(
-                                            vec2(160.0, 56.0),
-                                            egui::Button::new(format!("{preview}\n{item}")),
-                                        )
-                                        .clicked()
-                                    {
+                                    let (rect, resp) = ui.allocate_exact_size(
+                                        vec2(160.0, 84.0),
+                                        egui::Sense::click(),
+                                    );
+                                    let down = resp.is_pointer_button_down_on();
+                                    let fill = if down {
+                                        theme::ACTIVE_BG
+                                    } else if resp.hovered() {
+                                        theme::HOVER
+                                    } else {
+                                        theme::PANEL_2
+                                    };
+                                    let edge = if down || resp.hovered() {
+                                        theme::ACCENT
+                                    } else {
+                                        theme::LINE
+                                    };
+                                    let painter = ui.painter();
+                                    painter.rect_filled(rect, 12.0, fill);
+                                    painter.rect_stroke(
+                                        rect,
+                                        12.0,
+                                        egui::Stroke::new(1.0, edge),
+                                        egui::StrokeKind::Inside,
+                                    );
+                                    painter.text(
+                                        egui::pos2(rect.center().x, rect.top() + 30.0),
+                                        egui::Align2::CENTER_CENTER,
+                                        preview,
+                                        egui::FontId::proportional(16.0),
+                                        theme::ACCENT,
+                                    );
+                                    painter.text(
+                                        egui::pos2(rect.center().x, rect.bottom() - 18.0),
+                                        egui::Align2::CENTER_CENTER,
+                                        item,
+                                        egui::FontId::proportional(13.0),
+                                        theme::TEXT_SOFT,
+                                    );
+                                    if resp.clicked() {
                                         let text = match item {
                                             "Score" => "Score: 0".into(),
                                             "Health Bar" => "HP 100/100".into(),
