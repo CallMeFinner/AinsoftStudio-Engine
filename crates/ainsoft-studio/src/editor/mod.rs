@@ -314,7 +314,7 @@ impl EditorState {
                         self.script_runner = None;
                         self.script_program = None;
                         self.script_error = true;
-                        self.script_console = error.to_string();
+                        self.script_console = locate_script_error(&self.scene, &error);
                     }
                 }
                 self.said_seen = 0;
@@ -364,7 +364,7 @@ impl EditorState {
             };
             if let Some(error) = error {
                 self.script_error = true;
-                self.script_console = error.to_string();
+                self.script_console = locate_script_error(&self.scene, &error);
             } else if world.say_count != self.said_seen && !self.script_error {
                 // An error stays on screen until the next Play.
                 if let Some(said) = world.said.last() {
@@ -732,6 +732,28 @@ impl EditorState {
             && self.workspace != Workspace::Home
             && self.workspace != Workspace::Ui
     }
+}
+
+/// Play joins the world script and every node script; this turns a
+/// line of that joined text back into the script it came from.
+fn locate_script_error(scene: &Scene, error: &ainsoft_script::ScriptError) -> String {
+    let mut line = error.line;
+    let mut before = scene.script.split('\n').count();
+    if line <= before {
+        return error.to_string();
+    }
+    line -= before;
+    for node in scene.nodes() {
+        if node.script.trim().is_empty() {
+            continue;
+        }
+        before = node.script.split('\n').count();
+        if line <= before {
+            return format!("{} script, line {line}: {}", node.name, error.message);
+        }
+        line -= before;
+    }
+    error.to_string()
 }
 
 /// Writes `scene` beside `path`, flushes it to disk, then renames it over
@@ -1134,6 +1156,20 @@ mod regression_tests {
         }
         // Plus the ground, which is not a drawn object.
         assert_eq!(state.scene.nodes().len(), MAX_OBJECTS + 1);
+    }
+
+    #[test]
+    fn node_script_errors_use_their_own_line_numbers() {
+        let mut state = EditorState::default();
+        state.scene.script = "on start:\n    say a".to_string();
+        let cube = id(&state, "Cube");
+        state.scene.node_mut(cube).expect("cube").script = "on start:\n    cube jupm 5".to_string();
+        state.play();
+        assert!(
+            state.script_console.starts_with("Cube script, line 2:"),
+            "{}",
+            state.script_console
+        );
     }
 
     #[test]
