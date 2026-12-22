@@ -25,6 +25,7 @@ fn push_quad_normal(
     let base = mesh.vertices.len() as u32;
     for position in corners {
         mesh.vertices.push(Vertex {
+            surface: [0.0; 3],
             position,
             color,
             normal,
@@ -72,6 +73,7 @@ pub fn sphere(radius: f32, color: [f32; 3]) -> MeshData {
             let theta = 2.0 * std::f32::consts::PI * sector as f32 / SECTORS as f32;
             let normal = [phi.sin() * theta.cos(), phi.cos(), phi.sin() * theta.sin()];
             mesh.vertices.push(Vertex {
+                surface: [0.0; 3],
                 position: [normal[0] * radius, normal[1] * radius, normal[2] * radius],
                 color,
                 normal,
@@ -115,6 +117,7 @@ pub fn cylinder(radius: f32, height: f32, color: [f32; 3]) -> MeshData {
     for &(c, s) in &rim {
         for y in [-half, half] {
             mesh.vertices.push(Vertex {
+                surface: [0.0; 3],
                 position: [radius * c, y, radius * s],
                 color,
                 normal: [c, 0.0, s],
@@ -132,12 +135,14 @@ pub fn cylinder(radius: f32, height: f32, color: [f32; 3]) -> MeshData {
         let center = mesh.vertices.len() as u32;
         let normal = [0.0, up, 0.0];
         mesh.vertices.push(Vertex {
+            surface: [0.0; 3],
             position: [0.0, y, 0.0],
             color,
             normal,
         });
         for &(c, s) in &rim {
             mesh.vertices.push(Vertex {
+                surface: [0.0; 3],
                 position: [radius * c, y, radius * s],
                 color,
                 normal,
@@ -169,11 +174,13 @@ pub fn cone(color: [f32; 3]) -> MeshData {
         let a = 2.0 * std::f32::consts::PI * sector as f32 / SECTORS as f32;
         let (c, s) = (a.cos(), a.sin());
         mesh.vertices.push(Vertex {
+            surface: [0.0; 3],
             position: [0.4 * c, -0.5, 0.4 * s],
             color,
             normal: [c, 0.4, s],
         });
         mesh.vertices.push(Vertex {
+            surface: [0.0; 3],
             position: [0.0, 0.5, 0.0],
             color,
             normal: [c, 0.4, s],
@@ -187,6 +194,7 @@ pub fn cone(color: [f32; 3]) -> MeshData {
     let center = mesh.vertices.len() as u32;
     let normal = [0.0, -1.0, 0.0];
     mesh.vertices.push(Vertex {
+        surface: [0.0; 3],
         position: [0.0, -0.5, 0.0],
         color,
         normal,
@@ -195,6 +203,7 @@ pub fn cone(color: [f32; 3]) -> MeshData {
         let a = std::f32::consts::TAU * sector as f32 / SECTORS as f32;
         let position = [0.4 * a.cos(), -0.5, 0.4 * a.sin()];
         mesh.vertices.push(Vertex {
+            surface: [0.0; 3],
             position,
             color,
             normal,
@@ -231,6 +240,7 @@ pub fn capsule(color: [f32; 3]) -> MeshData {
             let theta = std::f32::consts::TAU * sector as f32 / SECTORS as f32;
             let normal = [phi.sin() * theta.cos(), phi.cos(), phi.sin() * theta.sin()];
             mesh.vertices.push(Vertex {
+                surface: [0.0; 3],
                 position: [
                     normal[0] * RADIUS,
                     normal[1] * RADIUS + shift,
@@ -271,6 +281,7 @@ pub fn torus(color: [f32; 3]) -> MeshData {
             let r = 0.32 + 0.16 * v.cos();
             let normal = [v.cos() * u.cos(), v.sin(), v.cos() * u.sin()];
             mesh.vertices.push(Vertex {
+                surface: [0.0; 3],
                 position: [r * u.cos(), 0.16 * v.sin(), r * u.sin()],
                 color,
                 normal,
@@ -302,21 +313,25 @@ pub fn grid(extent: i32) -> Vec<Vertex> {
         let color_x = if i == 0 { axis_z } else { minor };
         // Line along X at z = i; line along Z at x = i.
         vertices.push(Vertex {
+            surface: [0.0; 3],
             position: [-e, 0.0, f],
             color: color_z,
             normal: [0.45, 0.8, 0.35],
         });
         vertices.push(Vertex {
+            surface: [0.0; 3],
             position: [e, 0.0, f],
             color: color_z,
             normal: [0.45, 0.8, 0.35],
         });
         vertices.push(Vertex {
+            surface: [0.0; 3],
             position: [f, 0.0, -e],
             color: color_x,
             normal: [0.45, 0.8, 0.35],
         });
         vertices.push(Vertex {
+            surface: [0.0; 3],
             position: [f, 0.0, e],
             color: color_x,
             normal: [0.45, 0.8, 0.35],
