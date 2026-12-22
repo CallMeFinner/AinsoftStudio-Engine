@@ -113,7 +113,8 @@ fn half_extent_y(kind: NodeKind, scale: glam::Vec3, rotation: glam::Quat) -> f32
             half_h * c + radius * (1.0 - c * c).sqrt()
         }
         NodeKind::Plane => 0.02 * scale.y,
-        NodeKind::Cone | NodeKind::Capsule => 0.5 * scale.y,
+        NodeKind::Cone => 0.5 * scale.y,
+        NodeKind::Capsule => 0.65 * scale.y,
         NodeKind::Torus => 0.16 * scale.y,
         NodeKind::Ground => 0.0,
     }
