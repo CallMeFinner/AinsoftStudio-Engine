@@ -1,7 +1,7 @@
 //! Shared gizmo for several objects, and moving nodes in the tree.
 
 use super::{EditorState, Tool};
-use ainsoft_core::{glam, NodeId, NodeKind};
+use ainsoft_core::{glam, NodeId, NodeKind, Scene};
 use glam::{Quat, Vec3};
 
 impl EditorState {
@@ -78,46 +78,123 @@ impl EditorState {
             .map(|n| n.id)
     }
 
-    /// Drag and drop in the Explorer. Objects go in folders or under
-    /// other objects; folders only go in folders.
+    /// What a drag of `dragged` carries: the whole multi-selection when
+    /// the dragged row is part of it, else only that node.
+    pub(crate) fn drag_set(&self, dragged: NodeId) -> Vec<NodeId> {
+        let targets = self.targets();
+        if !self.multi_mode || !targets.contains(&dragged) {
+            return vec![dragged];
+        }
+        self.scene
+            .nodes()
+            .iter()
+            .map(|n| n.id)
+            .filter(|id| targets.contains(id))
+            .collect()
+    }
+
+    /// The carried nodes that move by themselves: children of another
+    /// carried node stay under it.
+    fn drag_roots(&self, dragged: NodeId) -> Vec<NodeId> {
+        let ids = self.drag_set(dragged);
+        ids.iter()
+            .copied()
+            .filter(|id| {
+                !ids.iter()
+                    .any(|up| super::hierarchy::descendants(&self.scene, *up).contains(id))
+            })
+            .collect()
+    }
+
+    /// True if anything in the drag may go under `parent`.
+    pub(crate) fn accepts(&self, dragged: NodeId, parent: Option<NodeId>) -> bool {
+        self.drag_roots(dragged)
+            .into_iter()
+            .any(|id| fits(&self.scene, id, parent))
+    }
+
+    /// Drag and drop in the Explorer: into `parent`, or a top-level section.
     pub(crate) fn move_node(&mut self, id: NodeId, parent: Option<NodeId>, environment: bool) {
-        let Some(node) = self.scene.node(id) else {
+        self.relocate(id, parent, environment, None);
+    }
+
+    /// Drop on a line: just before or after `anchor`, beside it.
+    pub(crate) fn place_node(&mut self, id: NodeId, anchor: NodeId, after: bool) {
+        let Some(node) = self.scene.node(anchor) else {
             return;
         };
-        let folder = node.kind == NodeKind::Group;
-        let same = node.parent == parent && node.environment == environment;
-        if !self.is_editing() || node.kind == NodeKind::Ground || same {
+        let environment = node.environment || node.kind == NodeKind::Ground;
+        self.relocate(id, node.parent, environment, Some((anchor, after)));
+    }
+
+    /// One undo step for everything the drag carries.
+    fn relocate(
+        &mut self,
+        dragged: NodeId,
+        parent: Option<NodeId>,
+        environment: bool,
+        mut beside: Option<(NodeId, bool)>,
+    ) {
+        let carried = self.drag_set(dragged);
+        if !self.is_editing() || beside.is_some_and(|(anchor, _)| carried.contains(&anchor)) {
             return;
         }
-        if let Some(parent) = parent {
-            let below = super::hierarchy::descendants(&self.scene, id);
-            let Some(target) = self.scene.node(parent) else {
-                return;
-            };
-            let height = below
-                .iter()
-                .map(|d| super::hierarchy::depth(&self.scene, *d))
-                .max()
-                .map_or(0, |d| d - super::hierarchy::depth(&self.scene, id));
-            if parent == id
-                || below.contains(&parent)
-                || target.kind == NodeKind::Ground
-                || (folder && target.kind != NodeKind::Group)
-                || super::hierarchy::depth(&self.scene, parent) + 1 + height
-                    > super::hierarchy::MAX_DEPTH
-            {
-                return;
+        let mut next = self.scene.clone();
+        for id in self.drag_roots(dragged) {
+            if !fits(&next, id, parent) {
+                continue;
             }
-        }
-        self.begin_action();
-        if let Some(node) = self.scene.node_mut(id) {
+            let Some(node) = next.node_mut(id) else {
+                continue;
+            };
             node.parent = parent;
             node.environment = environment;
+            if let Some((anchor, after)) = beside {
+                next.place(id, anchor, after);
+                // The next one follows this one, keeping their order.
+                beside = Some((id, true));
+            }
+        }
+        if next == self.scene {
+            return;
+        }
+        self.begin_action();
+        self.scene = next;
+        if let Some(parent) = parent {
+            self.closed_groups.retain(|x| *x != parent);
         }
         self.remove_empty_groups();
         self.prune_selection();
         self.end_action();
     }
+}
+
+/// Objects go in folders or under other objects; folders only go in
+/// folders. No cycles, nothing under the ground, limited depth.
+fn fits(scene: &Scene, id: NodeId, parent: Option<NodeId>) -> bool {
+    let Some(node) = scene.node(id) else {
+        return false;
+    };
+    if node.kind == NodeKind::Ground {
+        return false;
+    }
+    let Some(parent) = parent else {
+        return true;
+    };
+    let Some(target) = scene.node(parent) else {
+        return false;
+    };
+    let below = super::hierarchy::descendants(scene, id);
+    let height = below
+        .iter()
+        .map(|d| super::hierarchy::depth(scene, *d))
+        .max()
+        .map_or(0, |d| d - super::hierarchy::depth(scene, id));
+    !(parent == id
+        || below.contains(&parent)
+        || target.kind == NodeKind::Ground
+        || (node.kind == NodeKind::Group && target.kind != NodeKind::Group)
+        || super::hierarchy::depth(scene, parent) + 1 + height > super::hierarchy::MAX_DEPTH)
 }
 
 #[cfg(test)]
@@ -140,5 +217,34 @@ mod tests {
         st.tool = Tool::Rotate;
         st.transform_group(1, 0.2);
         assert!(st.group_pivot().expect("several").distance(before) < 1e-4);
+    }
+
+    fn solids(st: &EditorState) -> Vec<NodeId> {
+        st.scene
+            .nodes()
+            .iter()
+            .filter(|n| n.kind != NodeKind::Ground)
+            .map(|n| n.id)
+            .collect()
+    }
+
+    #[test]
+    fn dropping_on_a_line_reorders_and_undoes_in_one_step() {
+        let mut st = EditorState::default();
+        let ids = solids(&st);
+        st.place_node(ids[2], ids[0], false);
+        assert_eq!(solids(&st), [ids[2], ids[0], ids[1]]);
+        st.undo();
+        assert_eq!(solids(&st), ids);
+    }
+
+    #[test]
+    fn dragging_one_selected_row_carries_the_selection_in_order() {
+        let mut st = EditorState::default();
+        let ids = solids(&st);
+        st.set_multi(true);
+        st.select_all_of(vec![ids[1], ids[0]]);
+        st.place_node(ids[1], ids[2], true);
+        assert_eq!(solids(&st), [ids[2], ids[0], ids[1]]);
     }
 }
