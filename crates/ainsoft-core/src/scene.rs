@@ -40,6 +40,10 @@ pub enum NodeKind {
     Cube,
     Sphere,
     Cylinder,
+    Plane,
+    Cone,
+    Capsule,
+    Torus,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
