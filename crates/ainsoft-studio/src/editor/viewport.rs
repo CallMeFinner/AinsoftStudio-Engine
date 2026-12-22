@@ -6,6 +6,7 @@ use egui::{
 };
 
 use super::icons::Icon;
+use super::menu;
 use super::widgets::{self, Pill, PillStyle};
 use super::{theme, EditorState, RunState, Tool};
 use ainsoft_core::glam::Vec3;
@@ -187,17 +188,19 @@ fn persp_button(ctx: &egui::Context, st: &mut EditorState, pos: Pos2) {
             };
             let current = VIEWS.iter().position(|(_, view)| near(*view));
             let label = current.map_or("Persp", |i| VIEWS[i].0);
-            if Pill::new(label)
+            let button = Pill::new(label)
                 .icon(Icon::Cube)
                 .style(PillStyle::Outlined)
                 .height(38.0)
                 .chevron()
-                .show(ui)
-                .clicked()
-            {
-                let next = current.map_or(1, |i| (i + 1) % VIEWS.len());
-                st.view_request = Some(VIEWS[next].1);
-            }
+                .show(ui);
+            egui::Popup::menu(&button).show(|ui| {
+                for (name, view) in VIEWS {
+                    if menu::item(ui, Icon::Cube, name, false) {
+                        st.view_request = Some(view);
+                    }
+                }
+            });
         });
     st.ui_rects.push(shown.response.rect);
 }
