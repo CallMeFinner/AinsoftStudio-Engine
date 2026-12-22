@@ -1,8 +1,222 @@
-//! UI workspace: game HUD canvas editor (labels and buttons).
+//! UI workspace: game HUD canvas editor.
 
-use egui::{vec2, RichText};
+use egui::{vec2, Align2, Color32, FontId, RichText, ScrollArea, Stroke};
 
 use super::{theme, EditorState};
+
+const PALETTE: [(&str, &[&str]); 3] = [
+    (
+        "Basic",
+        &[
+            "Label",
+            "Button",
+            "Image",
+            "Panel",
+            "Checkbox",
+            "Slider",
+            "Text Input",
+        ],
+    ),
+    (
+        "HUD",
+        &[
+            "Score",
+            "Health Bar",
+            "Timer",
+            "Mana Bar",
+            "Ammo",
+            "Minimap",
+            "Crosshair",
+        ],
+    ),
+    (
+        "Controls",
+        &[
+            "Joystick",
+            "Jump Button",
+            "Pause Button",
+            "Attack Button",
+            "Interact Button",
+        ],
+    ),
+];
+
+fn card() -> egui::Frame {
+    egui::Frame::new()
+        .fill(theme::PANEL)
+        .stroke(Stroke::new(1.0, theme::LINE))
+        .corner_radius(12.0)
+        .inner_margin(14.0)
+}
+
+fn default_text(kind: &str, number: usize) -> String {
+    match kind {
+        "Score" => "Score: 0".into(),
+        "Health Bar" => "HP 100/100".into(),
+        "Mana Bar" => "MP 100/100".into(),
+        "Timer" => "00:00".into(),
+        "Ammo" => "30 / 90".into(),
+        "Crosshair" => "+".into(),
+        "Joystick" => "◯".into(),
+        "Jump Button" => "Jump".into(),
+        "Pause Button" => "II".into(),
+        "Attack Button" => "Attack".into(),
+        "Interact Button" => "Use".into(),
+        other => format!("{other} {number}"),
+    }
+}
+
+/// Palette card: painted icon tile on the left, name on the right.
+fn item_card(ui: &mut egui::Ui, name: &str) -> bool {
+    let size = vec2(ui.available_width(), 58.0);
+    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+    let painter = ui.painter();
+    let (fill, edge) = if resp.hovered() {
+        (theme::HOVER, theme::ACCENT)
+    } else {
+        (theme::PANEL_2, theme::LINE)
+    };
+    painter.rect_filled(rect, 8.0, fill);
+    painter.rect_stroke(rect, 8.0, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
+    let tile = egui::Rect::from_min_size(rect.min + vec2(9.0, 9.0), vec2(52.0, 40.0));
+    painter.rect_filled(tile, 6.0, theme::BG);
+    let m = tile.center();
+    let blue = theme::ACCENT;
+    let line = Stroke::new(1.5, blue);
+    let text = |s: &str| {
+        painter.text(
+            m,
+            Align2::CENTER_CENTER,
+            s,
+            FontId::proportional(14.0),
+            blue,
+        );
+    };
+    match name {
+        "Label" => text("Aa"),
+        "Score" => text("100"),
+        "Timer" => text("00:00"),
+        "Ammo" => text("30"),
+        "Checkbox" => text("☑"),
+        "Text Input" => text("ab|"),
+        "Crosshair" => text("+"),
+        "Health Bar" | "Mana Bar" | "Slider" => {
+            let bar = egui::Rect::from_center_size(m, vec2(36.0, 8.0));
+            painter.rect_stroke(bar, 4.0, line, egui::StrokeKind::Outside);
+            let filled = egui::Rect::from_min_size(bar.min, vec2(24.0, 8.0));
+            painter.rect_filled(filled, 4.0, blue);
+        }
+        "Image" | "Panel" | "Minimap" => {
+            let frame = egui::Rect::from_center_size(m, vec2(32.0, 26.0));
+            painter.rect_stroke(frame, 3.0, line, egui::StrokeKind::Inside);
+            if name != "Panel" {
+                painter.circle_filled(m + vec2(7.0, -5.0), 2.5, blue);
+            }
+        }
+        "Button" => {
+            let pill = egui::Rect::from_center_size(m, vec2(36.0, 18.0));
+            painter.rect_stroke(pill, 9.0, line, egui::StrokeKind::Inside);
+            painter.line_segment([m - vec2(8.0, 0.0), m + vec2(8.0, 0.0)], line);
+        }
+        _ => {
+            painter.circle_stroke(m, 15.0, line);
+            match name {
+                "Joystick" => {
+                    painter.circle_filled(m, 6.0, blue);
+                }
+                "Jump Button" => text("^"),
+                "Pause Button" => text("II"),
+                "Attack Button" => text("A"),
+                _ => text("E"),
+            }
+        }
+    }
+    painter.text(
+        egui::pos2(tile.right() + 12.0, m.y),
+        Align2::LEFT_CENTER,
+        name,
+        FontId::proportional(13.0),
+        theme::TEXT,
+    );
+    resp.clicked()
+}
+
+fn add_dialog(ui: &mut egui::Ui, st: &mut EditorState) {
+    let search_id = egui::Id::unique("ui_palette_search");
+    let mut search: String = ui.data_mut(|d| d.get_temp(search_id)).unwrap_or_default();
+    let modal = egui::Modal::new(egui::Id::unique("add_element")).show(ui.ctx(), |ui| {
+        ui.set_width(640.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Add element").size(18.0).strong());
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("✕").clicked() {
+                    st.show_ui_add = false;
+                }
+                ui.add(
+                    egui::TextEdit::singleline(&mut search)
+                        .hint_text("Search elements")
+                        .desired_width(200.0),
+                );
+            });
+        });
+        ui.add_space(10.0);
+        ScrollArea::vertical().max_height(330.0).show(ui, |ui| {
+            ui.columns(3, |columns| {
+                for (ui, (section, items)) in columns.iter_mut().zip(PALETTE) {
+                    ui.label(RichText::new(section).size(13.0).color(theme::MUTED));
+                    let needle = search.to_lowercase();
+                    for name in items.iter().filter(|n| n.to_lowercase().contains(&needle)) {
+                        if item_card(ui, name) {
+                            let text = default_text(name, st.scene.ui_elements.len() + 1);
+                            st.scene.ui_elements.push(((*name).into(), text));
+                            st.show_ui_add = false;
+                        }
+                    }
+                }
+            });
+        });
+    });
+    if modal.should_close() {
+        st.show_ui_add = false;
+    }
+    ui.data_mut(|d| d.insert_temp(search_id, search));
+}
+
+fn preview(ui: &mut egui::Ui, kind: &str, text: &str) {
+    let bar = |color: Color32| {
+        egui::ProgressBar::new(1.0)
+            .text(text.to_owned())
+            .fill(color)
+            .desired_width(240.0)
+    };
+    match kind {
+        "Health Bar" => {
+            ui.add(bar(Color32::from_rgb(190, 50, 70)));
+        }
+        "Mana Bar" => {
+            ui.add(bar(Color32::from_rgb(45, 100, 200)));
+        }
+        "Checkbox" => {
+            ui.checkbox(&mut false, text);
+        }
+        "Slider" => {
+            ui.add(egui::Slider::new(&mut 0.5_f32, 0.0..=1.0).text(text));
+        }
+        "Image" | "Panel" | "Minimap" | "Text Input" => {
+            card().show(ui, |ui| {
+                let height = if kind == "Text Input" { 18.0 } else { 80.0 };
+                ui.set_min_size(vec2(180.0, height));
+                ui.label(text);
+            });
+        }
+        k if k.contains("Button") => {
+            let _ = ui.add_sized(vec2(220.0, 48.0), egui::Button::new(text));
+        }
+        _ => {
+            ui.label(RichText::new(text).size(24.0).strong());
+        }
+    }
+}
 
 pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
     egui::CentralPanel::default()
@@ -11,196 +225,81 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
                     ui.label(RichText::new("UI Canvas").size(20.0).strong());
-                    ui.label(
-                        RichText::new("Design your game HUD")
-                            .size(13.0)
-                            .color(theme::MUTED),
-                    );
+                    let hint = RichText::new("Design your game HUD").size(13.0);
+                    ui.label(hint.color(theme::MUTED));
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("+ Add Element").clicked() {
-                        st.show_ui_add = !st.show_ui_add;
+                    let add = RichText::new("+ Add element").color(Color32::WHITE);
+                    if ui.add(egui::Button::new(add).fill(theme::ACCENT)).clicked() {
+                        st.show_ui_add = true;
                     }
                 });
             });
             if st.show_ui_add {
-                egui::Window::new("Add Element")
-                    .collapsible(false)
-                    .resizable(false)
-                    .default_pos(egui::pos2(520.0, 120.0))
-                    .fixed_size(vec2(560.0, 380.0))
-                    .show(ui.ctx(), |ui| {
-                        ui.label(
-                            RichText::new("ADD ELEMENT")
-                                .size(12.0)
-                                .color(theme::MUTED)
-                                .strong(),
-                        );
-                        ui.add_space(8.0);
-                        for (section, items) in [
-                            ("BASIC", ["Label", "Button", "Image"]),
-                            ("HUD", ["Score", "Health Bar", "Timer"]),
-                            ("CONTROLS", ["Joystick", "Jump Button", "Pause Button"]),
-                        ] {
-                            ui.label(
-                                RichText::new(section)
-                                    .size(11.0)
-                                    .color(theme::ACCENT)
-                                    .strong(),
-                            );
-                            ui.horizontal_wrapped(|ui| {
-                                for item in items {
-                                    let preview = match item {
-                                        "Label" => "Text",
-                                        "Button" => "[ Button ]",
-                                        "Image" => "[ Image ]",
-                                        "Score" => "Score: 0",
-                                        "Health Bar" => "HP 100",
-                                        "Timer" => "00:00",
-                                        "Joystick" => "Joystick",
-                                        "Jump Button" => "Jump",
-                                        _ => "II",
-                                    };
-                                    let (rect, resp) = ui.allocate_exact_size(
-                                        vec2(160.0, 84.0),
-                                        egui::Sense::click(),
-                                    );
-                                    let down = resp.is_pointer_button_down_on();
-                                    let fill = if down {
-                                        theme::ACTIVE_BG
-                                    } else if resp.hovered() {
-                                        theme::HOVER
-                                    } else {
-                                        theme::PANEL_2
-                                    };
-                                    let edge = if down || resp.hovered() {
-                                        theme::ACCENT
-                                    } else {
-                                        theme::LINE
-                                    };
-                                    let painter = ui.painter();
-                                    painter.rect_filled(rect, 12.0, fill);
-                                    painter.rect_stroke(
-                                        rect,
-                                        12.0,
-                                        egui::Stroke::new(1.0, edge),
-                                        egui::StrokeKind::Inside,
-                                    );
-                                    painter.text(
-                                        egui::pos2(rect.center().x, rect.top() + 30.0),
-                                        egui::Align2::CENTER_CENTER,
-                                        preview,
-                                        egui::FontId::proportional(16.0),
-                                        theme::ACCENT,
-                                    );
-                                    painter.text(
-                                        egui::pos2(rect.center().x, rect.bottom() - 18.0),
-                                        egui::Align2::CENTER_CENTER,
-                                        item,
-                                        egui::FontId::proportional(13.0),
-                                        theme::TEXT_SOFT,
-                                    );
-                                    if resp.clicked() {
-                                        let text = match item {
-                                            "Score" => "Score: 0".into(),
-                                            "Health Bar" => "HP 100/100".into(),
-                                            "Timer" => "00:00".into(),
-                                            "Joystick" => "◯".into(),
-                                            "Jump Button" => "Jump".into(),
-                                            "Pause Button" => "II".into(),
-                                            other => {
-                                                format!(
-                                                    "{other} {}",
-                                                    st.scene.ui_elements.len() + 1
-                                                )
-                                            }
-                                        };
-                                        st.scene.ui_elements.push((item.into(), text));
-                                        st.show_ui_add = false;
-                                    }
-                                }
-                            });
-                            ui.add_space(8.0);
-                        }
-                    });
+                add_dialog(ui, st);
             }
             ui.add_space(12.0);
             let height = ui.available_height() - 8.0;
-            ui.horizontal(|ui| {
-                // Elements list.
-                ui.allocate_ui(vec2(300.0, height), |ui| {
-                    egui::Frame::new()
-                        .fill(theme::PANEL)
-                        .stroke(egui::Stroke::new(1.0, theme::LINE))
-                        .corner_radius(12.0)
-                        .inner_margin(14.0)
-                        .show(ui, |ui| {
-                            ui.label(
-                                RichText::new("ELEMENTS")
-                                    .size(12.0)
-                                    .color(theme::MUTED)
-                                    .strong(),
-                            );
-                            ui.add_space(10.0);
-                            if st.scene.ui_elements.is_empty() {
-                                ui.label(RichText::new("No elements yet.").color(theme::MUTED));
+            ui.horizontal_top(|ui| {
+                ui.allocate_ui_with_layout(
+                    vec2(300.0, height),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        card().show(ui, |ui| {
+                            ui.label(RichText::new("Elements").color(theme::MUTED));
+                            let mut action = None;
+                            ScrollArea::vertical().id_salt("elements").show(ui, |ui| {
+                                for (i, (kind, text)) in st.scene.ui_elements.iter_mut().enumerate()
+                                {
+                                    ui.horizontal(|ui| {
+                                        ui.label(RichText::new(kind.as_str()).color(theme::ACCENT));
+                                        for (label, code) in [("Up", 0), ("Copy", 1), ("✕", 2)] {
+                                            if ui.small_button(label).clicked() {
+                                                action = Some((i, code));
+                                            }
+                                        }
+                                    });
+                                    ui.text_edit_singleline(text);
+                                    ui.add_space(8.0);
+                                }
+                            });
+                            let list = &mut st.scene.ui_elements;
+                            match action {
+                                Some((i, 0)) if i > 0 => list.swap(i, i - 1),
+                                Some((i, 1)) => {
+                                    let copy = list[i].clone();
+                                    list.insert(i + 1, copy);
+                                }
+                                Some((i, 2)) => {
+                                    list.remove(i);
+                                }
+                                _ => {}
                             }
-                            let mut remove = None;
-                            for (i, (kind, text)) in st.scene.ui_elements.iter_mut().enumerate() {
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        RichText::new(kind.as_str())
-                                            .size(12.0)
-                                            .color(theme::ACCENT)
-                                            .strong(),
-                                    );
-                                    if ui.button("x").clicked() {
-                                        remove = Some(i);
+                        });
+                    },
+                );
+                ui.add_space(12.0);
+                ui.allocate_ui_with_layout(
+                    vec2(ui.available_width(), height),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        card().show(ui, |ui| {
+                            ui.label(RichText::new("Preview").color(theme::MUTED));
+                            ScrollArea::vertical()
+                                .id_salt("preview")
+                                .auto_shrink(false)
+                                .show(ui, |ui| {
+                                    if st.scene.ui_elements.is_empty() {
+                                        ui.label("Add an element to start your HUD.");
+                                    }
+                                    for (kind, text) in &st.scene.ui_elements {
+                                        preview(ui, kind, text);
+                                        ui.add_space(14.0);
                                     }
                                 });
-                                ui.text_edit_singleline(text);
-                                ui.add_space(12.0);
-                            }
-                            if let Some(i) = remove {
-                                st.scene.ui_elements.remove(i);
-                            }
                         });
-                });
-                ui.add_space(12.0);
-                // Canvas preview.
-                ui.allocate_ui(vec2(ui.available_width(), height), |ui| {
-                    egui::Frame::new()
-                        .fill(theme::PANEL)
-                        .stroke(egui::Stroke::new(1.0, theme::LINE))
-                        .corner_radius(12.0)
-                        .inner_margin(20.0)
-                        .show(ui, |ui| {
-                            ui.label(
-                                RichText::new("PREVIEW")
-                                    .size(12.0)
-                                    .color(theme::MUTED)
-                                    .strong(),
-                            );
-                            ui.add_space(16.0);
-                            if st.scene.ui_elements.is_empty() {
-                                ui.label(
-                                    RichText::new("Add a Label, Button, or Score.")
-                                        .color(theme::MUTED),
-                                );
-                            }
-                            for (kind, text) in &st.scene.ui_elements {
-                                if kind.contains("Button") {
-                                    let _ = ui.add_sized(
-                                        vec2(220.0, 48.0),
-                                        egui::Button::new(text.as_str()),
-                                    );
-                                } else {
-                                    ui.label(RichText::new(text.as_str()).size(24.0).strong());
-                                }
-                                ui.add_space(14.0);
-                            }
-                        });
-                });
+                    },
+                );
             });
         });
 }
