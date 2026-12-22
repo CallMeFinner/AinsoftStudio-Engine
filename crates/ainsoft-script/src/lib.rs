@@ -699,7 +699,7 @@ impl ScriptHost for SceneHost<'_> {
             let mut v: Vec<_> = scene_ref
                 .nodes()
                 .iter()
-                .filter(|n| n.visible && addressable(scene_ref, n))
+                .filter(|n| n.visible && addressable(n))
                 .map(|n| n.name.clone())
                 .collect();
             v.sort();
@@ -734,22 +734,16 @@ impl ScriptHost for SceneHost<'_> {
     }
 }
 
-/// Scripts can name top-level objects and members of a group.
-fn addressable(scene: &Scene, node: &ainsoft_core::Node) -> bool {
-    let group = ainsoft_core::NodeKind::Group;
-    node.kind != group
-        && node
-            .parent
-            .is_none_or(|id| scene.node(id).is_some_and(|p| p.kind == group))
+/// Scripts can name any object; folders are not objects.
+fn addressable(node: &ainsoft_core::Node) -> bool {
+    node.kind != ainsoft_core::NodeKind::Group
 }
 
 fn find_id(scene: &Scene, name: &str) -> Option<ainsoft_core::NodeId> {
     scene
         .nodes()
         .iter()
-        .find(|node| {
-            node.visible && addressable(scene, node) && node.name.eq_ignore_ascii_case(name)
-        })
+        .find(|node| node.visible && addressable(node) && node.name.eq_ignore_ascii_case(name))
         .map(|node| node.id)
 }
 
