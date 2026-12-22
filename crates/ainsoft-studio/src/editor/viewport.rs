@@ -7,7 +7,7 @@ use egui::{
 
 use super::icons::Icon;
 use super::widgets::{self, Pill, PillStyle};
-use super::{theme, EditorState, Tool};
+use super::{theme, EditorState, RunState, Tool};
 
 pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
     let ctx = ui.ctx().clone();
@@ -38,6 +38,9 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
             }
 
             st.ui_rects.clear();
+            if st.run != RunState::Stopped {
+                hud_overlay(&ctx, st, rect);
+            }
             if st.fullscreen {
                 fullscreen_button(&ctx, st, pos2(rect.right() - 34.0, rect.bottom() - 26.0));
                 return;
@@ -203,4 +206,68 @@ fn fullscreen_button(ctx: &egui::Context, st: &mut EditorState, pos: Pos2) {
             }
         });
     st.ui_rects.push(shown.response.rect);
+}
+
+/// Game HUD from the UI canvas, shown over the viewport in Play.
+fn hud_overlay(ctx: &egui::Context, st: &EditorState, rect: egui::Rect) {
+    let mut y = rect.top() + 18.0;
+    for (kind, text) in &st.ui_elements {
+        let pos = match kind.as_str() {
+            "Joystick" => pos2(rect.left() + 90.0, rect.bottom() - 90.0),
+            "Jump Button" => pos2(rect.right() - 90.0, rect.bottom() - 90.0),
+            "Pause Button" => pos2(rect.right() - 50.0, rect.top() + 40.0),
+            _ => {
+                let p = pos2(rect.left() + 24.0, y);
+                y += 44.0;
+                p
+            }
+        };
+        let painter = ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Foreground,
+            Id::unique("ainsoft_hud"),
+        ));
+        if kind == "Joystick" {
+            painter.circle_stroke(pos, 52.0, Stroke::new(2.0, theme::TEXT_SOFT));
+            painter.circle_filled(pos, 22.0, theme::PANEL_2);
+        } else if kind.contains("Button") {
+            let r = egui::Rect::from_center_size(pos, vec2(120.0, 52.0));
+            painter.rect_filled(r, 26.0, theme::PANEL_2);
+            painter.rect_stroke(
+                r,
+                26.0,
+                Stroke::new(1.0, theme::LINE),
+                egui::StrokeKind::Inside,
+            );
+            painter.text(
+                pos,
+                Align2::CENTER_CENTER,
+                text,
+                FontId::proportional(17.0),
+                theme::TEXT_SOFT,
+            );
+        } else if kind == "Health Bar" {
+            let r = egui::Rect::from_min_size(pos, vec2(220.0, 20.0));
+            painter.rect_filled(r, 10.0, theme::PANEL_2);
+            painter.rect_filled(
+                egui::Rect::from_min_size(pos, vec2(220.0, 20.0)),
+                10.0,
+                theme::ACCENT,
+            );
+            painter.text(
+                pos + vec2(0.0, 26.0),
+                Align2::LEFT_TOP,
+                text,
+                FontId::proportional(14.0),
+                theme::TEXT_SOFT,
+            );
+        } else {
+            painter.text(
+                pos,
+                Align2::LEFT_TOP,
+                text,
+                FontId::proportional(24.0),
+                theme::TEXT_SOFT,
+            );
+        }
+    }
 }
