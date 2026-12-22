@@ -70,108 +70,116 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
                 match st.left_tab {
                     LeftTab::Explorer => explorer_tab(ui, st),
                     LeftTab::Files => {
-                        // Content browser like Unity/Unreal: search,
-                        // collapsible folders by kind, create row.
-                        ui.add_space(12.0);
-                        ui.horizontal(|ui| {
-                            ui.add_space(12.0);
-                            let width = ui.available_width() - 12.0;
-                            ui.allocate_ui(vec2(width, 34.0), |ui| {
-                                widgets::search_field(
-                                    ui,
-                                    &mut st.files_search,
-                                    "Search files...",
-                                    Icon::Search,
-                                    34.0,
-                                );
-                            });
-                        });
-                        let mut remove: Option<String> = None;
-                        // Ainsoft project layout, Unreal-style split:
-                        // Content/ holds game files, Config/ settings,
-                        // Plugins/ add-ons, Saved/ cache (safe to delete).
-                        let groups: [(&str, &[&str], &str); 7] = [
-                            ("Content/Worlds", &[".world"], "W"),
-                            ("Content/Scripts", &[".aino"], "S"),
-                            ("Content/Materials", &[".material"], "M"),
-                            ("Content/Assets", &[".png", ".glb", ".wav"], "A"),
-                            ("Config", &[".ini"], "C"),
-                            ("Plugins", &[".plugin"], "P"),
-                            ("Saved", &[".log", ".cache"], "~"),
-                        ];
-                        for (gi, (title, exts, badge)) in groups.iter().enumerate() {
-                            let mut files: Vec<String> = st
-                                .project_files
-                                .iter()
-                                .filter(|f| exts.iter().any(|e| f.ends_with(e)))
-                                .filter(|f| {
-                                    f.to_ascii_lowercase()
-                                        .contains(&st.files_search.to_ascii_lowercase())
-                                })
-                                .cloned()
-                                .collect();
-                            files.sort();
-                            let collapsed = st.files_collapsed & (1 << gi) != 0;
+                        egui::ScrollArea::vertical().show(ui, |ui| {
+                            // Content browser like Unity/Unreal: search,
+                            // collapsible folders by kind, create row.
                             ui.add_space(12.0);
                             ui.horizontal(|ui| {
                                 ui.add_space(12.0);
-                                let arrow = if collapsed { ">" } else { "v" };
-                                if ui
-                                    .add(
-                                        egui::Label::new(
-                                            RichText::new(format!(
-                                                "{arrow}  {title}  ({})",
-                                                files.len()
-                                            ))
-                                            .color(theme::TEXT_SOFT)
-                                            .size(14.0),
-                                        )
-                                        .sense(Sense::click()),
-                                    )
-                                    .clicked()
-                                {
-                                    st.files_collapsed ^= 1 << gi;
-                                }
-                            });
-                            if collapsed {
-                                continue;
-                            }
-                            ui.add_space(6.0);
-                            if files.is_empty() {
-                                ui.horizontal(|ui| {
-                                    ui.add_space(36.0);
-                                    ui.label(RichText::new("Empty").color(theme::MUTED).size(13.0));
+                                let width = ui.available_width() - 12.0;
+                                ui.allocate_ui(vec2(width, 34.0), |ui| {
+                                    widgets::search_field(
+                                        ui,
+                                        &mut st.files_search,
+                                        "Search files...",
+                                        Icon::Search,
+                                        34.0,
+                                    );
                                 });
-                                ui.add_space(6.0);
-                            }
-                            for file in files {
+                            });
+                            let mut remove: Option<String> = None;
+                            // Ainsoft project layout, Unreal-style split:
+                            // Content/ holds game files, Config/ settings,
+                            // Plugins/ add-ons, Saved/ cache (safe to delete).
+                            let groups: [(&str, &[&str], &str); 7] = [
+                                ("Content/Worlds", &[".world"], "W"),
+                                ("Content/Scripts", &[".aino"], "S"),
+                                ("Content/Materials", &[".material"], "M"),
+                                ("Content/Assets", &[".png", ".glb", ".wav"], "A"),
+                                ("Config", &[".ini"], "C"),
+                                ("Plugins", &[".plugin"], "P"),
+                                ("Saved", &[".log", ".cache"], "~"),
+                            ];
+                            for (gi, (title, exts, badge)) in groups.iter().enumerate() {
+                                let mut files: Vec<String> = st
+                                    .project_files
+                                    .iter()
+                                    .filter(|f| exts.iter().any(|e| f.ends_with(e)))
+                                    .filter(|f| {
+                                        f.to_ascii_lowercase()
+                                            .contains(&st.files_search.to_ascii_lowercase())
+                                    })
+                                    .cloned()
+                                    .collect();
+                                files.sort();
+                                let collapsed = st.files_collapsed & (1 << gi) != 0;
+                                ui.add_space(12.0);
                                 ui.horizontal(|ui| {
-                                    ui.add_space(36.0);
-                                    ui.label(RichText::new(*badge).color(theme::ACCENT).size(13.0));
-                                    ui.label(RichText::new(&file).color(theme::TEXT));
-                                    let protected = file == "Main.world"
-                                        || file == "main.aino"
-                                        || file == st.current_world;
-                                    if !protected
-                                        && ui
-                                            .with_layout(
-                                                egui::Layout::right_to_left(egui::Align::Center),
-                                                |ui| {
-                                                    ui.add_space(12.0);
-                                                    ui.button("x").clicked()
-                                                },
+                                    ui.add_space(12.0);
+                                    let arrow = if collapsed { ">" } else { "v" };
+                                    if ui
+                                        .add(
+                                            egui::Label::new(
+                                                RichText::new(format!(
+                                                    "{arrow}  {title}  ({})",
+                                                    files.len()
+                                                ))
+                                                .color(theme::TEXT_SOFT)
+                                                .size(14.0),
                                             )
-                                            .inner
+                                            .sense(Sense::click()),
+                                        )
+                                        .clicked()
                                     {
-                                        remove = Some(file.clone());
+                                        st.files_collapsed ^= 1 << gi;
                                     }
                                 });
+                                if collapsed {
+                                    continue;
+                                }
                                 ui.add_space(6.0);
+                                if files.is_empty() {
+                                    ui.horizontal(|ui| {
+                                        ui.add_space(36.0);
+                                        ui.label(
+                                            RichText::new("Empty").color(theme::MUTED).size(13.0),
+                                        );
+                                    });
+                                    ui.add_space(6.0);
+                                }
+                                for file in files {
+                                    ui.horizontal(|ui| {
+                                        ui.add_space(36.0);
+                                        ui.label(
+                                            RichText::new(*badge).color(theme::ACCENT).size(13.0),
+                                        );
+                                        ui.label(RichText::new(&file).color(theme::TEXT));
+                                        let protected = file == "Main.world"
+                                            || file == "main.aino"
+                                            || file == st.current_world;
+                                        if !protected
+                                            && ui
+                                                .with_layout(
+                                                    egui::Layout::right_to_left(
+                                                        egui::Align::Center,
+                                                    ),
+                                                    |ui| {
+                                                        ui.add_space(12.0);
+                                                        ui.button("x").clicked()
+                                                    },
+                                                )
+                                                .inner
+                                        {
+                                            remove = Some(file.clone());
+                                        }
+                                    });
+                                    ui.add_space(6.0);
+                                }
                             }
-                        }
-                        if let Some(file) = remove {
-                            st.remove_file(&file);
-                        }
+                            if let Some(file) = remove {
+                                st.remove_file(&file);
+                            }
+                        });
                     }
                 }
             });
@@ -191,25 +199,7 @@ fn explorer_tab(ui: &mut egui::Ui, st: &mut EditorState) {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.add_space(12.0);
             ui.add_enabled(false, egui::Button::new("+"));
-            // Minimize icon next to fullscreen: second click exits
-            // fullscreen; otherwise it hides the panel.
-            if widgets::icon_button(
-                ui,
-                Icon::Compress,
-                vec2(38.0, 38.0),
-                widgets::Tone::Plain,
-                false,
-                true,
-            )
-            .clicked()
-            {
-                if st.fullscreen {
-                    st.toggle_fullscreen();
-                } else {
-                    st.show_explorer = false;
-                }
-            }
-            // Fullscreen icon beside minimize, no text label.
+            // Fullscreen icon, no text label.
             if widgets::icon_button(
                 ui,
                 Icon::Expand,
