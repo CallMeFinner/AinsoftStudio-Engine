@@ -226,7 +226,6 @@ fn explorer_tab(ui: &mut egui::Ui, st: &mut EditorState) {
             }
         });
     });
-    super::add_menu::show(ui.ctx(), st);
     ui.add_space(8.0);
     // Action row like the reference: duplicate / eye / delete.
     ui.horizontal(|ui| {
@@ -334,7 +333,7 @@ fn explorer_tab(ui: &mut egui::Ui, st: &mut EditorState) {
         p.circle_stroke(r.center(), 14.0, Stroke::new(1.0, edge));
         Icon::Plus.paint(p, r.center(), 14.0, theme::MUTED);
         if resp.clicked() {
-            st.add_cube();
+            st.show_add_menu = true;
         }
     });
 
@@ -372,16 +371,17 @@ fn visible_rows(scene: &Scene, search: &str) -> Vec<(NodeId, usize)> {
     out
 }
 
-fn icon_for(name: &str) -> Icon {
-    let n = name.to_lowercase();
-    if n.contains("sphere") {
-        Icon::Sphere
-    } else if n.contains("cylinder") {
-        Icon::Cylinder
-    } else if n.contains("ground") || n.contains("plane") {
-        Icon::Grid
-    } else {
-        Icon::Cube
+fn icon_for(kind: ainsoft_core::NodeKind) -> Icon {
+    use ainsoft_core::NodeKind;
+    match kind {
+        NodeKind::Ground => Icon::Grid,
+        NodeKind::Cube => Icon::Cube,
+        NodeKind::Sphere => Icon::Sphere,
+        NodeKind::Cylinder => Icon::Cylinder,
+        NodeKind::Plane => Icon::Plane,
+        NodeKind::Cone => Icon::Cone,
+        NodeKind::Capsule => Icon::Capsule,
+        NodeKind::Torus => Icon::Torus,
     }
 }
 
@@ -423,7 +423,7 @@ fn row(ui: &mut egui::Ui, node: &Node, depth: usize, selected: bool, acts: &mut 
         theme::MUTED
     };
     let x0 = rect.left() + 12.0 + depth as f32 * 16.0;
-    icon_for(&node.name).paint(p, pos2(x0 + 9.0, rect.center().y), 18.0, theme::TEXT_SOFT);
+    icon_for(node.kind).paint(p, pos2(x0 + 9.0, rect.center().y), 18.0, theme::TEXT_SOFT);
     let name_left = x0 + 32.0;
     let name_right = if selected {
         del_rect.left()
