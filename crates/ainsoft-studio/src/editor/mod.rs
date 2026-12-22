@@ -15,6 +15,7 @@
 
 mod add_menu;
 mod explorer;
+mod group;
 mod icons;
 mod inspector;
 mod lobby;
@@ -107,6 +108,12 @@ pub(crate) struct EditorState {
     pub(crate) multi_mode: bool,
     pub(crate) multi_selected: Vec<NodeId>,
     pub(crate) locked_nodes: Vec<NodeId>,
+    /// Folded rows of the Explorer tree.
+    pub(crate) closed_groups: Vec<NodeId>,
+    pub(crate) world_closed: bool,
+    pub(crate) environment_closed: bool,
+    /// (yaw, pitch) the viewport camera should turn to.
+    pub(crate) view_request: Option<(f32, f32)>,
     pub(crate) workspace: Workspace,
     pub(crate) tool: Tool,
     pub(crate) left_tab: LeftTab,
@@ -201,6 +208,10 @@ impl Default for EditorState {
             multi_mode: false,
             multi_selected: Vec::new(),
             locked_nodes: Vec::new(),
+            closed_groups: Vec::new(),
+            world_closed: false,
+            environment_closed: false,
+            view_request: None,
             workspace: Workspace::Home,
             tool: Tool::Select,
             left_tab: LeftTab::Explorer,
@@ -465,7 +476,12 @@ impl EditorState {
             .scene
             .nodes()
             .iter()
-            .filter(|n| n.kind != ainsoft_core::NodeKind::Ground)
+            .filter(|n| {
+                !matches!(
+                    n.kind,
+                    ainsoft_core::NodeKind::Ground | ainsoft_core::NodeKind::Group
+                )
+            })
             .count();
         let full = drawn >= MAX_OBJECTS;
         if full {
@@ -518,8 +534,10 @@ impl EditorState {
         let blocked = |spot: Vec3| {
             self.scene.nodes().iter().any(|n| {
                 let reach = n.transform.scale * 0.5 + Vec3::splat(0.5);
-                n.kind != ainsoft_core::NodeKind::Ground
-                    && (n.transform.position - spot).abs().cmplt(reach).all()
+                !matches!(
+                    n.kind,
+                    ainsoft_core::NodeKind::Ground | ainsoft_core::NodeKind::Group
+                ) && (n.transform.position - spot).abs().cmplt(reach).all()
             })
         };
         // Bounded: MAX_OBJECTS objects of size 10 span less than this.
@@ -694,6 +712,7 @@ impl EditorState {
         for id in doomed {
             self.scene.remove_node(id);
         }
+        self.remove_empty_groups();
         self.prune_selection();
         self.end_action();
     }
@@ -1170,6 +1189,30 @@ mod regression_tests {
             "{}",
             state.script_console
         );
+    }
+
+    #[test]
+    fn group_tree_draws_in_every_fold_state() {
+        let ctx = egui::Context::default();
+        let mut state = EditorState {
+            workspace: Workspace::Model,
+            ..Default::default()
+        };
+        state.set_multi(true);
+        state.pick(Some(id(&state, "Sphere")));
+        state.group_selected();
+        let group = id(&state, "Group");
+        for (world, environment, closed) in [
+            (false, false, false),
+            (false, true, true),
+            (true, false, false),
+        ] {
+            state.world_closed = world;
+            state.environment_closed = environment;
+            state.closed_groups = if closed { vec![group] } else { Vec::new() };
+            frame(&ctx, &mut state);
+        }
+        assert!(state.group_selected_fully(group));
     }
 
     #[test]
