@@ -91,21 +91,36 @@ fn tool_bar(ctx: &egui::Context, st: &mut EditorState, pos: Pos2) -> egui::Rect 
     shown.response.rect
 }
 
+const VIEWS: [(&str, (f32, f32)); 4] = [
+    ("Persp", (0.61, 0.42)),
+    ("Front", (0.0, 0.0)),
+    ("Side", (std::f32::consts::FRAC_PI_2, 0.0)),
+    ("Top", (0.0, 1.45)),
+];
+
 fn persp_button(ctx: &egui::Context, st: &mut EditorState, pos: Pos2) {
     let shown = Area::new(Id::unique("ainsoft_vp_persp"))
         .order(Order::Foreground)
         .fixed_pos(pos)
         .pivot(Align2::RIGHT_TOP)
         .show(ctx, |ui| {
-            // Only the perspective view exists so far.
-            ui.add_enabled_ui(false, |ui| {
-                Pill::new("Persp")
-                    .icon(Icon::Cube)
-                    .style(PillStyle::Outlined)
-                    .height(38.0)
-                    .chevron()
-                    .show(ui);
-            });
+            // Each tap turns the camera to the next view.
+            let near = |(yaw, pitch): (f32, f32)| {
+                (st.camera_yaw - yaw).abs() < 0.02 && (st.camera_pitch - pitch).abs() < 0.02
+            };
+            let current = VIEWS.iter().position(|(_, view)| near(*view));
+            let label = current.map_or("Persp", |i| VIEWS[i].0);
+            if Pill::new(label)
+                .icon(Icon::Cube)
+                .style(PillStyle::Outlined)
+                .height(38.0)
+                .chevron()
+                .show(ui)
+                .clicked()
+            {
+                let next = current.map_or(1, |i| (i + 1) % VIEWS.len());
+                st.view_request = Some(VIEWS[next].1);
+            }
         });
     st.ui_rects.push(shown.response.rect);
 }
