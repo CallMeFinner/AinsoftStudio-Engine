@@ -37,6 +37,8 @@ pub struct SceneRenderer {
     gizmo_visible: bool,
     scene_dirty: bool,
     gizmo_mode: GizmoMode,
+    /// Shared gizmo position while several objects are selected.
+    pivot: Option<Vec3>,
 }
 
 /// One selectable primitive: kind, center, half extents.
@@ -238,6 +240,7 @@ impl SceneRenderer {
             gizmo_visible: true,
             scene_dirty: true,
             gizmo_mode: GizmoMode::Move,
+            pivot: None,
         }
     }
 
@@ -308,6 +311,14 @@ impl SceneRenderer {
         self.selected
     }
 
+    pub fn set_pivot(&mut self, pivot: Option<Vec3>) {
+        self.pivot = pivot;
+    }
+
+    pub fn pivot(&self) -> Option<Vec3> {
+        self.pivot
+    }
+
     pub fn object_center(&self, index: usize) -> Option<Vec3> {
         self.objects.get(index).map(|object| object.center)
     }
@@ -355,7 +366,7 @@ impl SceneRenderer {
         if !self.gizmo_visible {
             return None;
         }
-        let center = self.object_center(self.selected?)?;
+        let center = self.pivot.or_else(|| self.object_center(self.selected?))?;
         let (origin, dir) = crate::picking::screen_ray(camera, x, y, width, height);
         let threshold = (camera.distance * 0.04).max(0.12);
         match self.gizmo_mode {
@@ -370,6 +381,7 @@ impl SceneRenderer {
                 let rotation = self
                     .selected
                     .and_then(|i| self.objects.get(i))
+                    .filter(|_| self.pivot.is_none())
                     .map(|o| o.rotation)
                     .unwrap_or(Quat::IDENTITY);
                 crate::picking::gizmo_axis_dirs(
@@ -492,7 +504,7 @@ impl SceneRenderer {
         let Some(object) = self.selected.and_then(|i| self.objects.get(i)) else {
             return (Vec::new(), Vec::new());
         };
-        let c = object.center;
+        let c = self.pivot.unwrap_or(object.center);
         let mut outline = mesh_outline(object, eye);
         for other in self.group.iter().filter_map(|i| self.objects.get(*i)) {
             outline.extend(mesh_outline(other, eye));
@@ -502,7 +514,7 @@ impl SceneRenderer {
         let axis_colors = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.2, 1.0]];
         for (axis, arrow_color) in axis_colors.iter().enumerate() {
             let arrow_color = *arrow_color;
-            let dir = if self.gizmo_mode == GizmoMode::Scale {
+            let dir = if self.gizmo_mode == GizmoMode::Scale && self.pivot.is_none() {
                 object.rotation * Vec3::AXES[axis]
             } else {
                 Vec3::AXES[axis]
