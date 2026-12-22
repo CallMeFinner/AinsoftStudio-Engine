@@ -14,6 +14,12 @@ enum Act {
     ToggleVisible(NodeId),
     Delete(NodeId),
     Unlock(NodeId),
+    PickGroup(NodeId),
+    FoldGroup(NodeId),
+    Ungroup(NodeId),
+    UnlockGroup(NodeId),
+    ToggleGroup(NodeId),
+    Rename(NodeId, String),
 }
 
 pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
@@ -284,34 +290,13 @@ fn explorer_tab(ui: &mut egui::Ui, st: &mut EditorState) {
     ui.add_space(8.0);
 
     let mut acts = Vec::new();
-    let rows = visible_rows(&st.scene, &st.explorer_search);
+    let rows = visible_rows(&st.scene, &st.explorer_search, &st.closed_groups);
     let height = (ui.available_height() - 48.0).max(40.0);
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .max_height(height)
         .show(ui, |ui| {
-            // Environment tree like the reference.
-            ui.horizontal(|ui| {
-                ui.add_space(16.0);
-                ui.label(RichText::new("v  Environment").color(theme::TEXT));
-            });
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.add_space(44.0);
-                ui.label(RichText::new("SunLight").color(theme::TEXT_SOFT));
-            });
-            ui.add_space(6.0);
-            for (id, depth) in rows {
-                if let Some(node) = st.scene.node(id) {
-                    let state = RowState {
-                        selected: st.is_selected(id),
-                        locked: st.is_locked(id),
-                        multi: st.multi_mode,
-                    };
-                    row(ui, node, depth + 1, state, &mut acts);
-                    ui.add_space(6.0);
-                }
-            }
+            tree(ui, st, &rows, &mut acts);
         });
 
     ui.add_space(8.0);
@@ -337,6 +322,22 @@ fn explorer_tab(ui: &mut egui::Ui, st: &mut EditorState) {
             Act::Unlock(id) => st.unlock(id),
             Act::ToggleVisible(id) => st.toggle_visible(id),
             Act::Delete(id) => st.delete_node(id),
+            Act::PickGroup(id) => st.pick_group(id),
+            Act::FoldGroup(id) => {
+                if st.closed_groups.contains(&id) {
+                    st.closed_groups.retain(|x| *x != id);
+                } else {
+                    st.closed_groups.push(id);
+                }
+            }
+            Act::Ungroup(id) => st.ungroup(id),
+            Act::UnlockGroup(id) => st.unlock_group(id),
+            Act::ToggleGroup(id) => st.toggle_group_visible(id),
+            Act::Rename(id, name) => {
+                if let Some(node) = st.scene.node_mut(id) {
+                    node.name = name;
+                }
+            }
         }
     }
 }
@@ -365,13 +366,21 @@ fn multi_banner(ui: &mut egui::Ui, st: &mut EditorState) {
                 if ui.button("Clear").clicked() {
                     st.select_all_of(Vec::new());
                 }
+                if st.can_group() && ui.button("Group").clicked() {
+                    st.group_selected();
+                }
                 if ui.button("All").clicked() {
                     // The ground is left out so group moves do not drag it.
                     let ids = st
                         .scene
                         .nodes()
                         .iter()
-                        .filter(|n| n.kind != ainsoft_core::NodeKind::Ground)
+                        .filter(|n| {
+                            !matches!(
+                                n.kind,
+                                ainsoft_core::NodeKind::Ground | ainsoft_core::NodeKind::Group
+                            )
+                        })
                         .map(|n| n.id)
                         .collect();
                     st.select_all_of(ids);
@@ -381,8 +390,117 @@ fn multi_banner(ui: &mut egui::Ui, st: &mut EditorState) {
     });
 }
 
+/// World > Environment (SunLight, Ground) and the objects beside it.
+fn tree(ui: &mut egui::Ui, st: &mut EditorState, rows: &[(NodeId, usize)], acts: &mut Vec<Act>) {
+    let searching = !st.explorer_search.trim().is_empty();
+    let world = st.current_world.trim_end_matches(".world").to_string();
+    if folder_row(ui, &world, Icon::Layers, 0, st.world_closed) {
+        st.world_closed = !st.world_closed;
+    }
+    if st.world_closed && !searching {
+        return;
+    }
+    if folder_row(ui, "Environment", Icon::Sun, 1, st.environment_closed) {
+        st.environment_closed = !st.environment_closed;
+    }
+    let is_ground = |id: &NodeId| {
+        st.scene
+            .node(*id)
+            .is_some_and(|n| n.kind == ainsoft_core::NodeKind::Ground)
+    };
+    let (ground, others): (Vec<_>, Vec<_>) = rows.iter().partition(|(id, _)| is_ground(id));
+    if !st.environment_closed || searching {
+        sun_row(ui);
+        for (id, _) in ground {
+            node_row(ui, st, id, 2, acts);
+        }
+    }
+    for (id, depth) in others {
+        node_row(ui, st, id, depth + 1, acts);
+    }
+}
+
+fn node_row(ui: &mut egui::Ui, st: &EditorState, id: NodeId, depth: usize, acts: &mut Vec<Act>) {
+    let Some(node) = st.scene.node(id) else {
+        return;
+    };
+    let group =
+        (node.kind == ainsoft_core::NodeKind::Group).then(|| !st.closed_groups.contains(&id));
+    let state = RowState {
+        selected: match group {
+            Some(_) => st.group_selected_fully(id),
+            None => st.is_selected(id),
+        },
+        locked: match group {
+            Some(_) => st.group_locked(id),
+            None => st.is_locked(id),
+        },
+        multi: st.multi_mode,
+        open: group,
+    };
+    let selected_group = group.is_some() && state.selected;
+    row(ui, node, depth, state, acts);
+    ui.add_space(6.0);
+    if selected_group && st.is_editing() {
+        let mut name = node.name.clone();
+        ui.horizontal(|ui| {
+            ui.add_space(26.0 + depth as f32 * 16.0);
+            let width = ui.available_width() - 12.0;
+            let field = egui::TextEdit::singleline(&mut name).desired_width(width);
+            if ui.add(field).changed() {
+                acts.push(Act::Rename(id, name.clone()));
+            }
+        });
+        ui.add_space(6.0);
+    }
+}
+
+/// A fixed folder of the tree. True when tapped.
+fn folder_row(ui: &mut egui::Ui, name: &str, icon: Icon, depth: usize, closed: bool) -> bool {
+    let (full, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
+    let rect = full.shrink2(vec2(10.0, 0.0));
+    let p = ui.painter();
+    if resp.hovered() {
+        p.rect_filled(rect, 9.0, theme::HOVER);
+    }
+    let x = rect.left() + 8.0 + depth as f32 * 16.0;
+    let arrow = if closed {
+        Icon::ChevRight
+    } else {
+        Icon::ChevDown
+    };
+    arrow.paint(p, pos2(x + 6.0, rect.center().y), 12.0, theme::MUTED);
+    icon.paint(p, pos2(x + 26.0, rect.center().y), 17.0, theme::TEXT_SOFT);
+    p.text(
+        pos2(x + 42.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        name,
+        FontId::proportional(15.0),
+        theme::TEXT,
+    );
+    ui.add_space(4.0);
+    resp.clicked()
+}
+
+/// The built-in light. It has no settings yet, so it cannot be tapped.
+fn sun_row(ui: &mut egui::Ui) {
+    let (full, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
+    let x = full.left() + 22.0 + 2.0 * 16.0;
+    let p = ui.painter();
+    Icon::Sun.paint(p, pos2(x + 9.0, full.center().y), 18.0, theme::AMBER);
+    p.text(
+        pos2(x + 32.0, full.center().y),
+        egui::Align2::LEFT_CENTER,
+        "SunLight",
+        FontId::proportional(15.0),
+        theme::TEXT_SOFT,
+    );
+    ui.add_space(6.0);
+}
+
 /// Hierarchy order with depth, or a flat list of matches while searching.
-fn visible_rows(scene: &Scene, search: &str) -> Vec<(NodeId, usize)> {
+/// Members of a folded group are left out.
+fn visible_rows(scene: &Scene, search: &str, closed: &[NodeId]) -> Vec<(NodeId, usize)> {
     let needle = search.trim().to_lowercase();
     if !needle.is_empty() {
         return scene
@@ -392,17 +510,25 @@ fn visible_rows(scene: &Scene, search: &str) -> Vec<(NodeId, usize)> {
             .map(|n| (n.id, 0))
             .collect();
     }
-    fn walk(scene: &Scene, parent: Option<NodeId>, depth: usize, out: &mut Vec<(NodeId, usize)>) {
+    fn walk(
+        scene: &Scene,
+        parent: Option<NodeId>,
+        depth: usize,
+        closed: &[NodeId],
+        out: &mut Vec<(NodeId, usize)>,
+    ) {
         if depth > MAX_DEPTH {
             return;
         }
         for node in scene.children_of(parent) {
             out.push((node.id, depth));
-            walk(scene, Some(node.id), depth + 1, out);
+            if !closed.contains(&node.id) {
+                walk(scene, Some(node.id), depth + 1, closed, out);
+            }
         }
     }
     let mut out = Vec::new();
-    walk(scene, None, 0, &mut out);
+    walk(scene, None, 0, closed, &mut out);
     out
 }
 
@@ -417,6 +543,7 @@ fn icon_for(kind: ainsoft_core::NodeKind) -> Icon {
         NodeKind::Cone => Icon::Cone,
         NodeKind::Capsule => Icon::Capsule,
         NodeKind::Torus => Icon::Torus,
+        NodeKind::Group => Icon::Layers,
     }
 }
 
@@ -424,6 +551,8 @@ struct RowState {
     selected: bool,
     locked: bool,
     multi: bool,
+    /// Set for group rows: whether the members are shown.
+    open: Option<bool>,
 }
 
 fn row(ui: &mut egui::Ui, node: &Node, depth: usize, state: RowState, acts: &mut Vec<Act>) {
@@ -431,6 +560,7 @@ fn row(ui: &mut egui::Ui, node: &Node, depth: usize, state: RowState, acts: &mut
         selected,
         locked,
         multi,
+        open,
     } = state;
     let (full, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
     let rect = full.shrink2(vec2(10.0, 0.0));
@@ -444,11 +574,24 @@ fn row(ui: &mut egui::Ui, node: &Node, depth: usize, state: RowState, acts: &mut
         ui.scope_id().with(("eye", node.id.0)),
         Sense::click(),
     );
-    let has_slot = locked || (selected && !multi);
+    let has_slot = locked || open.is_some() || (selected && !multi);
     let slot = has_slot.then(|| {
         ui.interact(
             slot_rect,
             ui.scope_id().with(("slot", node.id.0)),
+            Sense::click(),
+        )
+    });
+    // A group folds from its arrow.
+    let fold_x = rect.left() + 12.0 + depth as f32 * 16.0 - 8.0;
+    let fold_rect = Rect::from_center_size(
+        pos2(fold_x + if multi { 16.0 } else { 0.0 }, rect.center().y),
+        vec2(22.0, 32.0),
+    );
+    let fold = open.map(|_| {
+        ui.interact(
+            fold_rect,
+            ui.scope_id().with(("fold", node.id.0)),
             Sense::click(),
         )
     });
@@ -492,6 +635,15 @@ fn row(ui: &mut egui::Ui, node: &Node, depth: usize, state: RowState, acts: &mut
         }
         x0 += 10.0 * check;
     }
+    if let Some(open) = open {
+        let arrow = if open {
+            Icon::ChevDown
+        } else {
+            Icon::ChevRight
+        };
+        arrow.paint(p, fold_rect.center(), 12.0, theme::MUTED);
+        x0 += 8.0;
+    }
     icon_for(node.kind).paint(p, pos2(x0 + 9.0, rect.center().y), 18.0, theme::TEXT_SOFT);
     let name_left = x0 + 32.0;
     let name_right = if has_slot {
@@ -526,19 +678,34 @@ fn row(ui: &mut egui::Ui, node: &Node, depth: usize, state: RowState, acts: &mut
     if locked {
         let size = 18.0 * (1.0 + 0.4 * (pop * std::f32::consts::PI).sin());
         Icon::Lock.paint(p, slot_rect.center(), size, theme::AMBER);
+    } else if open.is_some() {
+        Icon::Ungroup.paint(p, slot_rect.center(), 18.0, theme::TEXT_SOFT);
     } else if has_slot {
         Icon::Trash.paint(p, slot_rect.center(), 18.0, theme::TEXT_SOFT);
     }
 
+    let group = open.is_some();
+    let id = node.id;
     if slot.is_some_and(|r| r.clicked()) {
-        acts.push(if locked {
-            Act::Unlock(node.id)
-        } else {
-            Act::Delete(node.id)
+        acts.push(match (locked, group) {
+            (true, true) => Act::UnlockGroup(id),
+            (true, false) => Act::Unlock(id),
+            (false, true) => Act::Ungroup(id),
+            (false, false) => Act::Delete(id),
         });
     } else if eye.clicked() {
-        acts.push(Act::ToggleVisible(node.id));
+        acts.push(if group {
+            Act::ToggleGroup(id)
+        } else {
+            Act::ToggleVisible(id)
+        });
+    } else if fold.is_some_and(|r| r.clicked()) {
+        acts.push(Act::FoldGroup(id));
     } else if resp.clicked() {
-        acts.push(Act::Select(node.id));
+        acts.push(if group {
+            Act::PickGroup(id)
+        } else {
+            Act::Select(id)
+        });
     }
 }
