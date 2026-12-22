@@ -137,7 +137,7 @@ pub struct Scene {
     #[serde(default = "default_script")]
     pub script: String,
     #[serde(default)]
-    pub ui_elements: Vec<(String, String)>,
+    pub ui_elements: Vec<(String, String, f32, f32, f32, f32, bool)>,
     nodes: Vec<Node>,
     next_id: u64,
 }
@@ -149,7 +149,7 @@ impl Scene {
             name: name.into(),
             gravity: -9.81,
             script: default_script(),
-            ui_elements: vec![("Score".into(), "Score: 0".into())],
+            ui_elements: vec![("Score".into(), "Score: 0".into(), 3.0, 5.0, 1.0, 1.0, true)],
             nodes: Vec::new(),
             next_id: 1,
         }
@@ -419,9 +419,15 @@ mod tests {
     #[test]
     fn ui_elements_survive_save_load() {
         let mut scene = Scene::starter();
-        scene
-            .ui_elements
-            .push(("Jump Button".into(), "Jump".into()));
+        scene.ui_elements.push((
+            "Jump Button".into(),
+            "Jump".into(),
+            85.0,
+            82.0,
+            1.0,
+            1.0,
+            true,
+        ));
         let loaded = Scene::from_json(&scene.to_json().unwrap()).unwrap();
         assert_eq!(loaded.ui_elements, scene.ui_elements);
     }
