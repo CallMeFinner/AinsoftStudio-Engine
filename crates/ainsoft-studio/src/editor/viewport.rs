@@ -192,7 +192,7 @@ fn fullscreen_button(ctx: &egui::Context, st: &mut EditorState, pos: Pos2) {
                     0.08,
                 )
                 .clamp(0.0, 1.0);
-            Icon::Expand.paint(
+            Icon::Compress.paint(
                 ui.painter(),
                 rect.center(),
                 34.0 * (1.0 - 0.12 * press),
