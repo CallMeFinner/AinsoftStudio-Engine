@@ -82,6 +82,23 @@ impl App {
 }
 
 impl App {
+    /// True when the mouse is over a panel, popup or floating bar.
+    fn over_ui(&self) -> bool {
+        let ppp = self.egui_ctx.pixels_per_point();
+        let point = egui::pos2(self.cursor.0 as f32 / ppp, self.cursor.1 as f32 / ppp);
+        let (vx, vy, vw, vh) = self.viewport_px;
+        let (x, y) = (self.cursor.0 as f32, self.cursor.1 as f32);
+        x < vx
+            || y < vy
+            || x > vx + vw
+            || y > vy + vh
+            || self
+                .egui_ctx
+                .layer_id_at(point)
+                .is_some_and(|layer| layer.order != egui::Order::Background)
+            || self.editor.ui_rects.iter().any(|r| r.contains(point))
+    }
+
     fn render(&mut self) {
         let (Some(window), Some(gpu), Some(egui_state)) = (
             self.window.clone(),
@@ -146,6 +163,12 @@ impl App {
             self.camera.yaw = yaw;
             self.camera.pitch = pitch;
         }
+        if let Some((center, radius)) = self.editor.focus_request.take() {
+            self.camera.focus(center, radius);
+        }
+        // Capped so a stalled frame cannot throw the camera far away.
+        let step = self.editor.fly_input * 6.0 * frame_dt.as_secs_f32().min(0.1);
+        self.camera.fly(step);
         self.editor.camera_yaw = self.camera.yaw;
         self.editor.camera_pitch = self.camera.pitch;
         self.editor.gizmo_held = self.gizmo_drag.is_some();
@@ -187,32 +210,16 @@ impl App {
             {
                 continue;
             }
-            let (kind, half) = match node.kind {
-                ainsoft_core::NodeKind::Sphere => {
-                    (ObjectKind::Sphere, ainsoft_core::glam::Vec3::splat(0.5))
-                }
-                ainsoft_core::NodeKind::Cylinder => (
-                    ObjectKind::Cylinder,
-                    ainsoft_core::glam::Vec3::new(0.4, 0.5, 0.4),
-                ),
-                ainsoft_core::NodeKind::Plane => (
-                    ObjectKind::Plane,
-                    ainsoft_core::glam::Vec3::new(0.5, 0.02, 0.5),
-                ),
-                ainsoft_core::NodeKind::Cone => (
-                    ObjectKind::Cone,
-                    ainsoft_core::glam::Vec3::new(0.4, 0.5, 0.4),
-                ),
-                ainsoft_core::NodeKind::Capsule => (
-                    ObjectKind::Capsule,
-                    ainsoft_core::glam::Vec3::new(0.35, 0.65, 0.35),
-                ),
-                ainsoft_core::NodeKind::Torus => (
-                    ObjectKind::Torus,
-                    ainsoft_core::glam::Vec3::new(0.48, 0.16, 0.48),
-                ),
-                _ => (ObjectKind::Cube, ainsoft_core::glam::Vec3::splat(0.5)),
+            let kind = match node.kind {
+                ainsoft_core::NodeKind::Sphere => ObjectKind::Sphere,
+                ainsoft_core::NodeKind::Cylinder => ObjectKind::Cylinder,
+                ainsoft_core::NodeKind::Plane => ObjectKind::Plane,
+                ainsoft_core::NodeKind::Cone => ObjectKind::Cone,
+                ainsoft_core::NodeKind::Capsule => ObjectKind::Capsule,
+                ainsoft_core::NodeKind::Torus => ObjectKind::Torus,
+                _ => ObjectKind::Cube,
             };
+            let half = editor::base_half(node.kind);
             let transform = self.editor.display_transform(node);
             objects.push(SceneObject {
                 kind,
@@ -440,6 +447,7 @@ impl ApplicationHandler for App {
         self.pinch_distance = None;
         self.mouse_drag = None;
         self.free_drag = None;
+        self.editor.fly_input = ainsoft_core::glam::Vec3::ZERO;
     }
 
     fn window_event(
@@ -535,6 +543,21 @@ impl ApplicationHandler for App {
                                     height,
                                 ) {
                                     self.gizmo_drag = Some((touch.id, axis));
+                                    self.editor.begin_drag();
+                                }
+                                if self.gizmo_drag.is_none()
+                                    && !self.editor.fly_mode
+                                    && self.editor.tool == editor::Tool::Rotate
+                                    && !self.editor.primary_locked()
+                                    && gpu.scene.selected_hit(
+                                        &self.camera,
+                                        pos.0 as f32,
+                                        pos.1 as f32,
+                                        width,
+                                        height,
+                                    )
+                                {
+                                    self.free_drag = Some(touch.id);
                                 }
                             }
                         }
@@ -600,8 +623,20 @@ impl ApplicationHandler for App {
                                             height,
                                         )
                                     };
+                                    let amount = self.editor.snap_amount(axis, amount);
+                                    if amount == 0.0 {
+                                        return;
+                                    }
                                     if self.editor.group_pivot().is_some() {
                                         self.editor.transform_group(axis, amount);
+                                        if axis != 1
+                                            && matches!(
+                                                self.editor.tool,
+                                                editor::Tool::Move | editor::Tool::Select
+                                            )
+                                        {
+                                            self.editor.settle_on_surface();
+                                        }
                                     } else if let Some(gpu) = self.gpu.as_mut() {
                                         match self.editor.tool {
                                             editor::Tool::Rotate => {
@@ -622,15 +657,24 @@ impl ApplicationHandler for App {
                                                     scale,
                                                 },
                                             );
+                                            if axis != 1
+                                                && matches!(
+                                                    self.editor.tool,
+                                                    editor::Tool::Move | editor::Tool::Select
+                                                )
+                                            {
+                                                self.editor.settle_on_surface();
+                                            }
                                         }
                                     }
                                 }
                             } else if self.free_drag == Some(touch.id) {
                                 if let Some(gpu) = self.gpu.as_mut() {
-                                    gpu.scene
-                                        .rotate_selected(1, (pos.0 - previous.0) as f32 * 0.01);
-                                    gpu.scene
-                                        .rotate_selected(0, (pos.1 - previous.1) as f32 * 0.01);
+                                    gpu.scene.rotate_selected_free(
+                                        &self.camera,
+                                        (pos.0 - previous.0) as f32,
+                                        (pos.1 - previous.1) as f32,
+                                    );
                                     if let Some((center, rotation, scale)) =
                                         gpu.scene.selected_transform()
                                     {
@@ -653,10 +697,13 @@ impl ApplicationHandler for App {
                                     })
                                     .unwrap_or(0.0);
                                 if moved > 10.0 {
-                                    self.camera.orbit(
-                                        (pos.0 - previous.0) as f32,
-                                        (pos.1 - previous.1) as f32,
-                                    );
+                                    let dx = (pos.0 - previous.0) as f32;
+                                    let dy = (pos.1 - previous.1) as f32;
+                                    if self.editor.fly_mode {
+                                        self.camera.look(dx, dy);
+                                    } else {
+                                        self.camera.orbit(dx, dy);
+                                    }
                                 }
                             } else if self.touches.len() == 2 {
                                 self.camera.pan(
@@ -742,7 +789,8 @@ impl ApplicationHandler for App {
                             && cy >= vy as f64
                             && cx <= (vx + vw) as f64
                             && cy <= (vy + vh) as f64;
-                        (inside && self.editor.viewport_active()).then_some(self.cursor)
+                        (inside && self.editor.viewport_active() && !self.over_ui())
+                            .then_some(self.cursor)
                     }
                     ElementState::Released => None,
                 };
@@ -750,16 +798,21 @@ impl ApplicationHandler for App {
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor = (position.x, position.y);
                 if let Some(previous) = self.mouse_drag {
-                    self.camera.orbit(
-                        (position.x - previous.0) as f32,
-                        (position.y - previous.1) as f32,
-                    );
+                    let dx = (position.x - previous.0) as f32;
+                    let dy = (position.y - previous.1) as f32;
+                    if self.editor.fly_mode {
+                        self.camera.look(dx, dy);
+                    } else {
+                        self.camera.orbit(dx, dy);
+                    }
                 }
                 if self.mouse_drag.is_some() {
                     self.mouse_drag = Some((position.x, position.y));
                 }
             }
-            WindowEvent::MouseWheel { delta, .. } if self.editor.viewport_active() => {
+            WindowEvent::MouseWheel { delta, .. }
+                if self.editor.viewport_active() && !self.over_ui() =>
+            {
                 let lines = match delta {
                     MouseScrollDelta::LineDelta(_, y) => y,
                     MouseScrollDelta::PixelDelta(pos) => pos.y as f32 * 0.01,
