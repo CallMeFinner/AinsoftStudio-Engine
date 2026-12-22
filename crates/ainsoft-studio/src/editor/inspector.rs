@@ -56,7 +56,7 @@ fn header(ui: &mut egui::Ui, st: &mut EditorState) {
         ui.spacing_mut().item_spacing.x = 8.0;
         ui.add_space(8.0);
         // Folds every section, or opens them all again.
-        let any_open = st.open_transform || st.open_material || st.open_physics || st.open_mesh;
+        let any_open = st.open_transform || st.open_material || st.open_physics;
         if widgets::icon_button(
             ui,
             Icon::Sliders,
@@ -70,7 +70,6 @@ fn header(ui: &mut egui::Ui, st: &mut EditorState) {
             st.open_transform = !any_open;
             st.open_material = !any_open;
             st.open_physics = !any_open;
-            st.open_mesh = !any_open;
         }
         if widgets::close_button(ui) {
             st.show_inspector = false;
@@ -102,7 +101,7 @@ fn content(ui: &mut egui::Ui, st: &mut EditorState) {
     let filter = st.inspector_filter.trim().to_lowercase();
     let wants = |title: &str| filter.is_empty() || title.to_lowercase().contains(&filter);
 
-    if !["transform", "material", "mesh", "physics"]
+    if !["transform", "material", "physics"]
         .iter()
         .any(|t| wants(t))
     {
@@ -139,14 +138,40 @@ fn content(ui: &mut egui::Ui, st: &mut EditorState) {
             }
         });
     }
+    header_card(ui, st, id, editing);
     let live = st.scene.node(id).map(|node| st.display_transform(node));
     let Some(node) = st.scene.node_mut(id) else {
         return;
     };
+    let mut apply_all = false;
 
     if wants("transform") {
         widgets::section(ui, Icon::Cube, "Transform", &mut st.open_transform, |ui| {
             ui.add_enabled_ui(editing, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("Reset position").clicked() {
+                        node.transform.position = Default::default();
+                    }
+                    if ui.button("Reset rotation").clicked() {
+                        node.transform.rotation = Quat::IDENTITY;
+                        st.rotation_cache = None;
+                    }
+                    if ui.button("Reset scale").clicked() {
+                        node.transform.scale = ainsoft_core::glam::Vec3::ONE;
+                    }
+                    if ui.button("Copy").clicked() {
+                        st.clip_transform = Some(node.transform);
+                    }
+                    let can = st.clip_transform.is_some();
+                    if ui.add_enabled(can, egui::Button::new("Paste")).clicked() {
+                        if let Some(mut t) = st.clip_transform {
+                            let old = node.transform.scale.to_array();
+                            t.scale = locked_scale(node.kind, old, t.scale.to_array()).into();
+                            node.transform = t;
+                            st.rotation_cache = None;
+                        }
+                    }
+                });
                 let shown = live.unwrap_or(node.transform);
                 let mut position = shown.position.to_array();
                 let limit = ainsoft_core::MAX_COORDINATE;
@@ -195,6 +220,11 @@ fn content(ui: &mut egui::Ui, st: &mut EditorState) {
                 let mut material = node.material.clone();
                 let mut changed = false;
 
+                if let Some(preset) = preset_library(ui, &material.name) {
+                    material = preset;
+                    changed = true;
+                }
+                let before = material.clone();
                 ui.horizontal(|ui| {
                     ui.add_sized(
                         [76.0, 40.0],
@@ -222,10 +252,25 @@ fn content(ui: &mut egui::Ui, st: &mut EditorState) {
 
                 changed |= widgets::slider_row(ui, "Roughness", &mut material.roughness, true);
                 changed |= widgets::slider_row(ui, "Metallic", &mut material.metallic, true);
-                // Material has no emission field yet; shown disabled so the
-                // layout matches. Wire it up when the PBR fields land.
-                let mut emission = 0.0;
-                widgets::slider_row(ui, "Emission", &mut emission, false);
+                changed |= widgets::slider_row(ui, "Emission", &mut material.emission, true);
+                if material != before {
+                    material.name = "Custom".to_string();
+                }
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("Copy").clicked() {
+                        st.clip_material = Some(material.clone());
+                    }
+                    let can = st.clip_material.is_some();
+                    if ui.add_enabled(can, egui::Button::new("Paste")).clicked() {
+                        if let Some(copied) = &st.clip_material {
+                            material = copied.clone();
+                            changed = true;
+                        }
+                    }
+                    if count > 1 && ui.button("Apply to selected").clicked() {
+                        apply_all = true;
+                    }
+                });
 
                 if changed && editing {
                     node.material = material.sanitized();
@@ -289,27 +334,102 @@ fn content(ui: &mut egui::Ui, st: &mut EditorState) {
         });
     }
 
-    if wants("mesh") {
-        widgets::section(ui, Icon::Cube, "Mesh", &mut st.open_mesh, |ui| {
-            ui.add_enabled_ui(editing, |ui| {
-                ui.horizontal(|ui| {
-                    ui.add_sized(
-                        [76.0, 32.0],
-                        egui::Label::new(RichText::new("Name").size(15.0)),
-                    );
-                    ui.add(egui::TextEdit::singleline(&mut node.name).desired_width(f32::INFINITY));
-                });
-                ui.horizontal(|ui| {
-                    ui.add_sized(
-                        [76.0, 32.0],
-                        egui::Label::new(RichText::new("Visible").size(15.0)),
-                    );
-                    ui.checkbox(&mut node.visible, "");
-                });
-                ui.label(RichText::new(format!("Node id {}", node.id.0)).color(theme::MUTED));
-            });
+    if apply_all && editing {
+        if let Some(material) = st.scene.node(id).map(|n| n.material.clone()) {
+            for other in st.targets() {
+                if !st.is_locked(other) {
+                    if let Some(node) = st.scene.node_mut(other) {
+                        node.material = material.clone();
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Name, visibility and lock of the selected node, always on top.
+fn header_card(ui: &mut egui::Ui, st: &mut EditorState, id: ainsoft_core::NodeId, editing: bool) {
+    let Some((mut name, kind, visible)) = st
+        .scene
+        .node(id)
+        .map(|n| (n.name.clone(), n.kind, n.visible))
+    else {
+        return;
+    };
+    let locked = st.is_locked(id);
+    ui.horizontal(|ui| {
+        ui.add_space(12.0);
+        let width = (ui.available_width() - 100.0).max(60.0);
+        let field = egui::TextEdit::singleline(&mut name).desired_width(width);
+        if ui.add_enabled(editing, field).changed() {
+            if let Some(node) = st.scene.node_mut(id) {
+                node.name = name;
+            }
+        }
+        let size = vec2(34.0, 34.0);
+        let tone = widgets::Tone::Plain;
+        let can = st.is_editing();
+        if widgets::icon_button(ui, Icon::Eye, size, tone, visible, can).clicked() {
+            st.toggle_visible(id);
+        }
+        let icon = if locked { Icon::Lock } else { Icon::Unlock };
+        if widgets::icon_button(ui, icon, size, tone, locked, can).clicked() {
+            if locked {
+                st.unlock(id);
+            } else {
+                st.locked_nodes.push(id);
+            }
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.add_space(16.0);
+        let text = format!("{kind:?}, id {}", id.0);
+        ui.label(RichText::new(text).size(13.0).color(theme::MUTED));
+    });
+}
+
+/// Swatches by category. Returns the preset that was tapped.
+fn preset_library(ui: &mut egui::Ui, current: &str) -> Option<ainsoft_core::Material> {
+    let presets = ainsoft_core::Material::presets();
+    let mut picked = None;
+    for category in ["Basic", "Metal", "Nature", "Glow"] {
+        ui.label(RichText::new(category).size(13.0).color(theme::MUTED));
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+            for (_, material) in presets.iter().filter(|p| p.0 == category) {
+                let (r, resp) = ui.allocate_exact_size(vec2(62.0, 58.0), Sense::click());
+                let p = ui.painter();
+                let active = material.name == current;
+                if active || resp.hovered() {
+                    p.rect_filled(r, 8.0, theme::ACTIVE_BG);
+                }
+                if active {
+                    let edge = Stroke::new(1.0, theme::ACCENT);
+                    p.rect_stroke(r, 8.0, edge, StrokeKind::Inside);
+                }
+                let c = r.center_top() + vec2(0.0, 22.0);
+                let [red, green, blue, _] = material.base_color;
+                let color = egui::Color32::from(egui::Rgba::from_rgb(red, green, blue));
+                p.circle_filled(c, 15.0, color);
+                p.circle_stroke(c, 15.0, Stroke::new(1.0, theme::LINE));
+                // A highlight that sharpens as the surface gets glossier.
+                let gloss = 1.0 - material.roughness;
+                let white = egui::Color32::WHITE.gamma_multiply(0.15 + 0.7 * gloss);
+                p.circle_filled(c + vec2(-5.0, -5.0), 6.0 - 3.0 * gloss, white);
+                p.text(
+                    r.center_bottom() - vec2(0.0, 9.0),
+                    Align2::CENTER_CENTER,
+                    &material.name,
+                    FontId::proportional(11.0),
+                    theme::TEXT_SOFT,
+                );
+                if resp.clicked() {
+                    picked = Some(material.clone());
+                }
+            }
         });
     }
+    picked
 }
 
 fn note(ui: &mut egui::Ui, color: egui::Color32, text: &str) {
