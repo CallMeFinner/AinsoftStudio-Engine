@@ -159,12 +159,8 @@ impl PhysicsWorld {
             .map(|n| n.transform.position.y);
         world.ground_top = ground_top;
         for node in scene.nodes() {
-            // Group members sit at their own world transform.
-            let grouped = node
-                .parent
-                .and_then(|id| scene.node(id))
-                .is_some_and(|p| p.kind == NodeKind::Group);
-            if node.kind == NodeKind::Group || (node.parent.is_some() && !grouped) {
+            // Every node stores a world transform, parented or not.
+            if node.kind == NodeKind::Group {
                 continue;
             }
             let t = node.transform;
