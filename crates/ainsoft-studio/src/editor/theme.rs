@@ -1,28 +1,28 @@
-//! Colors and the global egui style (dark navy editor theme).
+//! Colors and the global egui style (neutral graphite editor theme).
 
 use egui::{vec2, Color32, CornerRadius, Stroke};
 
-pub(crate) const BG: Color32 = Color32::from_rgb(0x06, 0x0a, 0x13);
-pub(crate) const TOP_BAR: Color32 = Color32::from_rgb(0x09, 0x0e, 0x1a);
-pub(crate) const STATUS_BAR: Color32 = Color32::from_rgb(0x07, 0x0c, 0x15);
-pub(crate) const PANEL: Color32 = Color32::from_rgb(0x0b, 0x11, 0x1e);
-pub(crate) const PANEL_2: Color32 = Color32::from_rgb(0x0f, 0x17, 0x28);
-pub(crate) const BAR_BG: Color32 = Color32::from_rgb(0x08, 0x0d, 0x18);
-pub(crate) const FIELD_BG: Color32 = Color32::from_rgb(0x08, 0x0d, 0x17);
-pub(crate) const LINE: Color32 = Color32::from_rgb(0x1b, 0x27, 0x42);
-pub(crate) const LINE_2: Color32 = Color32::from_rgb(0x26, 0x36, 0x5a);
-pub(crate) const TRACK: Color32 = Color32::from_rgb(0x1e, 0x2a, 0x45);
+pub(crate) const BG: Color32 = Color32::from_rgb(0x0e, 0x0e, 0x10);
+pub(crate) const TOP_BAR: Color32 = Color32::from_rgb(0x1a, 0x1a, 0x1d);
+pub(crate) const STATUS_BAR: Color32 = Color32::from_rgb(0x16, 0x16, 0x18);
+pub(crate) const PANEL: Color32 = Color32::from_rgb(0x1c, 0x1c, 0x1f);
+pub(crate) const PANEL_2: Color32 = Color32::from_rgb(0x26, 0x26, 0x2a);
+pub(crate) const BAR_BG: Color32 = Color32::from_rgb(0x18, 0x18, 0x1b);
+pub(crate) const FIELD_BG: Color32 = Color32::from_rgb(0x12, 0x12, 0x14);
+pub(crate) const LINE: Color32 = Color32::from_rgb(0x30, 0x30, 0x35);
+pub(crate) const LINE_2: Color32 = Color32::from_rgb(0x44, 0x44, 0x4b);
+pub(crate) const TRACK: Color32 = Color32::from_rgb(0x36, 0x36, 0x3c);
 
-pub(crate) const TEXT: Color32 = Color32::from_rgb(0xe8, 0xee, 0xfc);
-pub(crate) const TEXT_SOFT: Color32 = Color32::from_rgb(0xc8, 0xd4, 0xf2);
-pub(crate) const MUTED: Color32 = Color32::from_rgb(0x8f, 0xa0, 0xc4);
+pub(crate) const TEXT: Color32 = Color32::from_rgb(0xec, 0xec, 0xee);
+pub(crate) const TEXT_SOFT: Color32 = Color32::from_rgb(0xcf, 0xcf, 0xd4);
+pub(crate) const MUTED: Color32 = Color32::from_rgb(0x92, 0x92, 0x9b);
 
-pub(crate) const ACCENT: Color32 = Color32::from_rgb(0x2f, 0x7b, 0xff);
-pub(crate) const ACCENT_EDGE: Color32 = Color32::from_rgb(0x2f, 0x6f, 0xe0);
-pub(crate) const ACTIVE_BG: Color32 = Color32::from_rgb(0x17, 0x31, 0x5e);
-pub(crate) const CRUMB_BG: Color32 = Color32::from_rgb(0x10, 0x20, 0x3f);
-pub(crate) const TAB_BLUE: Color32 = Color32::from_rgb(0x1d, 0x56, 0xc4);
-pub(crate) const HOVER: Color32 = Color32::from_rgb(0x12, 0x20, 0x3c);
+pub(crate) const ACCENT: Color32 = Color32::from_rgb(0x3d, 0x8b, 0xff);
+pub(crate) const ACCENT_EDGE: Color32 = Color32::from_rgb(0x32, 0x74, 0xd9);
+pub(crate) const ACTIVE_BG: Color32 = Color32::from_rgb(0x1f, 0x3a, 0x5f);
+pub(crate) const CRUMB_BG: Color32 = Color32::from_rgb(0x26, 0x26, 0x2a);
+pub(crate) const TAB_BLUE: Color32 = Color32::from_rgb(0x2b, 0x63, 0xb8);
+pub(crate) const HOVER: Color32 = Color32::from_rgb(0x30, 0x30, 0x36);
 
 pub(crate) const GREEN: Color32 = Color32::from_rgb(0x22, 0xc5, 0x5e);
 pub(crate) const GREEN_BG: Color32 = Color32::from_rgb(0x0f, 0x3a, 0x22);
@@ -65,7 +65,7 @@ pub(crate) fn apply_once(ctx: &egui::Context) {
     v.selection.bg_fill = ACCENT;
     v.selection.stroke = Stroke::new(1.0, Color32::WHITE);
 
-    let radius = CornerRadius::same(8);
+    let radius = CornerRadius::same(5);
     let w = &mut v.widgets;
     for state in [
         &mut w.noninteractive,
