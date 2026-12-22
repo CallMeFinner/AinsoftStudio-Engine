@@ -210,128 +210,15 @@ fn fullscreen_button(ctx: &egui::Context, st: &mut EditorState, pos: Pos2) {
 
 /// Game HUD from the UI canvas, shown over the viewport in Play.
 fn hud_overlay(ctx: &egui::Context, st: &EditorState, rect: egui::Rect) {
-    let mut y = rect.top() + 18.0;
-    for (kind, text, px, py, _scale, _opacity, visible) in &st.scene.ui_elements {
-        if !visible {
-            continue;
-        }
-        let pos = if *px != 50.0 || *py != 50.0 {
-            pos2(
-                rect.left() + rect.width() * px / 100.0,
-                rect.top() + rect.height() * py / 100.0,
-            )
-        } else {
-            match kind.as_str() {
-                "Joystick" => pos2(rect.left() + 90.0, rect.bottom() - 90.0),
-                "Jump Button" => pos2(rect.right() - 90.0, rect.bottom() - 90.0),
-                "Pause Button" => pos2(rect.right() - 50.0, rect.top() + 40.0),
-                "Attack Button" => pos2(rect.right() - 90.0, rect.bottom() - 170.0),
-                "Interact Button" => pos2(rect.right() - 220.0, rect.bottom() - 90.0),
-                "Crosshair" => rect.center(),
-                "Minimap" => pos2(rect.right() - 170.0, rect.top() + 24.0),
-                _ => {
-                    let p = pos2(rect.left() + 24.0, y);
-                    y += 44.0;
-                    p
-                }
-            }
-        };
-        let painter = ctx.layer_painter(egui::LayerId::new(
-            egui::Order::Foreground,
-            Id::unique("ainsoft_hud"),
-        ));
-        if kind == "Joystick" {
-            painter.circle_stroke(pos, 52.0, Stroke::new(2.0, theme::TEXT_SOFT));
-            painter.circle_filled(pos, 22.0, theme::PANEL_2);
-        } else if kind.contains("Button") {
-            let r = egui::Rect::from_center_size(pos, vec2(120.0, 52.0));
-            painter.rect_filled(r, 26.0, theme::PANEL_2);
-            painter.rect_stroke(
-                r,
-                26.0,
-                Stroke::new(1.0, theme::LINE),
-                egui::StrokeKind::Inside,
-            );
-            painter.text(
-                pos,
-                Align2::CENTER_CENTER,
-                text,
-                FontId::proportional(17.0),
-                theme::TEXT_SOFT,
-            );
-        } else if kind == "Crosshair" {
-            for d in [
-                vec2(18.0, 0.0),
-                vec2(-18.0, 0.0),
-                vec2(0.0, 18.0),
-                vec2(0.0, -18.0),
-            ] {
-                painter.line_segment([pos + d * 0.4, pos + d], Stroke::new(2.0, theme::TEXT_SOFT));
-            }
-        } else if kind == "Minimap" {
-            let r = egui::Rect::from_min_size(pos, vec2(146.0, 110.0));
-            painter.rect_filled(r, 12.0, theme::PANEL_2);
-            painter.rect_stroke(
-                r,
-                12.0,
-                Stroke::new(1.0, theme::LINE),
-                egui::StrokeKind::Inside,
-            );
-            painter.circle_filled(r.center(), 5.0, theme::ACCENT);
-        } else if kind == "Panel" {
-            let r = egui::Rect::from_min_size(pos, vec2(260.0, 120.0));
-            painter.rect_filled(r, 12.0, theme::PANEL_2);
-            painter.rect_stroke(
-                r,
-                12.0,
-                Stroke::new(1.0, theme::LINE),
-                egui::StrokeKind::Inside,
-            );
-            painter.text(
-                pos + vec2(14.0, 12.0),
-                Align2::LEFT_TOP,
-                text,
-                FontId::proportional(16.0),
-                theme::TEXT_SOFT,
-            );
-        } else if kind == "Checkbox" {
-            let r = egui::Rect::from_min_size(pos, vec2(24.0, 24.0));
-            painter.rect_stroke(
-                r,
-                6.0,
-                Stroke::new(2.0, theme::ACCENT),
-                egui::StrokeKind::Inside,
-            );
-            painter.text(
-                pos + vec2(34.0, 0.0),
-                Align2::LEFT_TOP,
-                text,
-                FontId::proportional(18.0),
-                theme::TEXT_SOFT,
-            );
-        } else if kind == "Slider" || kind == "Mana Bar" || kind == "Health Bar" {
-            let r = egui::Rect::from_min_size(pos, vec2(220.0, 20.0));
-            painter.rect_filled(r, 10.0, theme::PANEL_2);
-            painter.rect_filled(
-                egui::Rect::from_min_size(pos, vec2(220.0, 20.0)),
-                10.0,
-                theme::ACCENT,
-            );
-            painter.text(
-                pos + vec2(0.0, 26.0),
-                Align2::LEFT_TOP,
-                text,
-                FontId::proportional(14.0),
-                theme::TEXT_SOFT,
-            );
-        } else {
-            painter.text(
-                pos,
-                Align2::LEFT_TOP,
-                text,
-                FontId::proportional(24.0),
-                theme::TEXT_SOFT,
-            );
+    let painter = ctx.layer_painter(egui::LayerId::new(
+        egui::Order::Foreground,
+        Id::unique("ainsoft_hud"),
+    ));
+    let k = (rect.width() / 1604.0).min(rect.height() / 720.0);
+    for (kind, text, x, y, scale, opacity, visible) in &st.scene.ui_elements {
+        if *visible {
+            let pos = rect.min + vec2(rect.width() * x, rect.height() * y) / 100.0;
+            super::ui_editor::draw_element(&painter, kind, text, pos, k * scale, *opacity);
         }
     }
 }
