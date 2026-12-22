@@ -211,7 +211,7 @@ fn fullscreen_button(ctx: &egui::Context, st: &mut EditorState, pos: Pos2) {
 /// Game HUD from the UI canvas, shown over the viewport in Play.
 fn hud_overlay(ctx: &egui::Context, st: &EditorState, rect: egui::Rect) {
     let mut y = rect.top() + 18.0;
-    for (kind, text) in &st.ui_elements {
+    for (kind, text) in &st.scene.ui_elements {
         let pos = match kind.as_str() {
             "Joystick" => pos2(rect.left() + 90.0, rect.bottom() - 90.0),
             "Jump Button" => pos2(rect.right() - 90.0, rect.bottom() - 90.0),
