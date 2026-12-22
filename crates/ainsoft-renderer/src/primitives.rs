@@ -46,6 +46,14 @@ pub fn plane(size: f32, color: [f32; 3]) -> MeshData {
         [[-h, 0.0, h], [h, 0.0, h], [h, 0.0, -h], [-h, 0.0, -h]],
         color,
     );
+    // Back face so the plane is visible from below too
+    // (the pipeline culls back faces).
+    push_quad_normal(
+        &mut mesh,
+        [[-h, 0.0, -h], [h, 0.0, -h], [h, 0.0, h], [-h, 0.0, h]],
+        color,
+        [0.0, -1.0, 0.0],
+    );
     mesh
 }
 
