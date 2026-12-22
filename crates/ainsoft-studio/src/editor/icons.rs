@@ -19,6 +19,8 @@ pub(crate) enum Icon {
     Minimize,
     Compress,
     Lock,
+    Sun,
+    Ungroup,
     Unlock,
     Cone,
     Capsule,
@@ -323,6 +325,27 @@ impl Icon {
                 add(path(&arc(0.30, -0.20, 0.20, 0.24, PI, TAU, 12)));
                 add(path(&[(0.10, -0.20), (0.10, -0.02)]));
                 add(Shape::circle_filled(q(0.0, 0.20), size * 0.07, color));
+            }
+            Icon::Sun => {
+                add(path(&arc(0.0, 0.0, 0.18, 0.18, 0.0, TAU, 16)));
+                for i in 0..8 {
+                    let (sin, cos) = (i as f32 * TAU / 8.0).sin_cos();
+                    add(path(&[(0.30 * cos, 0.30 * sin), (0.44 * cos, 0.44 * sin)]));
+                }
+            }
+            Icon::Ungroup => {
+                add(Shape::rect_stroke(
+                    rect(-0.42, -0.42, -0.04, -0.04),
+                    2.0,
+                    st,
+                    StrokeKind::Inside,
+                ));
+                add(Shape::rect_stroke(
+                    rect(0.04, 0.04, 0.42, 0.42),
+                    2.0,
+                    st,
+                    StrokeKind::Inside,
+                ));
             }
             Icon::Minimize => {
                 add(path(&[(-0.4, 0.18), (0.4, 0.18)]));
