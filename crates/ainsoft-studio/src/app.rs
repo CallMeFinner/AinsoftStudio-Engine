@@ -245,6 +245,7 @@ impl App {
                 .collect(),
         );
         gpu.scene.set_gizmo_visible(!self.editor.primary_locked());
+        gpu.scene.set_pivot(self.editor.group_pivot());
         gpu.scene.set_gizmo_mode(match self.editor.tool {
             editor::Tool::Rotate => GizmoMode::Rotate,
             editor::Tool::Scale => GizmoMode::Scale,
@@ -551,9 +552,11 @@ impl ApplicationHandler for App {
                                         .gpu
                                         .as_ref()
                                         .and_then(|gpu| {
-                                            gpu.scene
-                                                .selected()
-                                                .and_then(|i| gpu.scene.object_center(i))
+                                            gpu.scene.pivot().or_else(|| {
+                                                gpu.scene
+                                                    .selected()
+                                                    .and_then(|i| gpu.scene.object_center(i))
+                                            })
                                         })
                                         .unwrap_or_default();
                                     let axis_dir = {
@@ -564,7 +567,9 @@ impl ApplicationHandler for App {
                                             .map(|(_, rotation, _)| rotation)
                                             .unwrap_or(ainsoft_core::glam::Quat::IDENTITY);
                                         let local = ainsoft_core::glam::Vec3::AXES[axis];
-                                        if self.editor.tool == editor::Tool::Scale {
+                                        if self.editor.tool == editor::Tool::Scale
+                                            && self.editor.group_pivot().is_none()
+                                        {
                                             rotation * local
                                         } else {
                                             local
@@ -596,7 +601,9 @@ impl ApplicationHandler for App {
                                             height,
                                         )
                                     };
-                                    if let Some(gpu) = self.gpu.as_mut() {
+                                    if self.editor.group_pivot().is_some() {
+                                        self.editor.transform_group(axis, amount);
+                                    } else if let Some(gpu) = self.gpu.as_mut() {
                                         match self.editor.tool {
                                             editor::Tool::Rotate => {
                                                 gpu.scene.rotate_selected(axis, amount)
