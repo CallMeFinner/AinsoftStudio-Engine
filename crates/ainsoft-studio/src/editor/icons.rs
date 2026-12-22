@@ -19,6 +19,10 @@ pub(crate) enum Icon {
     Minimize,
     Compress,
     Lock,
+    Cone,
+    Capsule,
+    Torus,
+    Plane,
     Pause,
     Stop,
     Menu,
@@ -274,6 +278,28 @@ impl Icon {
                 add(path(&[(-0.28, -0.14), (-0.14, 0.0), (-0.28, 0.14)]));
                 add(path(&[(0.42, 0.0), (0.16, 0.0)]));
                 add(path(&[(0.28, -0.14), (0.14, 0.0), (0.28, 0.14)]));
+            }
+            Icon::Cone => {
+                add(closed(&[(0.0, -0.42), (0.36, 0.34), (-0.36, 0.34)]));
+                add(path(&arc(0.0, 0.34, 0.36, 0.10, 0.0, PI, 12)));
+            }
+            Icon::Capsule => {
+                add(path(&arc(0.0, -0.18, 0.24, 0.24, PI, TAU, 12)));
+                add(path(&arc(0.0, 0.18, 0.24, 0.24, 0.0, PI, 12)));
+                add(path(&[(-0.24, -0.18), (-0.24, 0.18)]));
+                add(path(&[(0.24, -0.18), (0.24, 0.18)]));
+            }
+            Icon::Torus => {
+                add(path(&arc(0.0, 0.0, 0.42, 0.42, 0.0, TAU, 24)));
+                add(path(&arc(0.0, 0.0, 0.18, 0.18, 0.0, TAU, 16)));
+            }
+            Icon::Plane => {
+                add(closed(&[
+                    (-0.42, 0.22),
+                    (-0.12, -0.22),
+                    (0.42, -0.22),
+                    (0.12, 0.22),
+                ]));
             }
             Icon::Lock => {
                 add(Shape::rect_stroke(
