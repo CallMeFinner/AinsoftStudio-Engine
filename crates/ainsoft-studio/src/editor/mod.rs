@@ -21,6 +21,7 @@ mod script;
 mod status_bar;
 mod theme;
 mod top_bar;
+mod ui_editor;
 mod viewport;
 mod widgets;
 mod worlds;
@@ -149,6 +150,8 @@ pub(crate) struct EditorState {
     pub(crate) show_console: bool,
     pub(crate) show_add_menu: bool,
     pub(crate) add_search: String,
+    pub(crate) ui_elements: Vec<(String, String)>,
+    pub(crate) show_ui_add: bool,
     pub(crate) inspector_filter: String,
     pub(crate) open_transform: bool,
     pub(crate) open_material: bool,
@@ -230,6 +233,8 @@ impl Default for EditorState {
             show_console: true,
             show_add_menu: false,
             add_search: String::new(),
+            show_ui_add: false,
+            ui_elements: vec![("Score".into(), "Score: 0".into())],
             inspector_filter: String::new(),
             open_transform: true,
             open_material: true,
@@ -672,7 +677,9 @@ impl EditorState {
 
     /// False while a tab covers the 3D view, so touches must not reach it.
     pub(crate) fn viewport_active(&self) -> bool {
-        self.workspace != Workspace::Script && self.workspace != Workspace::Home
+        self.workspace != Workspace::Script
+            && self.workspace != Workspace::Home
+            && self.workspace != Workspace::Ui
     }
 }
 
@@ -736,6 +743,8 @@ pub(crate) fn show(ctx: &egui::Context, state: &mut EditorState, info: &FrameInf
         status_bar::show(ui, state, info);
         if state.workspace == Workspace::Script {
             script::show(ui, state);
+        } else if state.workspace == Workspace::Ui {
+            ui_editor::show(ui, state);
         } else {
             explorer::show(ui, state);
             inspector::show(ui, state);
