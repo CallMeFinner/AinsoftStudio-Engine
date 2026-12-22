@@ -109,10 +109,13 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
                                             "Jump Button" => "Jump".into(),
                                             "Pause Button" => "II".into(),
                                             other => {
-                                                format!("{other} {}", st.ui_elements.len() + 1)
+                                                format!(
+                                                    "{other} {}",
+                                                    st.scene.ui_elements.len() + 1
+                                                )
                                             }
                                         };
-                                        st.ui_elements.push((item.into(), text));
+                                        st.scene.ui_elements.push((item.into(), text));
                                         st.show_ui_add = false;
                                     }
                                 }
@@ -139,11 +142,11 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
                                     .strong(),
                             );
                             ui.add_space(10.0);
-                            if st.ui_elements.is_empty() {
+                            if st.scene.ui_elements.is_empty() {
                                 ui.label(RichText::new("No elements yet.").color(theme::MUTED));
                             }
                             let mut remove = None;
-                            for (i, (kind, text)) in st.ui_elements.iter_mut().enumerate() {
+                            for (i, (kind, text)) in st.scene.ui_elements.iter_mut().enumerate() {
                                 ui.horizontal(|ui| {
                                     ui.label(
                                         RichText::new(kind.as_str())
@@ -159,7 +162,7 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
                                 ui.add_space(12.0);
                             }
                             if let Some(i) = remove {
-                                st.ui_elements.remove(i);
+                                st.scene.ui_elements.remove(i);
                             }
                         });
                 });
@@ -179,13 +182,13 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
                                     .strong(),
                             );
                             ui.add_space(16.0);
-                            if st.ui_elements.is_empty() {
+                            if st.scene.ui_elements.is_empty() {
                                 ui.label(
                                     RichText::new("Add a Label, Button, or Score.")
                                         .color(theme::MUTED),
                                 );
                             }
-                            for (kind, text) in &st.ui_elements {
+                            for (kind, text) in &st.scene.ui_elements {
                                 if kind.contains("Button") {
                                     let _ = ui.add_sized(
                                         vec2(220.0, 48.0),
