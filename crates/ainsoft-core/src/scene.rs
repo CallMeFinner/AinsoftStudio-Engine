@@ -136,6 +136,8 @@ pub struct Scene {
     pub gravity: f32,
     #[serde(default = "default_script")]
     pub script: String,
+    #[serde(default)]
+    pub ui_elements: Vec<(String, String)>,
     nodes: Vec<Node>,
     next_id: u64,
 }
@@ -147,6 +149,7 @@ impl Scene {
             name: name.into(),
             gravity: -9.81,
             script: default_script(),
+            ui_elements: vec![("Score".into(), "Score: 0".into())],
             nodes: Vec::new(),
             next_id: 1,
         }
@@ -411,6 +414,16 @@ mod tests {
     fn starter_scene_has_four_root_nodes() {
         let scene = Scene::starter();
         assert_eq!(scene.children_of(None).count(), 4);
+    }
+
+    #[test]
+    fn ui_elements_survive_save_load() {
+        let mut scene = Scene::starter();
+        scene
+            .ui_elements
+            .push(("Jump Button".into(), "Jump".into()));
+        let loaded = Scene::from_json(&scene.to_json().unwrap()).unwrap();
+        assert_eq!(loaded.ui_elements, scene.ui_elements);
     }
 
     #[test]
