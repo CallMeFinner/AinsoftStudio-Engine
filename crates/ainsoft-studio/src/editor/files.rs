@@ -51,6 +51,7 @@ pub(crate) fn show(ui: &mut Ui, st: &mut EditorState) {
             ..Default::default()
         })
         .show(ui, |ui| {
+            touch_dnd::autoscroll(ui);
             ui.add_space(12.0);
             ui.horizontal(|ui| {
                 ui.add_space(12.0);
@@ -97,11 +98,14 @@ pub(crate) fn show(ui: &mut Ui, st: &mut EditorState) {
                 }
                 let shut = st.files_collapsed & (1 << kind) != 0 && needle.is_empty();
                 let label = format!("{title}  ({})", files.len());
-                let head = folder_row(ui, &label, 0, shut);
+                let head = folder_row(ui, &label, 0, shut, kind == 0);
                 if head.clicked() {
                     st.files_collapsed ^= 1 << kind;
                 }
                 if kind == 0 {
+                    if shut && resting_on(ui, head.rect, "Content/Worlds") {
+                        st.files_collapsed &= !1;
+                    }
                     // Dropping on the Worlds header moves back to the root.
                     if let Some(drag) = touch_dnd::target::<WorldDrag>(ui, head.rect).1 {
                         acts.push(Act::Move(drag.0, None));
@@ -117,7 +121,10 @@ pub(crate) fn show(ui: &mut Ui, st: &mut EditorState) {
                             .filter(|f| folder_of(f) == Some(folder.as_str()))
                             .collect();
                         let folded = closed.contains(folder) && needle.is_empty();
-                        let head = folder_row(ui, folder, 1, folded);
+                        let head = folder_row(ui, folder, 1, folded, true);
+                        if folded && resting_on(ui, head.rect, folder) {
+                            closed.retain(|f| f != folder);
+                        }
                         if head.clicked() {
                             if folded {
                                 closed.retain(|f| f != folder);
@@ -163,6 +170,8 @@ pub(crate) fn show(ui: &mut Ui, st: &mut EditorState) {
             }
             Act::Delete(file) => st.remove_file(&file),
             Act::Move(file, folder) => {
+                // Show where it went.
+                closed.retain(|f| Some(f) != folder.as_ref());
                 st.move_world(&file, folder.as_deref());
             }
             Act::DeleteFolder(folder) => st.remove_folder(&folder),
@@ -183,6 +192,12 @@ pub(crate) fn show(ui: &mut Ui, st: &mut EditorState) {
     }
 }
 
+/// True once a dragged world has rested long enough to open a folder.
+fn resting_on(ui: &Ui, rect: egui::Rect, name: &str) -> bool {
+    touch_dnd::target_hover::<WorldDrag>(ui, rect)
+        && touch_dnd::dwell(ui.ctx(), egui::Id::unique(("folder_dwell", name)))
+}
+
 fn folder_of(file: &str) -> Option<&str> {
     file.split_once('/').map(|(folder, _)| folder)
 }
@@ -200,11 +215,11 @@ fn tool(ui: &mut Ui, label: &str, icon: Icon) -> bool {
         .clicked()
 }
 
-fn folder_row(ui: &mut Ui, label: &str, depth: usize, shut: bool) -> egui::Response {
+fn folder_row(ui: &mut Ui, label: &str, depth: usize, shut: bool, accepts: bool) -> egui::Response {
     let (full, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
     let rect = full.shrink2(vec2(10.0, 0.0));
     let p = ui.painter();
-    let target = touch_dnd::target_hover::<WorldDrag>(ui, full);
+    let target = accepts && touch_dnd::target_hover::<WorldDrag>(ui, full);
     if resp.hovered() || target {
         p.rect_filled(rect, 8.0, theme::HOVER);
     }
@@ -276,12 +291,30 @@ fn file_row(
         handle.dnd_set_drag_payload(WorldDrag(file.to_string()));
         touch_dnd::source(ui, rect, WorldDrag(file.to_string()));
     }
+    // Dropping on a world moves the dragged one into that world's folder.
+    let mut drop_here = false;
+    if let Some(drag) = egui::DragAndDrop::payload::<WorldDrag>(ui.ctx()) {
+        if world && folder_of(&drag.0) != folder_of(file) {
+            drop_here = touch_dnd::target_hover::<WorldDrag>(ui, full);
+            if let Some(drag) = touch_dnd::target::<WorldDrag>(ui, full).1 {
+                acts.push(Act::Move(drag.0, folder_of(file).map(str::to_string)));
+            }
+        }
+    }
     let current = file == st.current_world;
     let p = ui.painter();
     if current {
         p.rect_filled(rect, 8.0, theme::ACTIVE_BG);
     } else if resp.hovered() {
         p.rect_filled(rect, 8.0, theme::HOVER);
+    }
+    if drop_here {
+        p.rect_stroke(
+            rect,
+            8.0,
+            Stroke::new(1.5, theme::ACCENT),
+            StrokeKind::Inside,
+        );
     }
     let icon = if world { Icon::Globe } else { Icon::File };
     icon.paint(p, pos2(x + 8.0, rect.center().y), 16.0, theme::ACCENT);
