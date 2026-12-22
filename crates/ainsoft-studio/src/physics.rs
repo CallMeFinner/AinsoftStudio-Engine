@@ -76,7 +76,7 @@ fn half_extent_y(kind: NodeKind, scale: glam::Vec3, rotation: glam::Quat) -> f32
         NodeKind::Cone => 0.5 * scale.y,
         NodeKind::Capsule => 0.65 * scale.y,
         NodeKind::Torus => 0.16 * scale.y,
-        NodeKind::Ground => 0.0,
+        NodeKind::Ground | NodeKind::Group => 0.0,
     }
 }
 
@@ -159,7 +159,12 @@ impl PhysicsWorld {
             .map(|n| n.transform.position.y);
         world.ground_top = ground_top;
         for node in scene.nodes() {
-            if node.parent.is_some() {
+            // Group members sit at their own world transform.
+            let grouped = node
+                .parent
+                .and_then(|id| scene.node(id))
+                .is_some_and(|p| p.kind == NodeKind::Group);
+            if node.kind == NodeKind::Group || (node.parent.is_some() && !grouped) {
                 continue;
             }
             let t = node.transform;
@@ -190,6 +195,8 @@ impl PhysicsWorld {
             let pose = Pose3::from_parts(to_phys_vec(position), to_phys_quat(rotation));
             let body = world.bodies.insert(builder.pose(pose));
             let shape = match node.kind {
+                // Skipped above.
+                NodeKind::Group => continue,
                 NodeKind::Ground => ColliderBuilder::cuboid(
                     GROUND_HALF_EXTENT,
                     GROUND_HALF_THICKNESS,
