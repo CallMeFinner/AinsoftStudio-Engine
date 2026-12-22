@@ -131,7 +131,7 @@ fn action_bar(ctx: &egui::Context, st: &mut EditorState, pos: Pos2) {
                         .show(ui)
                         .clicked()
                     {
-                        st.add_cube();
+                        st.show_add_menu = true;
                     }
                     widgets::separator(ui, 22.0);
                     if Pill::new("Duplicate")
