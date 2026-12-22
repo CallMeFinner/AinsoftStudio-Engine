@@ -175,7 +175,15 @@ fn add_dialog(ui: &mut egui::Ui, st: &mut EditorState) {
                     for name in items.iter().filter(|n| n.to_lowercase().contains(&needle)) {
                         if item_card(ui, name) {
                             let text = default_text(name, st.scene.ui_elements.len() + 1);
-                            st.scene.ui_elements.push(((*name).into(), text));
+                            st.scene.ui_elements.push((
+                                (*name).into(),
+                                text,
+                                50.0,
+                                50.0,
+                                1.0,
+                                1.0,
+                                true,
+                            ));
                             st.show_ui_add = false;
                         }
                     }
@@ -258,7 +266,8 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
                             ui.set_min_size(vec2(270.0, ui.available_height()));
                             let mut action = None;
                             ScrollArea::vertical().id_salt("elements").show(ui, |ui| {
-                                for (i, (kind, text)) in st.scene.ui_elements.iter_mut().enumerate()
+                                for (i, (kind, text, x, y, scale, opacity, visible)) in
+                                    st.scene.ui_elements.iter_mut().enumerate()
                                 {
                                     ui.horizontal(|ui| {
                                         ui.label(RichText::new(kind.as_str()).color(theme::ACCENT));
@@ -279,6 +288,31 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
                                         }
                                     });
                                     ui.text_edit_singleline(text);
+                                    ui.horizontal(|ui| {
+                                        for (label, ax, ay) in [
+                                            ("TL", 3.0, 5.0),
+                                            ("TR", 82.0, 5.0),
+                                            ("C", 42.0, 45.0),
+                                            ("BL", 3.0, 82.0),
+                                            ("BR", 82.0, 82.0),
+                                        ] {
+                                            if ui.small_button(label).clicked() {
+                                                *x = ax;
+                                                *y = ay;
+                                            }
+                                        }
+                                    });
+                                    ui.horizontal(|ui| {
+                                        ui.label("X");
+                                        ui.add(egui::Slider::new(x, 0.0..=100.0).suffix("%"));
+                                        ui.label("Y");
+                                        ui.add(egui::Slider::new(y, 0.0..=100.0).suffix("%"));
+                                        ui.label("S");
+                                        ui.add(egui::Slider::new(scale, 0.4..=3.0));
+                                        ui.label("O");
+                                        ui.add(egui::Slider::new(opacity, 0.0..=1.0));
+                                        ui.checkbox(visible, "Show");
+                                    });
                                     ui.add_space(8.0);
                                 }
                             });
@@ -303,19 +337,102 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
                     egui::Layout::top_down(egui::Align::Min),
                     |ui| {
                         card().show(ui, |ui| {
-                            ui.label(RichText::new("Preview").color(theme::MUTED));
-                            ScrollArea::vertical()
-                                .id_salt("preview")
-                                .auto_shrink(false)
-                                .show(ui, |ui| {
-                                    if st.scene.ui_elements.is_empty() {
-                                        ui.label("Add an element to start your HUD.");
-                                    }
-                                    for (kind, text) in &st.scene.ui_elements {
-                                        preview(ui, kind, text);
-                                        ui.add_space(14.0);
-                                    }
-                                });
+                            ui.label(
+                                RichText::new("Preview · Phone 1604x720 · DPI shortest side")
+                                    .color(theme::MUTED),
+                            );
+                            let size = vec2(ui.available_width(), ui.available_height());
+                            let (canvas, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                            let painter = ui.painter_at(canvas);
+                            let safe = canvas.shrink2(vec2(36.0, 24.0));
+                            painter.rect_stroke(
+                                safe,
+                                8.0,
+                                Stroke::new(1.0, theme::ACCENT),
+                                egui::StrokeKind::Inside,
+                            );
+                            painter.text(
+                                safe.left_top() + vec2(8.0, 4.0),
+                                Align2::LEFT_TOP,
+                                "Safe zone",
+                                FontId::proportional(12.0),
+                                theme::ACCENT,
+                            );
+                            painter.rect_stroke(
+                                canvas,
+                                8.0,
+                                Stroke::new(1.0, theme::LINE),
+                                egui::StrokeKind::Inside,
+                            );
+                            for (kind, text, x, y, scale, _opacity, _visible) in
+                                &mut st.scene.ui_elements
+                            {
+                                let pos = egui::pos2(
+                                    canvas.left() + canvas.width() * *x / 100.0,
+                                    canvas.top() + canvas.height() * *y / 100.0,
+                                );
+                                let rect = egui::Rect::from_min_size(
+                                    pos,
+                                    vec2(170.0 * *scale, 52.0 * *scale),
+                                );
+                                let resp = ui.interact(
+                                    rect,
+                                    egui::Id::unique(("ui_gizmo", kind.as_str(), text.as_str())),
+                                    egui::Sense::drag(),
+                                );
+                                if resp.dragged() {
+                                    let d = resp.drag_delta();
+                                    *x = (*x + d.x / canvas.width() * 100.0).clamp(0.0, 92.0);
+                                    *y = (*y + d.y / canvas.height() * 100.0).clamp(0.0, 90.0);
+                                }
+                                painter.rect_filled(rect, 10.0, theme::PANEL_2);
+                                painter.rect_stroke(
+                                    rect,
+                                    10.0,
+                                    Stroke::new(
+                                        1.5,
+                                        if resp.dragged() || resp.hovered() {
+                                            theme::ACCENT
+                                        } else {
+                                            theme::LINE
+                                        },
+                                    ),
+                                    egui::StrokeKind::Inside,
+                                );
+                                // Gizmo arrows: X right, Y down.
+                                painter.arrow(
+                                    rect.left_top(),
+                                    vec2(44.0, 0.0),
+                                    Stroke::new(2.5, egui::Color32::from_rgb(240, 82, 107)),
+                                );
+                                painter.arrow(
+                                    rect.left_top(),
+                                    vec2(0.0, 44.0),
+                                    Stroke::new(2.5, egui::Color32::from_rgb(74, 222, 128)),
+                                );
+                                // Scale handle bottom-right corner.
+                                let handle = egui::Rect::from_center_size(
+                                    rect.right_bottom(),
+                                    vec2(44.0, 44.0),
+                                );
+                                let hresp = ui.interact(
+                                    handle,
+                                    egui::Id::unique(("ui_scale", kind.as_str(), text.as_str())),
+                                    egui::Sense::drag(),
+                                );
+                                if hresp.dragged() {
+                                    *scale =
+                                        (*scale + hresp.drag_delta().x / 170.0).clamp(0.4, 3.0);
+                                }
+                                painter.rect_filled(handle, 6.0, theme::ACCENT);
+                                painter.text(
+                                    rect.center(),
+                                    Align2::CENTER_CENTER,
+                                    text.as_str(),
+                                    FontId::proportional(16.0),
+                                    theme::TEXT_SOFT,
+                                );
+                            }
                         });
                     },
                 );
