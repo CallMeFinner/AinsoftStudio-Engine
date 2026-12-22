@@ -7,10 +7,10 @@ use super::icons::Icon;
 use super::widgets;
 use super::{theme, EditorState};
 
-const COLUMNS: usize = 4;
 const GAP: f32 = 8.0;
-const TILE_HEIGHT: f32 = 84.0;
-const WIDTH: f32 = 392.0;
+const TILE_HEIGHT: f32 = 60.0;
+const RAIL_WIDTH: f32 = 112.0;
+const WIDTH: f32 = 600.0;
 
 struct Item {
     label: &'static str,
@@ -25,7 +25,7 @@ const fn item(label: &'static str, icon: Icon, kind: Option<NodeKind>) -> Item {
 
 const GROUPS: [(&str, &[Item]); 3] = [
     (
-        "Basic shapes",
+        "Basic",
         &[
             item("Cube", Icon::Cube, Some(NodeKind::Cube)),
             item("Plane", Icon::Plane, Some(NodeKind::Plane)),
@@ -34,7 +34,7 @@ const GROUPS: [(&str, &[Item]); 3] = [
         ],
     ),
     (
-        "Round shapes",
+        "Round",
         &[
             item("Sphere", Icon::Sphere, Some(NodeKind::Sphere)),
             item("Capsule", Icon::Capsule, Some(NodeKind::Capsule)),
@@ -42,7 +42,7 @@ const GROUPS: [(&str, &[Item]); 3] = [
         ],
     ),
     (
-        "Lights and UI",
+        "Coming soon",
         &[
             item("Point Light", Icon::Drop, None),
             item("Button", Icon::Layout, None),
@@ -63,18 +63,18 @@ pub(crate) fn show(ctx: &egui::Context, st: &mut EditorState) {
     }
     let screen = ctx.content_rect();
     let width = WIDTH.min(screen.width() - 48.0);
-    let list_height = (screen.height() - 190.0).clamp(120.0, 430.0);
+    let height = (screen.height() - 140.0).clamp(140.0, 300.0);
+    let id = egui::Id::unique("add_object_category");
+    // 0 shows everything, n shows GROUPS[n - 1].
+    let mut category: usize = ctx.data(|d| d.get_temp(id)).unwrap_or(0);
     let mut picked = None;
     let mut close = false;
 
-    egui::Window::new("Add Object")
-        .title_bar(false)
-        .resizable(false)
-        .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
+    let modal = egui::Modal::new(egui::Id::unique("add_object"))
+        .backdrop_color(Color32::from_black_alpha(140))
         .frame(widgets::panel_frame().inner_margin(16.0))
         .show(ctx, |ui| {
             ui.set_width(width);
-
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new("Add object")
@@ -86,7 +86,6 @@ pub(crate) fn show(ctx: &egui::Context, st: &mut EditorState) {
                     close = widgets::close_button(ui);
                 });
             });
-            ui.add_space(4.0);
             widgets::search_field(
                 ui,
                 &mut st.add_search,
@@ -96,61 +95,75 @@ pub(crate) fn show(ctx: &egui::Context, st: &mut EditorState) {
             );
             ui.add_space(4.0);
 
-            egui::ScrollArea::vertical()
-                .max_height(list_height)
-                .min_scrolled_height(list_height)
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing = vec2(GAP, GAP);
-                    let tile_width = ((ui.available_width() - GAP * (COLUMNS - 1) as f32)
-                        / COLUMNS as f32)
-                        .floor();
-                    let mut found = false;
-
-                    for (title, items) in GROUPS {
-                        let visible: Vec<&Item> = items
-                            .iter()
-                            .filter(|i| matches(i.label, &st.add_search))
-                            .collect();
-                        if visible.is_empty() {
-                            continue;
-                        }
-                        found = true;
-                        ui.add_space(4.0);
-                        ui.label(RichText::new(title).size(13.0).color(theme::MUTED));
-                        for row in visible.chunks(COLUMNS) {
-                            ui.horizontal(|ui| {
-                                for i in row {
-                                    if tile(ui, i, vec2(tile_width, TILE_HEIGHT)) {
-                                        picked = i.kind.map(|k| (k, i.label));
-                                    }
-                                }
-                            });
+            ui.horizontal_top(|ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(RAIL_WIDTH);
+                    let titles = std::iter::once("All").chain(GROUPS.iter().map(|g| g.0));
+                    for (index, title) in titles.enumerate() {
+                        let tab = egui::Button::selectable(category == index, title)
+                            .min_size(vec2(RAIL_WIDTH, 40.0));
+                        if ui.add(tab).clicked() {
+                            category = index;
                         }
                     }
+                });
+                ui.separator();
+                egui::ScrollArea::vertical()
+                    .max_height(height)
+                    .min_scrolled_height(height)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing = vec2(GAP, GAP);
+                        let columns = if ui.available_width() > 360.0 { 3 } else { 2 };
+                        let tile_width = ((ui.available_width() - GAP * (columns - 1) as f32)
+                            / columns as f32)
+                            .floor();
+                        let mut found = false;
+                        // A search looks through every category.
+                        let all = category == 0 || !st.add_search.trim().is_empty();
 
-                    if !found {
-                        ui.add_space(20.0);
-                        ui.vertical_centered(|ui| {
+                        for (index, (title, items)) in GROUPS.into_iter().enumerate() {
+                            let visible: Vec<&Item> = items
+                                .iter()
+                                .filter(|i| matches(i.label, &st.add_search))
+                                .collect();
+                            if visible.is_empty() || !(all || category == index + 1) {
+                                continue;
+                            }
+                            found = true;
+                            ui.label(RichText::new(title).size(13.0).color(theme::MUTED));
+                            for row in visible.chunks(columns) {
+                                ui.horizontal(|ui| {
+                                    for i in row {
+                                        if tile(ui, i, vec2(tile_width, TILE_HEIGHT)) {
+                                            picked = i.kind.map(|k| (k, i.label));
+                                        }
+                                    }
+                                });
+                            }
+                        }
+
+                        if !found {
+                            ui.add_space(20.0);
                             ui.label(
                                 RichText::new("No objects match your search").color(theme::MUTED),
                             );
-                        });
-                        ui.add_space(20.0);
-                    }
-                });
+                        }
+                    });
+            });
         });
 
+    ctx.data_mut(|d| d.insert_temp(id, category));
     if let Some((kind, base)) = picked {
         st.add_shape(kind, base);
     }
-    if picked.is_some() || close {
+    if picked.is_some() || close || modal.should_close() {
         st.show_add_menu = false;
         st.add_search.clear();
     }
 }
 
-/// One object card: icon over name. Returns true when tapped.
+/// One object card: icon chip beside the name. Returns true when tapped.
 fn tile(ui: &mut Ui, item: &Item, size: egui::Vec2) -> bool {
     let enabled = item.kind.is_some();
     let sense = if enabled {
@@ -159,50 +172,33 @@ fn tile(ui: &mut Ui, item: &Item, size: egui::Vec2) -> bool {
         Sense::hover()
     };
     let (rect, resp) = ui.allocate_exact_size(size, sense);
-    let down = enabled && resp.is_pointer_button_down_on();
-    let hot = enabled && resp.hovered();
-
-    let (fill, edge) = if down {
+    let (fill, edge) = if enabled && resp.is_pointer_button_down_on() {
         (theme::ACTIVE_BG, theme::ACCENT)
-    } else if hot {
+    } else if enabled && resp.hovered() {
         (theme::HOVER, theme::ACCENT_EDGE)
-    } else if enabled {
-        (theme::PANEL_2, theme::LINE)
     } else {
-        (Color32::TRANSPARENT, theme::LINE)
+        (theme::PANEL_2, theme::LINE)
     };
     let (icon_color, text_color) = if enabled {
-        (theme::ACCENT, theme::TEXT_SOFT)
+        (theme::ACCENT, theme::TEXT)
     } else {
-        let dim = theme::MUTED.linear_multiply(0.5);
-        (dim, dim)
+        (theme::MUTED, theme::MUTED)
     };
 
     let p = ui.painter();
-    p.rect_filled(rect, 12.0, fill);
-    p.rect_stroke(rect, 12.0, Stroke::new(1.0, edge), StrokeKind::Inside);
-    item.icon.paint(
-        p,
-        pos2(rect.center().x, rect.top() + 32.0),
-        30.0,
-        icon_color,
-    );
+    p.rect_filled(rect, 10.0, fill);
+    p.rect_stroke(rect, 10.0, Stroke::new(1.0, edge), StrokeKind::Inside);
+    let chip =
+        egui::Rect::from_center_size(pos2(rect.left() + 30.0, rect.center().y), vec2(40.0, 40.0));
+    p.rect_filled(chip, 8.0, theme::FIELD_BG);
+    item.icon.paint(p, chip.center(), 24.0, icon_color);
     p.text(
-        pos2(rect.center().x, rect.bottom() - 18.0),
-        Align2::CENTER_CENTER,
+        pos2(chip.right() + 10.0, rect.center().y),
+        Align2::LEFT_CENTER,
         item.label,
-        FontId::proportional(13.0),
+        FontId::proportional(14.0),
         text_color,
     );
-    if !enabled {
-        p.text(
-            rect.right_top() + vec2(-7.0, 5.0),
-            Align2::RIGHT_TOP,
-            "Soon",
-            FontId::proportional(10.0),
-            theme::MUTED,
-        );
-    }
     resp.clicked()
 }
 
