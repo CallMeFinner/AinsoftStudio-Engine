@@ -541,7 +541,11 @@ impl EditorState {
         }
         self.begin_action();
         let name = self.unused_name(base);
-        let position = self.free_spot();
+        let mut position = self.free_spot();
+        if kind == ainsoft_core::NodeKind::Capsule {
+            // Taller than the other shapes: rest it on the ground.
+            position.y = 0.65;
+        }
         let id = self
             .scene
             .add_node(name, None, Transform::from_position(position));
