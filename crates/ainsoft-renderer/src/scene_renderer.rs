@@ -58,6 +58,10 @@ pub enum ObjectKind {
     Cube,
     Sphere,
     Cylinder,
+    Plane,
+    Cone,
+    Capsule,
+    Torus,
 }
 
 /// Gizmo arrow length in meters.
@@ -475,7 +479,11 @@ impl SceneRenderer {
         let rot = object.rotation;
         let color = OUTLINE_COLOR;
         match object.kind {
-            ObjectKind::Cube => {
+            ObjectKind::Cube
+            | ObjectKind::Plane
+            | ObjectKind::Cone
+            | ObjectKind::Capsule
+            | ObjectKind::Torus => {
                 let corner =
                     |sx: f32, sy: f32, sz: f32| c + rot * Vec3::new(sx * h.x, sy * h.y, sz * h.z);
                 let edges = [
@@ -702,6 +710,10 @@ fn build_scene(objects: &[SceneObject]) -> (Vec<Vertex>, Vec<u32>) {
             },
             ObjectKind::Sphere => primitives::sphere(0.5, [1.0, 1.0, 1.0]),
             ObjectKind::Cylinder => primitives::cylinder(0.4, 1.0, [1.0, 1.0, 1.0]),
+            ObjectKind::Plane => primitives::plane(1.0, [1.0, 1.0, 1.0]),
+            ObjectKind::Cone => primitives::cone([1.0, 1.0, 1.0]),
+            ObjectKind::Capsule => primitives::capsule([1.0, 1.0, 1.0]),
+            ObjectKind::Torus => primitives::torus([1.0, 1.0, 1.0]),
         };
         let base = vertices.len() as u32;
         for vertex in mesh.vertices {
