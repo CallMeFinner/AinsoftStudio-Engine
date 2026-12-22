@@ -112,6 +112,9 @@ fn half_extent_y(kind: NodeKind, scale: glam::Vec3, rotation: glam::Quat) -> f32
             let c = ay.y.abs().min(1.0);
             half_h * c + radius * (1.0 - c * c).sqrt()
         }
+        NodeKind::Plane => 0.02 * scale.y,
+        NodeKind::Cone | NodeKind::Capsule => 0.5 * scale.y,
+        NodeKind::Torus => 0.16 * scale.y,
         NodeKind::Ground => 0.0,
     }
 }
@@ -260,6 +263,10 @@ impl PhysicsWorld {
                 // `Scene::validate`, so one axis gives the radius.
                 NodeKind::Sphere => ColliderBuilder::ball(0.5 * t.scale.x),
                 NodeKind::Cylinder => ColliderBuilder::cylinder(0.5 * t.scale.y, 0.4 * t.scale.x),
+                NodeKind::Plane => ColliderBuilder::cuboid(0.5 * t.scale.x, 0.02, 0.5 * t.scale.z),
+                NodeKind::Cone => ColliderBuilder::cone(0.5 * t.scale.y, 0.4 * t.scale.x),
+                NodeKind::Capsule => ColliderBuilder::capsule_y(0.3 * t.scale.y, 0.35 * t.scale.x),
+                NodeKind::Torus => ColliderBuilder::ball(0.48 * t.scale.x),
             }
             .restitution(settings.restitution)
             .friction(settings.friction);
