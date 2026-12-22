@@ -211,19 +211,29 @@ fn fullscreen_button(ctx: &egui::Context, st: &mut EditorState, pos: Pos2) {
 /// Game HUD from the UI canvas, shown over the viewport in Play.
 fn hud_overlay(ctx: &egui::Context, st: &EditorState, rect: egui::Rect) {
     let mut y = rect.top() + 18.0;
-    for (kind, text) in &st.scene.ui_elements {
-        let pos = match kind.as_str() {
-            "Joystick" => pos2(rect.left() + 90.0, rect.bottom() - 90.0),
-            "Jump Button" => pos2(rect.right() - 90.0, rect.bottom() - 90.0),
-            "Pause Button" => pos2(rect.right() - 50.0, rect.top() + 40.0),
-            "Attack Button" => pos2(rect.right() - 90.0, rect.bottom() - 170.0),
-            "Interact Button" => pos2(rect.right() - 220.0, rect.bottom() - 90.0),
-            "Crosshair" => rect.center(),
-            "Minimap" => pos2(rect.right() - 170.0, rect.top() + 24.0),
-            _ => {
-                let p = pos2(rect.left() + 24.0, y);
-                y += 44.0;
-                p
+    for (kind, text, px, py, _scale, _opacity, visible) in &st.scene.ui_elements {
+        if !visible {
+            continue;
+        }
+        let pos = if *px != 50.0 || *py != 50.0 {
+            pos2(
+                rect.left() + rect.width() * px / 100.0,
+                rect.top() + rect.height() * py / 100.0,
+            )
+        } else {
+            match kind.as_str() {
+                "Joystick" => pos2(rect.left() + 90.0, rect.bottom() - 90.0),
+                "Jump Button" => pos2(rect.right() - 90.0, rect.bottom() - 90.0),
+                "Pause Button" => pos2(rect.right() - 50.0, rect.top() + 40.0),
+                "Attack Button" => pos2(rect.right() - 90.0, rect.bottom() - 170.0),
+                "Interact Button" => pos2(rect.right() - 220.0, rect.bottom() - 90.0),
+                "Crosshair" => rect.center(),
+                "Minimap" => pos2(rect.right() - 170.0, rect.top() + 24.0),
+                _ => {
+                    let p = pos2(rect.left() + 24.0, y);
+                    y += 44.0;
+                    p
+                }
             }
         };
         let painter = ctx.layer_painter(egui::LayerId::new(
