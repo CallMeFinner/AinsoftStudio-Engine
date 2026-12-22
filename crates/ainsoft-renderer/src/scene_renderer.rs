@@ -432,7 +432,7 @@ impl SceneRenderer {
         if let Some(object) = self.selected.and_then(|i| self.objects.get_mut(i)) {
             // Drag amount arrives in meters; convert gently and
             // clamp per event so one swipe cannot spin many turns.
-            let step = radians.clamp(-0.25, 0.25);
+            let step = radians.clamp(-0.3, 0.3);
             object.rotation =
                 (Quat::from_axis_angle(Vec3::AXES[axis], step) * object.rotation).normalize();
             self.scene_dirty = true;
