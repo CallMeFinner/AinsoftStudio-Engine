@@ -1,7 +1,7 @@
 //! View cube and icon-only viewport buttons.
 
 use ainsoft_core::glam::Vec3;
-use egui::{pos2, vec2, Align2, Area, Color32, FontId, Id, Order, Pos2, Sense, Shape};
+use egui::{pos2, vec2, Align2, Area, Color32, Id, Order, Pos2, Sense, Shape};
 use egui::{Stroke, StrokeKind, Ui};
 
 use super::super::icons::Icon;
@@ -135,16 +135,53 @@ fn inside(poly: &[Pos2], p: Pos2) -> bool {
     true
 }
 
-/// Chamfered cube that turns with the camera. Tap a face for that view,
-/// tap an edge or corner for the perspective view.
+/// Convex outline around screen points (monotone chain).
+fn hull(mut pts: Vec<Pos2>) -> Vec<Pos2> {
+    pts.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
+    let cross = |o: Pos2, a: Pos2, b: Pos2| (a - o).x * (b - o).y - (a - o).y * (b - o).x;
+    let half = |it: &mut dyn Iterator<Item = &Pos2>| {
+        let mut out: Vec<Pos2> = Vec::new();
+        for &q in it {
+            while out.len() > 1 && cross(out[out.len() - 2], out[out.len() - 1], q) <= 0.0 {
+                out.pop();
+            }
+            out.push(q);
+        }
+        out.pop();
+        out
+    };
+    let mut lower = half(&mut pts.iter());
+    lower.extend(half(&mut pts.iter().rev()));
+    lower
+}
+
+/// Rounded square on a cube face, as points in world space.
+fn rounded_face(n: Vec3, u: Vec3, v: Vec3, half: f32, radius: f32) -> Vec<Vec3> {
+    use std::f32::consts::FRAC_PI_2;
+    let c = half - radius;
+    let mut out = Vec::with_capacity(24);
+    for (quarter, (x, y)) in [(c, c), (-c, c), (-c, -c), (c, -c)].into_iter().enumerate() {
+        for step in 0..6 {
+            let a = (quarter as f32 + step as f32 / 5.0) * FRAC_PI_2;
+            out.push(n + u * (x + radius * a.cos()) + v * (y + radius * a.sin()));
+        }
+    }
+    out
+}
+
+const INK: Color32 = Color32::from_rgb(0x14, 0x1d, 0x33);
+
+/// Rounded, outlined cartoon cube that turns with the camera.
+/// Tap a face for that view, tap a
+/// side of the rim for the perspective view.
 pub(super) fn view_cube(ctx: &egui::Context, st: &mut EditorState, pos: Pos2) {
     let shown = Area::new(Id::unique("ainsoft_vp_cube"))
         .order(Order::Foreground)
         .fixed_pos(pos)
         .pivot(Align2::RIGHT_TOP)
         .show(ctx, |ui| {
-            let (rect, resp) = ui.allocate_exact_size(vec2(140.0, 140.0), Sense::click());
-            let origin = rect.center() + vec2(8.0, -4.0);
+            let (rect, resp) = ui.allocate_exact_size(vec2(104.0, 108.0), Sense::click());
+            let origin = rect.min + vec2(52.0, 52.0);
             let (sy, cy) = st.camera_yaw.sin_cos();
             let (sp, cp) = st.camera_pitch.sin_cos();
             let right = Vec3::new(cy, 0.0, -sy);
@@ -154,99 +191,70 @@ pub(super) fn view_cube(ctx: &egui::Context, st: &mut EditorState, pos: Pos2) {
             let pointer = resp.interact_pointer_pos().or(resp.hover_pos());
             let p = ui.painter();
 
-            let axes = |p: &egui::Painter| {
-                let o = Vec3::new(-1.12, -1.12, 1.12);
-                let list = [(Vec3::X, 2.45, "X"), (Vec3::Y, 2.45, "Y"), (Vec3::Z, 0.9, "Z")];
-                for ((axis, len, name), color) in list.into_iter().zip(theme::AXIS) {
-                    p.line_segment([project(o), project(o + axis * len)], Stroke::new(2.0, color));
-                    let at = project(o + axis * (len + 0.3));
-                    p.text(at, Align2::CENTER_CENTER, name, FontId::proportional(13.0), color);
+            // Soft shadow, then the rounded body with a bold outline.
+            // A circle around each pulled-in corner gives a silhouette
+            // that stays round from every angle, straight-on included.
+            const R: f32 = 0.3;
+            let mut around = Vec::with_capacity(8 * 16);
+            for i in 0..8 {
+                let side = |bit: i32| if i & bit == 0 { R - 1.0 } else { 1.0 - R };
+                let at = project(Vec3::new(side(1), side(2), side(4)));
+                for k in 0..16 {
+                    let a = k as f32 * std::f32::consts::TAU / 16.0;
+                    around.push(at + vec2(a.cos(), a.sin()) * (R * 28.0));
                 }
-            };
-            let axes_behind = Vec3::new(-1.0, -1.0, 1.0).dot(toward) < 0.0;
-            if axes_behind {
-                axes(p);
             }
+            let body = hull(around);
+            let shadow = body.iter().map(|&q| q + vec2(0.0, 4.0)).collect();
+            p.add(Shape::convex_polygon(shadow, Color32::from_black_alpha(55), Stroke::NONE));
+            let rim = Color32::from_rgb(0x9d, 0xb4, 0xe8);
+            p.add(Shape::convex_polygon(body, rim, Stroke::new(2.5, INK)));
 
-            // One convex, back-face culled, lit polygon.
+            // Flat, cel-shaded faces with chunky names.
             let light = Vec3::new(-0.25, 0.85, 0.45).normalize();
-            let polygon = |verts: &[Vec3], normal: Vec3, blue: bool| {
-                if normal.dot(toward) <= 0.01 {
-                    return None;
-                }
-                let mut pts: Vec<Pos2> = verts.iter().map(|&v| project(v)).collect();
-                let n = pts.len() as f32;
-                let mid = pts.iter().fold(vec2(0.0, 0.0), |a, q| a + q.to_vec2()) / n;
-                pts.sort_by(|a, b| {
-                    let angle = |q: &Pos2| (q.y - mid.y).atan2(q.x - mid.x);
-                    angle(a).total_cmp(&angle(b))
-                });
-                let view = Vec3::new(normal.dot(right), normal.dot(up), normal.dot(toward));
-                let t = view.dot(light).clamp(0.0, 1.0);
-                let mix = |a: f32, b: f32| (a + (b - a) * t) as u8;
-                let fill = if blue {
-                    theme::ACCENT
-                } else {
-                    Color32::from_rgb(mix(140.0, 238.0), mix(156.0, 243.0), mix(184.0, 252.0))
-                };
-                p.add(Shape::convex_polygon(pts.clone(), fill, Stroke::new(0.6, fill)));
-                Some(pts)
-            };
-
-            const A: f32 = 0.78;
-            let signs = [-1.0_f32, 1.0];
-            // Twelve chamfered edges.
-            let dirs = [Vec3::X, Vec3::Y, Vec3::Z];
-            for (i, j, k) in [(0, 1, 2), (1, 2, 0), (2, 0, 1)] {
-                for s in signs {
-                    for r in signs {
-                        let (a, b, t) = (dirs[i] * s, dirs[j] * r, dirs[k] * A);
-                        let quad = [a + b * A + t, a + b * A - t, b + a * A - t, b + a * A + t];
-                        polygon(&quad, (a + b).normalize(), false);
-                    }
-                }
-            }
-            // Eight corners.
-            for x in signs {
-                for y in signs {
-                    for z in signs {
-                        let tri = [
-                            Vec3::new(x, y * A, z * A),
-                            Vec3::new(x * A, y, z * A),
-                            Vec3::new(x * A, y * A, z),
-                        ];
-                        polygon(&tri, Vec3::new(x, y, z).normalize(), false);
-                    }
-                }
-            }
-            // Six faces with their names.
             let mut tapped = (0.61, 0.42);
             for (name, n, u, v, view) in faces() {
-                let quad = [n - u * A - v * A, n + u * A - v * A, n + u * A + v * A, n - u * A + v * A];
-                let screen: Vec<Pos2> = quad.iter().map(|&q| project(q)).collect();
-                let over = n.dot(toward) > 0.01 && pointer.is_some_and(|at| inside(&screen, at));
-                if polygon(&quad, n, over).is_none() {
+                if n.dot(toward) <= 0.04 {
                     continue;
                 }
+                let screen: Vec<Pos2> =
+                    rounded_face(n, u, v, 0.84, 0.26).into_iter().map(&project).collect();
+                let over = pointer.is_some_and(|at| inside(&screen, at));
                 if over {
                     tapped = view;
                 }
-                let ink = if over { Color32::WHITE } else { theme::ACTIVE_BG };
+                let lit = Vec3::new(n.dot(right), n.dot(up), n.dot(toward)).dot(light);
+                let fill = if over {
+                    theme::ACCENT
+                } else if lit > 0.7 {
+                    Color32::from_rgb(0xff, 0xff, 0xff)
+                } else if lit > 0.3 {
+                    Color32::from_rgb(0xe4, 0xec, 0xff)
+                } else {
+                    Color32::from_rgb(0xc9, 0xd8, 0xfa)
+                };
+                p.add(Shape::convex_polygon(screen, fill, Stroke::NONE));
+                if n.dot(toward) < 0.3 {
+                    continue;
+                }
+                let ink = if over { Color32::WHITE } else { INK };
                 let width = name.len() as f32 * 0.26 - 0.07;
                 for (i, ch) in name.chars().enumerate() {
                     let left = i as f32 * 0.26 - width / 2.0;
                     for line in letter(ch) {
-                        let pts = line
+                        let pts: Vec<Pos2> = line
                             .iter()
-                            .map(|&(x, y)| project(n + u * (left + x * 0.0475) + v * (y * 0.06 - 0.18)))
+                            .map(|&(x, y)| project(n + u * (left + x * 0.0475) + v * (y * 0.065 - 0.195)))
                             .collect();
-                        p.add(Shape::line(pts, Stroke::new(1.3, ink)));
+                        // Dots on the joints give rounded stroke ends.
+                        for &q in &pts {
+                            p.circle_filled(q, 0.9, ink);
+                        }
+                        p.add(Shape::line(pts, Stroke::new(1.8, ink)));
                     }
                 }
             }
-            if !axes_behind {
-                axes(p);
-            }
+
             if resp.clicked() {
                 st.view_request = Some(tapped);
             }
