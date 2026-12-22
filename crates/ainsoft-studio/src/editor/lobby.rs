@@ -338,12 +338,9 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
                 ui.add_space(20.0);
                 match st.lobby_settings_tab {
                     1 => {
-                        ui.add_enabled(
-                            false,
-                            egui::Checkbox::new(
-                                &mut st.appearance_gloss,
-                                RichText::new("Glossy panels (coming soon)").size(17.0),
-                            ),
+                        ui.checkbox(
+                            &mut st.appearance_gloss,
+                            RichText::new("Glossy panels").size(17.0),
                         );
                         ui.add_space(10.0);
                         ui.label(
@@ -354,10 +351,7 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
                     }
                     2 => {
                         ui.label(RichText::new("Volume").size(17.0));
-                        ui.add_enabled(
-                            false,
-                            egui::Slider::new(&mut st.audio_volume, 0.0..=1.0).show_value(true),
-                        );
+                        ui.add(egui::Slider::new(&mut st.audio_volume, 0.0..=1.0).show_value(true));
                         ui.add_space(10.0);
                         ui.label(
                             RichText::new("There is no audio engine yet.")
