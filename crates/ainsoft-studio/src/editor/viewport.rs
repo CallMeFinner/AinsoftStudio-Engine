@@ -216,6 +216,10 @@ fn hud_overlay(ctx: &egui::Context, st: &EditorState, rect: egui::Rect) {
             "Joystick" => pos2(rect.left() + 90.0, rect.bottom() - 90.0),
             "Jump Button" => pos2(rect.right() - 90.0, rect.bottom() - 90.0),
             "Pause Button" => pos2(rect.right() - 50.0, rect.top() + 40.0),
+            "Attack Button" => pos2(rect.right() - 90.0, rect.bottom() - 170.0),
+            "Interact Button" => pos2(rect.right() - 220.0, rect.bottom() - 90.0),
+            "Crosshair" => rect.center(),
+            "Minimap" => pos2(rect.right() - 170.0, rect.top() + 24.0),
             _ => {
                 let p = pos2(rect.left() + 24.0, y);
                 y += 44.0;
@@ -245,7 +249,57 @@ fn hud_overlay(ctx: &egui::Context, st: &EditorState, rect: egui::Rect) {
                 FontId::proportional(17.0),
                 theme::TEXT_SOFT,
             );
-        } else if kind == "Health Bar" {
+        } else if kind == "Crosshair" {
+            for d in [
+                vec2(18.0, 0.0),
+                vec2(-18.0, 0.0),
+                vec2(0.0, 18.0),
+                vec2(0.0, -18.0),
+            ] {
+                painter.line_segment([pos + d * 0.4, pos + d], Stroke::new(2.0, theme::TEXT_SOFT));
+            }
+        } else if kind == "Minimap" {
+            let r = egui::Rect::from_min_size(pos, vec2(146.0, 110.0));
+            painter.rect_filled(r, 12.0, theme::PANEL_2);
+            painter.rect_stroke(
+                r,
+                12.0,
+                Stroke::new(1.0, theme::LINE),
+                egui::StrokeKind::Inside,
+            );
+            painter.circle_filled(r.center(), 5.0, theme::ACCENT);
+        } else if kind == "Panel" {
+            let r = egui::Rect::from_min_size(pos, vec2(260.0, 120.0));
+            painter.rect_filled(r, 12.0, theme::PANEL_2);
+            painter.rect_stroke(
+                r,
+                12.0,
+                Stroke::new(1.0, theme::LINE),
+                egui::StrokeKind::Inside,
+            );
+            painter.text(
+                pos + vec2(14.0, 12.0),
+                Align2::LEFT_TOP,
+                text,
+                FontId::proportional(16.0),
+                theme::TEXT_SOFT,
+            );
+        } else if kind == "Checkbox" {
+            let r = egui::Rect::from_min_size(pos, vec2(24.0, 24.0));
+            painter.rect_stroke(
+                r,
+                6.0,
+                Stroke::new(2.0, theme::ACCENT),
+                egui::StrokeKind::Inside,
+            );
+            painter.text(
+                pos + vec2(34.0, 0.0),
+                Align2::LEFT_TOP,
+                text,
+                FontId::proportional(18.0),
+                theme::TEXT_SOFT,
+            );
+        } else if kind == "Slider" || kind == "Mana Bar" || kind == "Health Bar" {
             let r = egui::Rect::from_min_size(pos, vec2(220.0, 20.0));
             painter.rect_filled(r, 10.0, theme::PANEL_2);
             painter.rect_filled(
