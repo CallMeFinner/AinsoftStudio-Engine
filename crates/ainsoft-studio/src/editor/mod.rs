@@ -103,6 +103,9 @@ pub(crate) enum RunState {
 pub(crate) struct EditorState {
     pub(crate) scene: Scene,
     pub(crate) selected: Option<NodeId>,
+    pub(crate) multi_mode: bool,
+    pub(crate) multi_selected: Vec<NodeId>,
+    pub(crate) locked_nodes: Vec<NodeId>,
     pub(crate) workspace: Workspace,
     pub(crate) tool: Tool,
     pub(crate) left_tab: LeftTab,
@@ -194,6 +197,9 @@ impl Default for EditorState {
         Self {
             scene,
             selected,
+            multi_mode: false,
+            multi_selected: Vec::new(),
+            locked_nodes: Vec::new(),
             workspace: Workspace::Home,
             tool: Tool::Select,
             left_tab: LeftTab::Explorer,
