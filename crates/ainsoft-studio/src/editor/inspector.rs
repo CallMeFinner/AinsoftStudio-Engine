@@ -55,14 +55,23 @@ fn header(ui: &mut egui::Ui, st: &mut EditorState) {
     ui.allocate_ui_with_layout(size, layout, |ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         ui.add_space(8.0);
-        widgets::icon_button(
+        // Folds every section, or opens them all again.
+        let any_open = st.open_transform || st.open_material || st.open_physics || st.open_mesh;
+        if widgets::icon_button(
             ui,
             Icon::Sliders,
             vec2(38.0, 38.0),
             widgets::Tone::Plain,
-            false,
-            false,
-        );
+            !any_open,
+            true,
+        )
+        .clicked()
+        {
+            st.open_transform = !any_open;
+            st.open_material = !any_open;
+            st.open_physics = !any_open;
+            st.open_mesh = !any_open;
+        }
         if widgets::close_button(ui) {
             st.show_inspector = false;
         }
