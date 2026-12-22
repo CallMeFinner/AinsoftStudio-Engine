@@ -17,7 +17,9 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState, info: &FrameInfo) {
                 .hline(r.x_range(), r.top(), Stroke::new(1.0, theme::LINE));
             ui.horizontal_centered(|ui| {
                 ui.add_space(12.0);
-                crumb(ui, st.current_world.trim_end_matches(".world"));
+                if crumb(ui, st.current_world.trim_end_matches(".world")) {
+                    st.workspace = super::Workspace::Home;
+                }
                 ui.add_space(8.0);
                 item(
                     ui,
@@ -45,7 +47,14 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState, info: &FrameInfo) {
                 item(
                     ui,
                     Some(Icon::Layers),
-                    &format!("{} nodes", st.scene.nodes().len()),
+                    &format!(
+                        "{} nodes",
+                        st.scene
+                            .nodes()
+                            .iter()
+                            .filter(|n| n.kind != ainsoft_core::NodeKind::Group)
+                            .count()
+                    ),
                 );
                 widgets::separator(ui, 18.0);
                 item(ui, None, info.backend_name);
@@ -58,8 +67,16 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState, info: &FrameInfo) {
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.add_space(14.0);
-                    let (r, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
-                    Icon::ChevDown.paint(ui.painter(), r.center(), 14.0, theme::MUTED);
+                    let (r, chevron) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
+                    let icon = if st.show_console {
+                        Icon::ChevDown
+                    } else {
+                        Icon::ChevRight
+                    };
+                    icon.paint(ui.painter(), r.center(), 14.0, theme::MUTED);
+                    if chevron.clicked() {
+                        st.show_console = !st.show_console;
+                    }
                     let (text, color) = match st.run {
                         RunState::Stopped => ("Ready", theme::GREEN),
                         RunState::Playing => ("Running", theme::GREEN),
@@ -73,8 +90,8 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState, info: &FrameInfo) {
         });
 }
 
-fn crumb(ui: &mut egui::Ui, label: &str) {
-    let (r, _) = ui.allocate_exact_size(vec2(92.0, 36.0), Sense::hover());
+fn crumb(ui: &mut egui::Ui, label: &str) -> bool {
+    let (r, response) = ui.allocate_exact_size(vec2(92.0, 36.0), Sense::click());
     let p = ui.painter();
     p.rect_filled(r, 9.0, theme::CRUMB_BG);
     Icon::Home.paint(
@@ -90,6 +107,7 @@ fn crumb(ui: &mut egui::Ui, label: &str) {
         egui::FontId::proportional(14.0),
         egui::Color32::WHITE,
     );
+    response.clicked()
 }
 
 fn item(ui: &mut egui::Ui, icon: Option<Icon>, text: &str) {
