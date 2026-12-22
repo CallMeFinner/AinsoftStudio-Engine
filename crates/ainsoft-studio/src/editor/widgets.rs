@@ -213,7 +213,12 @@ pub(crate) fn icon_button(
             StrokeKind::Outside,
         );
     }
-    icon.paint(p, rect.center(), 22.0 * (1.0 + 0.12 * t - 0.1 * press), fg);
+    icon.paint(
+        p,
+        rect.center(),
+        size.x * 0.55 * (1.0 + 0.12 * t - 0.1 * press),
+        fg,
+    );
     resp
 }
 
