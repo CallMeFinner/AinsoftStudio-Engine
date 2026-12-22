@@ -8,6 +8,7 @@ use egui::{
 use super::icons::Icon;
 use super::widgets::{self, Pill, PillStyle};
 use super::{theme, EditorState, RunState, Tool};
+use ainsoft_core::glam::Vec3;
 
 pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
     let ctx = ui.ctx().clone();
@@ -38,6 +39,7 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
             }
 
             st.ui_rects.clear();
+            st.fly_input = Vec3::ZERO;
             if st.run != RunState::Stopped {
                 hud_overlay(&ctx, st, rect);
             }
@@ -46,10 +48,14 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
                 return;
             }
             let bar = tool_bar(&ctx, st, pos2(rect.center().x, rect.top() + 24.0));
+            let extras = extra_bar(&ctx, st, pos2(rect.center().x, bar.bottom() + 6.0));
+            if st.fly_mode {
+                fly_pad(&ctx, st, pos2(rect.left() + 16.0, rect.bottom() - 70.0));
+            }
             // Persp is ~140 wide. If the viewport is too narrow to fit it
             // beside the tool bar, put it under the bar, not on top of it.
             let persp_y = if bar.right() + 156.0 > rect.right() {
-                bar.bottom() + 8.0
+                extras.bottom() + 8.0
             } else {
                 rect.top() + 26.0
             };
@@ -89,6 +95,77 @@ fn tool_bar(ctx: &egui::Context, st: &mut EditorState, pos: Pos2) -> egui::Rect 
         });
     st.ui_rects.push(shown.response.rect);
     shown.response.rect
+}
+
+/// Snapping and camera helpers, under the tool bar.
+fn extra_bar(ctx: &egui::Context, st: &mut EditorState, pos: Pos2) -> egui::Rect {
+    let shown = Area::new(Id::unique("ainsoft_vp_extra"))
+        .order(Order::Foreground)
+        .fixed_pos(pos)
+        .pivot(Align2::CENTER_TOP)
+        .show(ctx, |ui| {
+            widgets::float_frame().show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    let pill = |ui: &mut egui::Ui, text: &str, on: bool| {
+                        Pill::new(text).selected(on).height(30.0).show(ui).clicked()
+                    };
+                    if pill(ui, "Grid", st.snap_grid) {
+                        st.snap_grid = !st.snap_grid;
+                    }
+                    if pill(ui, "Angle", st.snap_angle) {
+                        st.snap_angle = !st.snap_angle;
+                    }
+                    if pill(ui, "Surface", st.snap_surface) {
+                        st.snap_surface = !st.snap_surface;
+                    }
+                    if pill(ui, "Drop", false) {
+                        st.drop_to_ground();
+                    }
+                    if pill(ui, "Focus", false) {
+                        st.focus_selection();
+                    }
+                    if pill(ui, "Fly", st.fly_mode) {
+                        st.fly_mode = !st.fly_mode;
+                    }
+                    if pill(ui, "Search", false) {
+                        st.show_commands = true;
+                    }
+                });
+            });
+        });
+    st.ui_rects.push(shown.response.rect);
+    shown.response.rect
+}
+
+/// Hold to move the camera while flying.
+fn fly_pad(ctx: &egui::Context, st: &mut EditorState, pos: Pos2) {
+    let shown = Area::new(Id::unique("ainsoft_vp_fly"))
+        .order(Order::Foreground)
+        .fixed_pos(pos)
+        .pivot(Align2::LEFT_BOTTOM)
+        .show(ctx, |ui| {
+            widgets::float_frame().show(ui, |ui| {
+                let mut hold = |ui: &mut egui::Ui, text: &str, dir: Vec3| {
+                    let button = egui::Button::new(text)
+                        .min_size(vec2(64.0, 44.0))
+                        .sense(egui::Sense::click_and_drag());
+                    if ui.add(button).is_pointer_button_down_on() {
+                        st.fly_input += dir;
+                    }
+                };
+                egui::Grid::new("fly_grid").show(ui, |ui| {
+                    hold(ui, "Up", Vec3::Y);
+                    hold(ui, "Fwd", Vec3::Z);
+                    hold(ui, "Down", Vec3::NEG_Y);
+                    ui.end_row();
+                    hold(ui, "Left", Vec3::NEG_X);
+                    hold(ui, "Back", Vec3::NEG_Z);
+                    hold(ui, "Right", Vec3::X);
+                });
+            });
+        });
+    st.ui_rects.push(shown.response.rect);
 }
 
 const VIEWS: [(&str, (f32, f32)); 4] = [
