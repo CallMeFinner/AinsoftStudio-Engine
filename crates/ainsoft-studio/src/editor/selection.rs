@@ -56,6 +56,9 @@ impl EditorState {
     /// With Multi on it adds or removes the node; empty space keeps the
     /// group, so a missed tap cannot throw it away.
     pub(crate) fn pick(&mut self, id: Option<NodeId>) {
+        if self.group_pick {
+            self.set_multi(false);
+        }
         if !self.multi_mode {
             self.selected = id;
             return;
@@ -81,6 +84,7 @@ impl EditorState {
     }
 
     pub(crate) fn set_multi(&mut self, on: bool) {
+        self.group_pick = false;
         self.multi_mode = on;
         self.multi_selected = if on {
             self.selected.into_iter().collect()
