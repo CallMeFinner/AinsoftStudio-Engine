@@ -153,6 +153,52 @@ impl std::fmt::Display for ScriptError {
 
 impl std::error::Error for ScriptError {}
 
+impl ScriptError {
+    /// Where to underline in `source`: (column, length), 1-based, in
+    /// characters. Picks the quoted word of the message if the line has
+    /// it, else the whole line.
+    pub fn span(&self, source: &str) -> (usize, usize) {
+        let raw = source
+            .lines()
+            .nth(self.line.saturating_sub(1))
+            .unwrap_or("");
+        let code = strip_comment(raw).trim_end();
+        let found = self.message.split('\'').nth(1).and_then(|word| {
+            let lower = code.to_ascii_lowercase();
+            let at = lower.find(&word.to_ascii_lowercase())?;
+            (!word.is_empty()).then(|| (at, word.chars().count()))
+        });
+        match found {
+            Some((at, len)) => (code[..at].chars().count() + 1, len),
+            None => {
+                let lead = code.chars().take_while(|c| c.is_whitespace()).count();
+                (lead + 1, code.chars().count() - lead)
+            }
+        }
+    }
+}
+
+/// The command `word` is most likely a typo of: one wrong, missing or
+/// extra letter, or two swapped.
+fn suggest(word: &str) -> Option<&'static str> {
+    let word: Vec<char> = word.chars().collect();
+    ["move", "spin", "jump", "push", "wait", "say"]
+        .into_iter()
+        .find(|verb| {
+            let verb: Vec<char> = verb.chars().collect();
+            let same = word.iter().zip(&verb).take_while(|(a, b)| a == b).count();
+            let (a, b) = (&word[same..], &verb[same..]);
+            match (a, b) {
+                ([x, y, rest @ ..], [p, q, tail @ ..]) if x == q && y == p => rest == tail,
+                _ => {
+                    (!a.is_empty() && !b.is_empty() && a[1..] == b[1..])
+                        || (!a.is_empty() && a[1..] == *b)
+                        || (!b.is_empty() && *a == b[1..])
+                }
+            }
+        })
+}
+
 fn err(line: usize, message: impl Into<String>) -> ScriptError {
     ScriptError {
         line,
@@ -516,6 +562,10 @@ fn parse_simple(line: usize, text: &str) -> Result<Command, ScriptError> {
             name: name.clone(),
             value: Expr::Add(name.clone(), parse_number(value, line)?),
         },
+        [name, eq, value] if eq == "-=" => CommandKind::Assign {
+            name: name.clone(),
+            value: Expr::Sub(name.clone(), parse_number(value, line)?),
+        },
         [name, eq, value] if eq == "=" => CommandKind::Assign {
             name: name.clone(),
             value: Expr::Number(parse_number(value, line)?),
@@ -569,12 +619,10 @@ fn parse_simple(line: usize, text: &str) -> Result<Command, ScriptError> {
             return Err(err(line, format!("'{verb}' needs more words")));
         }
         [_, verb, ..] => {
-            let hint = if verb.starts_with('m') || verb == "fly" {
-                "did you mean 'move'?"
-            } else if verb.starts_with('s') {
-                "did you mean 'spin'?"
-            } else {
-                "use move, spin, jump, push, wait, or say"
+            let hint = match suggest(verb) {
+                Some(close) => format!("did you mean '{close}'?"),
+                None if verb == "fly" => "did you mean 'move'?".to_string(),
+                None => "use move, spin, jump, push, wait, or say".to_string(),
             };
             return Err(err(line, format!("unknown command '{verb}', {hint}")));
         }
@@ -1172,6 +1220,23 @@ mod regression_tests {
             runner.tick(0.0, &mut host).expect("tap");
         }
         assert_eq!(host.said, ["two"]);
+    }
+
+    #[test]
+    fn typos_get_a_suggestion_and_a_span() {
+        for (typo, verb) in [("jupm", "jump"), ("mvoe", "move"), ("spn", "spin")] {
+            let source = format!("on start:\n  cube {typo} 5\n");
+            let error = parse(&source).expect_err("typo");
+            assert!(error.message.contains(&format!("did you mean '{verb}'?")));
+            assert_eq!(error.span(&source), (8, typo.len()));
+        }
+        assert_eq!(
+            play(
+                "on start:\n  x = 3\n  x -= 1\n  if x == 2:\n    say ok\n",
+                3
+            ),
+            ["ok"]
+        );
     }
 
     #[test]
