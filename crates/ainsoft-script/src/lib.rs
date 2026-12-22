@@ -1,4 +1,4 @@
-//! Aino, the engine's own beginner scripting language.
+//! AE, the engine's own beginner scripting language.
 //!
 //! Phase 1 syntax:
 //! ```text

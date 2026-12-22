@@ -26,7 +26,7 @@ APK.
 |---|---|
 | `crates/ainsoft-core` | Scene graph, transforms, materials, versioned scene format |
 | `crates/ainsoft-renderer` | Camera, mesh geometry, GPU pipelines, quality and backend policy |
-| `crates/ainsoft-script` | Aino scripting language: parser and interpreter |
+| `crates/ainsoft-script` | AE scripting language: parser and interpreter |
 | `crates/ainsoft-studio` | Editor application: viewport, panels, play mode, physics integration |
 | `android/` | APK packaging only: manifest and Gradle configuration |
 | `docs/` | Build instructions and architecture notes |
@@ -38,7 +38,7 @@ APK.
 - Windowing and input: winit with android-activity (NativeActivity)
 - Editor UI: egui; Explorer, Inspector, viewport tools, fullscreen mode
 - Physics: Rapier, fixed 60 Hz timestep, play mode isolated from the edited scene
-- Scripting: Aino, the engine's own beginner language (`.aino`)
+- Scripting: AE, the engine's own beginner language (`.ae`)
 - Mathematics: glam; coordinates are Y-up, right-handed, 1 unit = 1 meter
 - Targets: Android 9 (API 28) and later, arm64-v8a and armeabi-v7a
 - Frame pacing: vsync, following the display refresh rate
@@ -48,12 +48,12 @@ APK.
 The editor provides scene hierarchy and inspector panels, transform
 tools with move, rotate, and scale gizmos, material and physics
 settings, multiple worlds with autosave, and a script editor. Play mode runs
-physics and Aino scripts in an isolated world; stopping play returns
+physics and AE scripts in an isolated world; stopping play returns
 to the edited scene unchanged.
 
-## Aino scripting
+## AE scripting
 
-Aino is designed for beginners creating games on a phone:
+AE is designed for beginners creating games on a phone:
 
 ```text
 on start:

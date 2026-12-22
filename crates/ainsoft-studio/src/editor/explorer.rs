@@ -93,7 +93,7 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
                             // Plugins/ add-ons, Saved/ cache (safe to delete).
                             let groups: [(&str, &[&str], &str); 7] = [
                                 ("Content/Worlds", &[".world"], "W"),
-                                ("Content/Scripts", &[".aino"], "S"),
+                                ("Content/Scripts", &[".ae", ".aino"], "S"),
                                 ("Content/Materials", &[".material"], "M"),
                                 ("Content/Assets", &[".png", ".glb", ".wav"], "A"),
                                 ("Config", &[".ini"], "C"),
@@ -155,6 +155,7 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
                                         );
                                         ui.label(RichText::new(&file).color(theme::TEXT));
                                         let protected = file == "Main.world"
+                                            || file == "main.ae"
                                             || file == "main.aino"
                                             || file == st.current_world;
                                         if !protected

@@ -225,7 +225,7 @@ impl Default for EditorState {
             explorer_search: String::new(),
             project_files: vec![
                 "Main.world".into(),
-                "main.aino".into(),
+                "main.ae".into(),
                 "DefaultEngine.ini".into(),
             ],
             lobby_filter: 0,

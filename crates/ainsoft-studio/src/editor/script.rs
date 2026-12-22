@@ -1,4 +1,4 @@
-//! Script workspace: Aino code editor, plus a console with problems and commands.
+//! Script workspace: AE code editor, plus a console with problems and commands.
 
 use egui::{vec2, Color32, FontId, RichText, ScrollArea, TextEdit};
 
@@ -37,7 +37,7 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
     egui::CentralPanel::default()
         .frame(egui::Frame::new().fill(theme::BG).inner_margin(14.0))
         .show(ui, |ui| {
-            let id = egui::Id::unique("aino_console");
+            let id = egui::Id::unique("ae_console");
             let mut c: Console = ui.data_mut(|d| d.get_temp(id)).unwrap_or_default();
             let now = ui.input(|i| i.time);
             // Pick up messages written by other parts of the editor.
@@ -51,7 +51,7 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
             card().show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("</>").color(theme::ACCENT).strong());
-                    ui.label(RichText::new("main.aino").size(15.0).strong());
+                    ui.label(RichText::new("main.ae").size(15.0).strong());
                     let count = format!("{} lines", st.scene.script.split('\n').count());
                     ui.label(RichText::new(count).size(12.0).color(theme::MUTED));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -206,7 +206,7 @@ fn run_check(st: &mut EditorState, c: &mut Console, now: f64) {
     c.push(now, st.script_error, c.seen.clone());
 }
 
-/// Simple Aino syntax colors.
+/// Simple AE syntax colors.
 fn highlight(text: &str) -> egui::text::LayoutJob {
     let mut job = egui::text::LayoutJob::default();
     let font = FontId::monospace(15.0);
