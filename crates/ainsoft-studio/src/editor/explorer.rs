@@ -118,19 +118,6 @@ fn explorer_tab(ui: &mut egui::Ui, st: &mut EditorState) {
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.add_space(12.0);
-            // + beside fullscreen adds an object.
-            if widgets::icon_button(
-                ui,
-                Icon::Plus,
-                vec2(32.0, 32.0),
-                widgets::Tone::Plain,
-                false,
-                st.is_editing(),
-            )
-            .clicked()
-            {
-                st.show_add_menu = !st.show_add_menu;
-            }
             // Fullscreen icon, no text label.
             if widgets::icon_button(
                 ui,
