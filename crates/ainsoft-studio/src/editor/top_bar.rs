@@ -90,7 +90,19 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState, info: &FrameInfo) {
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.add_space(14.0);
-                    widgets::icon_button(ui, Icon::Menu, btn, Tone::Plain, false, false);
+                    let menu = widgets::icon_button(ui, Icon::Menu, btn, Tone::Plain, false, true);
+                    egui::Popup::menu(&menu).show(|ui| {
+                        ui.set_min_width(170.0);
+                        if ui.button("Save").clicked() {
+                            st.save_requested = true;
+                        }
+                        if ui.button("Fullscreen").clicked() {
+                            st.toggle_fullscreen();
+                        }
+                        ui.checkbox(&mut st.show_explorer, "Explorer");
+                        ui.checkbox(&mut st.show_inspector, "Inspector");
+                        ui.checkbox(&mut st.show_console, "Console");
+                    });
                     fps_chip(ui, info.fps);
                 });
             });
