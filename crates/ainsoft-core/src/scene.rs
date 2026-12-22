@@ -44,6 +44,9 @@ pub enum NodeKind {
     Cone,
     Capsule,
     Torus,
+    /// A folder in the hierarchy. Never drawn or simulated; its members
+    /// keep their own world transforms.
+    Group,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
