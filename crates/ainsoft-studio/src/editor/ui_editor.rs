@@ -211,6 +211,7 @@ fn hierarchy(ui: &mut egui::Ui, st: &mut EditorState, sel: &mut usize) {
         st.show_ui_add = true;
     }
     ScrollArea::vertical().id_salt("ui_tree").show(ui, |ui| {
+        ui.spacing_mut().interact_size.y = 44.0;
         for (i, e) in st.scene.ui_elements.iter_mut().enumerate() {
             ui.horizontal(|ui| {
                 ui.checkbox(&mut e.6, "");
@@ -231,6 +232,7 @@ fn details(ui: &mut egui::Ui, st: &mut EditorState, sel: &mut usize) {
     };
     let mut action = 0;
     ScrollArea::vertical().id_salt("ui_details").show(ui, |ui| {
+        ui.spacing_mut().interact_size.y = 44.0;
         ui.label(RichText::new(e.0.as_str()).color(theme::ACCENT));
         ui.text_edit_singleline(&mut e.1);
         ui.add_space(6.0);
@@ -266,6 +268,20 @@ fn details(ui: &mut egui::Ui, st: &mut EditorState, sel: &mut usize) {
                     ui.end_row();
                 }
             });
+        ui.label("Nudge");
+        ui.horizontal_wrapped(|ui| {
+            for (name, dx, dy) in [
+                ("Left", -0.5, 0.0),
+                ("Right", 0.5, 0.0),
+                ("Up", 0.0, -0.5),
+                ("Down", 0.0, 0.5),
+            ] {
+                if ui.button(name).clicked() {
+                    e.2 = (e.2 + dx).clamp(0.0, 100.0);
+                    e.3 = (e.3 + dy).clamp(0.0, 100.0);
+                }
+            }
+        });
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
             for (name, code) in [("Move up", 1), ("Duplicate", 2), ("Delete", 3)] {
@@ -293,8 +309,96 @@ fn details(ui: &mut egui::Ui, st: &mut EditorState, sel: &mut usize) {
     }
 }
 
+/// Draws one HUD element and returns its bounds. The canvas and Play mode
+/// both use this, so what is edited is what the player sees.
+/// `k` is pixels per unit of the 1604x720 design screen, times the scale.
+pub(crate) fn draw_element(
+    p: &egui::Painter,
+    kind: &str,
+    text: &str,
+    pos: egui::Pos2,
+    k: f32,
+    alpha: f32,
+) -> egui::Rect {
+    let fade = |c: Color32| c.gamma_multiply(alpha);
+    let font = |size: f32| FontId::proportional((size * k).max(1.0));
+    let edge = Stroke::new((1.5 * k).max(1.0), fade(theme::LINE_2));
+    let boxed = |r: egui::Rect, round: f32| {
+        p.rect_filled(r, round * k, fade(theme::PANEL_2));
+        p.rect_stroke(r, round * k, edge, egui::StrokeKind::Inside);
+    };
+    let label = |at: egui::Pos2, align: Align2, size: f32| {
+        p.text(at, align, text, font(size), fade(theme::TEXT_SOFT))
+    };
+    let corner = |w: f32, h: f32| egui::Rect::from_min_size(pos, vec2(w, h) * k);
+    match kind {
+        "Joystick" => {
+            p.circle_filled(pos, 52.0 * k, fade(theme::PANEL_2.gamma_multiply(0.7)));
+            p.circle_stroke(pos, 52.0 * k, Stroke::new(2.0 * k, fade(theme::TEXT_SOFT)));
+            p.circle_filled(pos, 22.0 * k, fade(theme::TEXT_SOFT));
+            egui::Rect::from_center_size(pos, vec2(104.0, 104.0) * k)
+        }
+        "Crosshair" => {
+            for d in [
+                vec2(18.0, 0.0),
+                vec2(-18.0, 0.0),
+                vec2(0.0, 18.0),
+                vec2(0.0, -18.0),
+            ] {
+                p.line_segment(
+                    [pos + d * 0.4 * k, pos + d * k],
+                    Stroke::new(2.0 * k, fade(theme::TEXT_SOFT)),
+                );
+            }
+            egui::Rect::from_center_size(pos, vec2(36.0, 36.0) * k)
+        }
+        k2 if k2.contains("Button") => {
+            let r = egui::Rect::from_center_size(pos, vec2(120.0, 52.0) * k);
+            boxed(r, 26.0);
+            label(pos, Align2::CENTER_CENTER, 17.0);
+            r
+        }
+        "Health Bar" | "Mana Bar" | "Slider" => {
+            let fill = match kind {
+                "Health Bar" => Color32::from_rgb(214, 62, 80),
+                "Mana Bar" => Color32::from_rgb(58, 120, 220),
+                _ => theme::ACCENT,
+            };
+            let r = corner(220.0, 24.0);
+            p.rect_filled(r, 12.0 * k, fade(fill));
+            label(r.center(), Align2::CENTER_CENTER, 14.0);
+            r
+        }
+        "Minimap" => {
+            let r = corner(146.0, 110.0);
+            boxed(r, 12.0);
+            p.circle_filled(r.center(), 5.0 * k, fade(theme::ACCENT));
+            r
+        }
+        "Panel" => {
+            let r = corner(260.0, 120.0);
+            boxed(r, 12.0);
+            label(pos + vec2(14.0, 12.0) * k, Align2::LEFT_TOP, 16.0);
+            r
+        }
+        "Checkbox" => {
+            p.rect_stroke(
+                corner(24.0, 24.0),
+                6.0 * k,
+                Stroke::new(2.0 * k, fade(theme::ACCENT)),
+                egui::StrokeKind::Inside,
+            );
+            label(pos + vec2(34.0, 0.0) * k, Align2::LEFT_TOP, 18.0).union(corner(24.0, 24.0))
+        }
+        _ => label(pos, Align2::LEFT_TOP, 24.0),
+    }
+}
+
 fn canvas(ui: &mut egui::Ui, st: &mut EditorState, sel: &mut usize) {
-    ui.label(RichText::new("Canvas  1604 x 720").color(theme::MUTED));
+    ui.label(
+        RichText::new("Drag to move. Pinch or pull the round handle to resize.")
+            .color(theme::MUTED),
+    );
     let (area, _) = ui.allocate_exact_size(ui.available_size(), egui::Sense::hover());
     let k = (area.width() / 1604.0).min(area.height() / 720.0);
     let screen = egui::Rect::from_center_size(area.center(), vec2(1604.0, 720.0) * k);
@@ -315,62 +419,57 @@ fn canvas(ui: &mut egui::Ui, st: &mut EditorState, sel: &mut usize) {
         Stroke::new(1.0, theme::LINE_2),
         egui::StrokeKind::Inside,
     );
-    for (i, e) in st.scene.ui_elements.iter_mut().enumerate() {
-        let (kind, text, x, y, scale, opacity, visible) = e;
+    let (pinch, fingers) = ui.input(|i| (i.zoom_delta(), i.multi_touch().is_some()));
+    let mut selected = None;
+    for (i, (kind, text, x, y, scale, opacity, visible)) in
+        st.scene.ui_elements.iter_mut().enumerate()
+    {
         let pos = screen.min + vec2(screen.width() * *x, screen.height() * *y) / 100.0;
-        // Same anchoring as the in-game HUD: round controls are centered.
-        let centered = kind.contains("Button") || kind == "Joystick" || kind == "Crosshair";
-        let size = *scale
-            * match kind.as_str() {
-                "Joystick" => vec2(104.0, 104.0),
-                "Crosshair" => vec2(36.0, 36.0),
-                _ => vec2(150.0, 36.0),
-            };
-        let rect = if centered {
-            egui::Rect::from_center_size(pos, size)
-        } else {
-            egui::Rect::from_min_size(pos, size)
-        };
+        // Hidden elements stay faintly visible so they can be picked.
+        let alpha = if *visible { (*opacity).max(0.15) } else { 0.15 };
+        let rect = draw_element(&p, kind, text, pos, k * *scale, alpha);
+        // Small elements still get a finger-sized touch target.
+        let touch = egui::Rect::from_center_size(rect.center(), rect.size().max(vec2(48.0, 48.0)));
         let resp = ui.interact(
-            rect,
+            touch,
             egui::Id::unique(("ui_item", i)),
             egui::Sense::click_and_drag(),
         );
         if resp.clicked() || resp.drag_started() {
             *sel = i;
         }
-        if resp.dragged() {
+        if resp.dragged() && !fingers {
             let d = resp.drag_delta();
             *x = (*x + d.x / screen.width() * 100.0).clamp(0.0, 100.0);
             *y = (*y + d.y / screen.height() * 100.0).clamp(0.0, 100.0);
         }
-        let alpha = if *visible { (*opacity).max(0.15) } else { 0.15 };
-        let round = if centered { rect.height() / 2.0 } else { 4.0 };
-        p.rect_filled(rect, round, theme::PANEL_2.gamma_multiply(alpha));
-        p.text(
-            rect.center(),
-            Align2::CENTER_CENTER,
-            text.as_str(),
-            FontId::proportional(14.0),
-            theme::TEXT.gamma_multiply(alpha),
-        );
         if *sel == i {
-            p.rect_stroke(
-                rect,
-                0.0,
-                Stroke::new(1.5, theme::ACCENT),
-                egui::StrokeKind::Outside,
-            );
-            let handle = egui::Rect::from_center_size(rect.right_bottom(), vec2(14.0, 14.0));
-            p.rect_filled(handle, 2.0, theme::ACCENT);
-            let grab = ui.interact(
-                handle.expand(12.0),
-                egui::Id::unique(("ui_size", i)),
-                egui::Sense::drag(),
-            );
-            if grab.dragged() {
-                *scale = (*scale + grab.drag_delta().x / 150.0).clamp(0.4, 3.0);
+            if fingers {
+                *scale = (*scale * pinch).clamp(0.4, 3.0);
             }
+            selected = Some(rect.expand(4.0));
+        }
+    }
+    // Drawn last so no other element can cover the handle.
+    if let (Some(rect), Some(e)) = (selected, st.scene.ui_elements.get_mut(*sel)) {
+        p.rect_stroke(
+            rect,
+            4.0,
+            Stroke::new(2.0, theme::ACCENT),
+            egui::StrokeKind::Outside,
+        );
+        let at = rect.right_bottom() + vec2(10.0, 10.0);
+        let hit = egui::Rect::from_center_size(at, vec2(48.0, 48.0));
+        let grab = ui.interact(hit, egui::Id::unique("ui_size"), egui::Sense::drag());
+        p.circle_filled(at, if grab.dragged() { 18.0 } else { 14.0 }, theme::ACCENT);
+        p.arrow(
+            at - vec2(6.0, 6.0),
+            vec2(12.0, 12.0),
+            Stroke::new(2.0, Color32::WHITE),
+        );
+        if grab.dragged() {
+            let d = grab.drag_delta();
+            e.4 = (e.4 + (d.x + d.y) / 150.0).clamp(0.4, 3.0);
         }
     }
 }
