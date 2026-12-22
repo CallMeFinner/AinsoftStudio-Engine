@@ -142,6 +142,10 @@ impl App {
             surface_px: [gpu.config.width, gpu.config.height],
             native_ppp: window.scale_factor() as f32,
         };
+        if let Some((yaw, pitch)) = self.editor.view_request.take() {
+            self.camera.yaw = yaw;
+            self.camera.pitch = pitch;
+        }
         self.editor.camera_yaw = self.camera.yaw;
         self.editor.camera_pitch = self.camera.pitch;
         self.editor.gizmo_held = self.gizmo_drag.is_some();
@@ -175,7 +179,12 @@ impl App {
         let mut objects = Vec::new();
         let mut ids = Vec::new();
         for node in self.editor.scene.nodes() {
-            if !node.visible || node.kind == ainsoft_core::NodeKind::Ground {
+            if !node.visible
+                || matches!(
+                    node.kind,
+                    ainsoft_core::NodeKind::Ground | ainsoft_core::NodeKind::Group
+                )
+            {
                 continue;
             }
             let (kind, half) = match node.kind {
