@@ -183,7 +183,7 @@ pub(crate) fn icon_button(
     let t = ui
         .ctx()
         .animate_value_with_time(
-            egui::Id::unique(("icon_button_active", icon)),
+            egui::Id::unique(("icon_button_active", resp.id)),
             if active { 1.0 } else { 0.0 },
             0.18,
         )
@@ -192,7 +192,7 @@ pub(crate) fn icon_button(
     let press = ui
         .ctx()
         .animate_value_with_time(
-            egui::Id::unique(("icon_button_press", icon)),
+            egui::Id::unique(("icon_button_press", resp.id)),
             if resp.is_pointer_button_down_on() {
                 1.0
             } else {
