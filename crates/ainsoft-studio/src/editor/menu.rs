@@ -40,15 +40,25 @@ pub(crate) fn line(ui: &mut Ui) {
     );
 }
 
-/// The dragged item's name following the pointer, as on a desktop.
+/// "Move <name>" following the pointer while dragging.
 pub(crate) fn drag_ghost(ui: &Ui, name: &str) {
     let Some(at) = ui.ctx().pointer_interact_pos() else {
         return;
     };
     let layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("drag_ghost"));
     let p = ui.ctx().layer_painter(layer);
-    let galley = p.layout_no_wrap(name.to_owned(), FontId::proportional(14.0), theme::TEXT);
+    let galley = p.layout_no_wrap(
+        format!("Move {name}"),
+        FontId::proportional(14.0),
+        theme::TEXT,
+    );
     let rect = egui::Rect::from_min_size(at + vec2(14.0, -34.0), galley.size() + vec2(20.0, 12.0));
     p.rect_filled(rect, 8.0, theme::ACTIVE_BG);
+    p.rect_stroke(
+        rect,
+        8.0,
+        Stroke::new(1.5, theme::ACCENT),
+        egui::StrokeKind::Inside,
+    );
     p.galley(rect.min + vec2(10.0, 6.0), galley, theme::TEXT);
 }
