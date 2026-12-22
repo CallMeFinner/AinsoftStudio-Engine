@@ -752,6 +752,7 @@ pub(crate) fn show(ctx: &egui::Context, state: &mut EditorState, info: &FrameInf
             explorer::show(ui, state);
             inspector::show(ui, state);
             viewport::show(ui, state);
+            add_menu::show(ui.ctx(), state);
         }
         if !state.viewport_active() {
             state.ui_rects.clear();
