@@ -129,6 +129,9 @@ pub struct Node {
     pub visible: bool,
     #[serde(default)]
     pub script: String,
+    /// Listed under Environment in the Explorer (top-level nodes only).
+    #[serde(default)]
+    pub environment: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -222,6 +225,7 @@ impl Scene {
             },
             visible: true,
             script: String::new(),
+            environment: false,
         });
         id
     }
