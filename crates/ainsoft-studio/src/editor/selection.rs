@@ -145,7 +145,15 @@ impl EditorState {
         let moved = new.position - old.position;
         let turned = (new.rotation != old.rotation).then(|| new.rotation * old.rotation.inverse());
         let grown = new.scale / old.scale;
-        for id in self.targets() {
+        let mut before = self.transforms_of(&self.targets());
+        if !before.iter().any(|(id, _)| *id == primary) {
+            before.push((primary, old));
+        }
+        // A selected child of a selected parent follows the parent, so it
+        // is not also moved on its own.
+        let roots = super::hierarchy::roots(&self.scene, &self.targets());
+        before.retain(|(id, _)| *id == primary || roots.contains(id));
+        for id in roots {
             if id == primary || self.is_locked(id) {
                 continue;
             }
@@ -170,6 +178,28 @@ impl EditorState {
         }
         if let Some(node) = self.scene.node_mut(primary) {
             node.transform = new;
+        }
+        self.carry_children(&before);
+    }
+
+    /// Asks the camera to frame the selection.
+    pub(crate) fn focus_selection(&mut self) {
+        let mut low = glam::Vec3::splat(f32::MAX);
+        let mut high = glam::Vec3::splat(f32::MIN);
+        for node in self
+            .targets()
+            .into_iter()
+            .filter_map(|id| self.scene.node(id))
+        {
+            if node.kind == ainsoft_core::NodeKind::Group {
+                continue;
+            }
+            let (a, b) = super::snap::bounds(node.kind, self.display_transform(node));
+            low = low.min(a);
+            high = high.max(b);
+        }
+        if low.x <= high.x {
+            self.focus_request = Some(((low + high) * 0.5, (high - low).length() * 0.5));
         }
     }
 }
