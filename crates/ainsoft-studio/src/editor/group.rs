@@ -5,8 +5,16 @@ use super::EditorState;
 use ainsoft_core::{NodeId, NodeKind, Transform};
 
 impl EditorState {
-    fn members(&self, group: NodeId) -> Vec<NodeId> {
-        self.scene.children_of(Some(group)).map(|n| n.id).collect()
+    /// Every object inside a folder, however deeply.
+    pub(super) fn members(&self, group: NodeId) -> Vec<NodeId> {
+        super::hierarchy::descendants(&self.scene, group)
+            .into_iter()
+            .filter(|id| {
+                self.scene
+                    .node(*id)
+                    .is_some_and(|n| n.kind != NodeKind::Group)
+            })
+            .collect()
     }
 
     /// Selected nodes that may go into a group. The ground stays out.
@@ -31,12 +39,25 @@ impl EditorState {
             return;
         }
         let members = self.groupable();
+        // A whole folder selected is nested as a folder; children stay
+        // with their parent object.
+        let units = match self.picked_group() {
+            Some(folder) => vec![folder],
+            None => super::hierarchy::roots(&self.scene, &members),
+        };
+        let parent_of = |id: &NodeId| self.scene.node(*id).and_then(|n| n.parent);
+        let parent = units.first().and_then(parent_of).filter(|p| {
+            self.scene
+                .node(*p)
+                .is_some_and(|n| n.kind == NodeKind::Group)
+                && units.iter().all(|id| parent_of(id) == Some(*p))
+        });
         self.begin_action();
         let name = self.unused_name("Group");
         let group = self
             .scene
-            .add_node_kind(name, NodeKind::Group, None, Transform::default());
-        for id in &members {
+            .add_node_kind(name, NodeKind::Group, parent, Transform::default());
+        for id in &units {
             if let Some(node) = self.scene.node_mut(*id) {
                 node.parent = Some(group);
             }
@@ -56,10 +77,14 @@ impl EditorState {
             return;
         }
         self.begin_action();
-        let environment = self.scene.node(group).is_some_and(|n| n.environment);
-        for id in self.members(group) {
+        let Some((parent, environment)) = self.scene.node(group).map(|n| (n.parent, n.environment))
+        else {
+            return;
+        };
+        let children: Vec<NodeId> = self.scene.children_of(Some(group)).map(|n| n.id).collect();
+        for id in children {
             if let Some(node) = self.scene.node_mut(id) {
-                node.parent = None;
+                node.parent = parent;
                 node.environment = environment;
             }
         }
@@ -109,12 +134,14 @@ impl EditorState {
         if !self.is_editing() || self.scene.node(group).is_none() {
             return;
         }
-        let members = self.members(group);
-        let show = !members
-            .iter()
-            .any(|id| self.scene.node(*id).is_some_and(|n| n.visible));
+        let below = super::hierarchy::descendants(&self.scene, group);
+        let show = !below.iter().any(|id| {
+            self.scene
+                .node(*id)
+                .is_some_and(|n| n.kind != NodeKind::Group && n.visible)
+        });
         self.begin_action();
-        for id in members.into_iter().chain([group]) {
+        for id in below.into_iter().chain([group]) {
             if let Some(node) = self.scene.node_mut(id) {
                 node.visible = show;
             }
@@ -124,15 +151,16 @@ impl EditorState {
 
     /// Part of the caller's undo step.
     pub(crate) fn remove_empty_groups(&mut self) {
-        let empty: Vec<NodeId> = self
+        // Repeats: removing a folder can leave its parent folder empty.
+        while let Some(id) = self
             .scene
             .nodes()
             .iter()
-            .filter(|n| n.kind == NodeKind::Group)
-            .filter(|n| self.scene.children_of(Some(n.id)).next().is_none())
+            .find(|n| {
+                n.kind == NodeKind::Group && self.scene.children_of(Some(n.id)).next().is_none()
+            })
             .map(|n| n.id)
-            .collect();
-        for id in empty {
+        {
             self.scene.remove_node(id);
         }
     }
