@@ -63,7 +63,7 @@ pub(crate) fn show(ctx: &egui::Context, st: &mut EditorState) {
     }
     let screen = ctx.content_rect();
     let width = WIDTH.min(screen.width() - 48.0);
-    let height = (screen.height() - 140.0).clamp(140.0, 300.0);
+    let height = (screen.height() - 140.0).clamp(140.0, 350.0);
     let id = egui::Id::unique("add_object_category");
     // 0 shows everything, n shows GROUPS[n - 1].
     let mut category: usize = ctx.data(|d| d.get_temp(id)).unwrap_or(0);
@@ -108,48 +108,52 @@ pub(crate) fn show(ctx: &egui::Context, st: &mut EditorState) {
                     }
                 });
                 ui.separator();
-                egui::ScrollArea::vertical()
-                    .max_height(height)
-                    .min_scrolled_height(height)
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        ui.spacing_mut().item_spacing = vec2(GAP, GAP);
-                        let columns = if ui.available_width() > 360.0 { 3 } else { 2 };
-                        let tile_width = ((ui.available_width() - GAP * (columns - 1) as f32)
-                            / columns as f32)
-                            .floor();
-                        let mut found = false;
-                        // A search looks through every category.
-                        let all = category == 0 || !st.add_search.trim().is_empty();
+                // Without this the list inherits the row's sideways layout.
+                ui.vertical(|ui| {
+                    egui::ScrollArea::vertical()
+                        .max_height(height)
+                        .min_scrolled_height(height)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing = vec2(GAP, GAP);
+                            let columns = if ui.available_width() > 360.0 { 3 } else { 2 };
+                            let tile_width = ((ui.available_width() - GAP * (columns - 1) as f32)
+                                / columns as f32)
+                                .floor();
+                            let mut found = false;
+                            // A search looks through every category.
+                            let all = category == 0 || !st.add_search.trim().is_empty();
 
-                        for (index, (title, items)) in GROUPS.into_iter().enumerate() {
-                            let visible: Vec<&Item> = items
-                                .iter()
-                                .filter(|i| matches(i.label, &st.add_search))
-                                .collect();
-                            if visible.is_empty() || !(all || category == index + 1) {
-                                continue;
-                            }
-                            found = true;
-                            ui.label(RichText::new(title).size(13.0).color(theme::MUTED));
-                            for row in visible.chunks(columns) {
-                                ui.horizontal(|ui| {
-                                    for i in row {
-                                        if tile(ui, i, vec2(tile_width, TILE_HEIGHT)) {
-                                            picked = i.kind.map(|k| (k, i.label));
+                            for (index, (title, items)) in GROUPS.into_iter().enumerate() {
+                                let visible: Vec<&Item> = items
+                                    .iter()
+                                    .filter(|i| matches(i.label, &st.add_search))
+                                    .collect();
+                                if visible.is_empty() || !(all || category == index + 1) {
+                                    continue;
+                                }
+                                found = true;
+                                ui.label(RichText::new(title).size(13.0).color(theme::MUTED));
+                                for row in visible.chunks(columns) {
+                                    ui.horizontal(|ui| {
+                                        for i in row {
+                                            if tile(ui, i, vec2(tile_width, TILE_HEIGHT)) {
+                                                picked = i.kind.map(|k| (k, i.label));
+                                            }
                                         }
-                                    }
-                                });
+                                    });
+                                }
                             }
-                        }
 
-                        if !found {
-                            ui.add_space(20.0);
-                            ui.label(
-                                RichText::new("No objects match your search").color(theme::MUTED),
-                            );
-                        }
-                    });
+                            if !found {
+                                ui.add_space(20.0);
+                                ui.label(
+                                    RichText::new("No objects match your search")
+                                        .color(theme::MUTED),
+                                );
+                            }
+                        });
+                });
             });
         });
 
@@ -211,5 +215,33 @@ mod tests {
         assert!(matches("Point Light", "  light "));
         assert!(matches("Cube", ""));
         assert!(!matches("Cube", "sphere"));
+    }
+}
+
+#[cfg(test)]
+mod layout_tests {
+    #[test]
+    fn menu_stays_on_screen() {
+        for size in [egui::vec2(1539.0, 720.0), egui::vec2(800.0, 380.0)] {
+            let ctx = egui::Context::default();
+            let mut st = super::super::EditorState {
+                show_add_menu: true,
+                ..Default::default()
+            };
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+            // Several passes: egui sizes a window from the previous frame.
+            for _ in 0..4 {
+                let input = egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                };
+                let mut out = ctx.run_pass(input, |c| super::show(c, &mut st));
+                out.textures_delta.clear();
+            }
+            let menu = ctx
+                .memory(|m| m.area_rect(egui::Id::unique("add_object")))
+                .expect("menu is open");
+            assert!(screen.contains_rect(menu), "{menu:?} leaves {screen:?}");
+        }
     }
 }
