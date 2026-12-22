@@ -48,6 +48,10 @@ pub(crate) enum Icon {
     Grid,
     Check,
     Layers,
+    Folder,
+    File,
+    Globe,
+    Pencil,
 }
 
 /// Points on an ellipse arc, in unit-box coordinates.
@@ -404,6 +408,39 @@ impl Icon {
                     StrokeKind::Inside,
                 ));
                 add(path(&[(-0.2, 0.0), (-0.05, 0.16), (0.22, -0.14)]));
+            }
+            Icon::Folder => add(closed(&[
+                (-0.45, -0.32),
+                (-0.14, -0.32),
+                (-0.02, -0.18),
+                (0.45, -0.18),
+                (0.45, 0.34),
+                (-0.45, 0.34),
+            ])),
+            Icon::File => {
+                add(closed(&[
+                    (-0.32, -0.45),
+                    (0.1, -0.45),
+                    (0.34, -0.2),
+                    (0.34, 0.45),
+                    (-0.32, 0.45),
+                ]));
+                add(path(&[(0.1, -0.45), (0.1, -0.2), (0.34, -0.2)]));
+            }
+            Icon::Globe => {
+                add(closed(&arc(0.0, 0.0, 0.45, 0.45, 0.0, TAU, 24)));
+                add(closed(&arc(0.0, 0.0, 0.2, 0.45, 0.0, TAU, 20)));
+                add(path(&[(-0.45, 0.0), (0.45, 0.0)]));
+            }
+            Icon::Pencil => {
+                add(closed(&[
+                    (-0.42, 0.42),
+                    (-0.34, 0.18),
+                    (0.22, -0.38),
+                    (0.38, -0.22),
+                    (-0.18, 0.34),
+                ]));
+                add(path(&[(0.1, -0.26), (0.26, -0.1)]));
             }
             Icon::Layers => {
                 add(closed(&[
