@@ -569,6 +569,87 @@ impl SceneRenderer {
                     }
                 }
             }
+            ObjectKind::Plane => {
+                let corner = |sx: f32, sz: f32| c + rot * Vec3::new(sx * h.x, 0.0, sz * h.z);
+                for (a, b) in [
+                    ((-1., -1.), (1., -1.)),
+                    ((1., -1.), (1., 1.)),
+                    ((1., 1.), (-1., 1.)),
+                    ((-1., 1.), (-1., -1.)),
+                ] {
+                    push_thick_line(
+                        &mut outline,
+                        corner(a.0, a.1),
+                        corner(b.0, b.1),
+                        color,
+                        eye,
+                        OUTLINE_LIFT,
+                    );
+                }
+            }
+            ObjectKind::Cone => {
+                let (x, z) = (rot * (Vec3::X * h.x), rot * (Vec3::Z * h.z));
+                let bottom = c - rot * (Vec3::Y * h.y);
+                let apex = c + rot * (Vec3::Y * h.y);
+                push_ellipse(&mut outline, bottom, x, z, color, eye, OUTLINE_LIFT);
+                for sign in [1.0, -1.0] {
+                    push_thick_line(
+                        &mut outline,
+                        apex,
+                        bottom + x * sign,
+                        color,
+                        eye,
+                        OUTLINE_LIFT,
+                    );
+                    push_thick_line(
+                        &mut outline,
+                        apex,
+                        bottom + z * sign,
+                        color,
+                        eye,
+                        OUTLINE_LIFT,
+                    );
+                }
+            }
+            ObjectKind::Capsule => {
+                let (x, z) = (rot * (Vec3::X * h.x), rot * (Vec3::Z * h.z));
+                let top = c + rot * (Vec3::Y * h.y);
+                let bottom = c - rot * (Vec3::Y * h.y);
+                push_ellipse(&mut outline, top, x, z, color, eye, OUTLINE_LIFT);
+                push_ellipse(&mut outline, bottom, x, z, color, eye, OUTLINE_LIFT);
+                for sign in [1.0, -1.0] {
+                    push_thick_line(
+                        &mut outline,
+                        top + x * sign,
+                        bottom + x * sign,
+                        color,
+                        eye,
+                        OUTLINE_LIFT,
+                    );
+                    push_thick_line(
+                        &mut outline,
+                        top + z * sign,
+                        bottom + z * sign,
+                        color,
+                        eye,
+                        OUTLINE_LIFT,
+                    );
+                }
+            }
+            ObjectKind::Torus => {
+                let (x, z) = (rot * (Vec3::X * h.x), rot * (Vec3::Z * h.z));
+                push_ellipse(&mut outline, c, x, z, color, eye, OUTLINE_LIFT);
+                let inner = 0.16 / 0.48;
+                push_ellipse(
+                    &mut outline,
+                    c,
+                    x * inner,
+                    z * inner,
+                    color,
+                    eye,
+                    OUTLINE_LIFT,
+                );
+            }
         }
         // Gizmo by tool: arrows (move), rings (rotate), cube tips (scale).
         let mut gizmo = Vec::new();
