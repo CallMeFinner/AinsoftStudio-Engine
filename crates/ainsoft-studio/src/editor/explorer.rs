@@ -194,8 +194,16 @@ fn explorer_tab(ui: &mut egui::Ui, st: &mut EditorState) {
     ui.add_space(12.0);
     ui.horizontal(|ui| {
         ui.add_space(12.0);
-        // Multi-select is not built yet.
-        ui.add_enabled(false, egui::Button::new("Multi"));
+        if ui.selectable_label(st.multi_mode, "Multi").clicked() {
+            st.multi_mode = !st.multi_mode;
+            if st.multi_mode {
+                if let Some(id) = st.selected {
+                    st.multi_selected = vec![id];
+                }
+            } else {
+                st.multi_selected.clear();
+            }
+        }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.add_space(12.0);
             // + beside fullscreen adds an object.
@@ -256,15 +264,24 @@ fn explorer_tab(ui: &mut egui::Ui, st: &mut EditorState) {
                 st.toggle_visible(id);
             }
         }
-        // Node locking is not built yet.
-        widgets::icon_button(
+        if widgets::icon_button(
             ui,
             Icon::Lock,
             vec2(32.0, 32.0),
             widgets::Tone::Plain,
-            false,
-            false,
-        );
+            st.selected.is_some_and(|id| st.locked_nodes.contains(&id)),
+            st.selected.is_some(),
+        )
+        .clicked()
+        {
+            if let Some(id) = st.selected {
+                if st.locked_nodes.contains(&id) {
+                    st.locked_nodes.retain(|x| *x != id);
+                } else {
+                    st.locked_nodes.push(id);
+                }
+            }
+        }
         if widgets::icon_button(
             ui,
             Icon::Trash,
