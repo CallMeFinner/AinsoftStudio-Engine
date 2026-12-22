@@ -250,7 +250,10 @@ impl App {
                 .map(|(i, _)| i)
                 .collect(),
         );
-        gpu.scene.set_gizmo_visible(!self.editor.primary_locked());
+        // Select only selects: no arrows to show or grab.
+        gpu.scene.set_gizmo_visible(
+            self.editor.tool != editor::Tool::Select && !self.editor.primary_locked(),
+        );
         gpu.scene.set_pivot(self.editor.group_pivot());
         gpu.scene.set_gizmo_mode(match self.editor.tool {
             editor::Tool::Rotate => GizmoMode::Rotate,
