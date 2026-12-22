@@ -186,6 +186,22 @@ impl App {
                     ObjectKind::Cylinder,
                     ainsoft_core::glam::Vec3::new(0.4, 0.5, 0.4),
                 ),
+                ainsoft_core::NodeKind::Plane => (
+                    ObjectKind::Plane,
+                    ainsoft_core::glam::Vec3::new(0.5, 0.02, 0.5),
+                ),
+                ainsoft_core::NodeKind::Cone => (
+                    ObjectKind::Cone,
+                    ainsoft_core::glam::Vec3::new(0.4, 0.5, 0.4),
+                ),
+                ainsoft_core::NodeKind::Capsule => (
+                    ObjectKind::Capsule,
+                    ainsoft_core::glam::Vec3::new(0.35, 0.64, 0.35),
+                ),
+                ainsoft_core::NodeKind::Torus => (
+                    ObjectKind::Torus,
+                    ainsoft_core::glam::Vec3::new(0.48, 0.16, 0.48),
+                ),
                 _ => (ObjectKind::Cube, ainsoft_core::glam::Vec3::splat(0.5)),
             };
             let transform = self.editor.display_transform(node);
