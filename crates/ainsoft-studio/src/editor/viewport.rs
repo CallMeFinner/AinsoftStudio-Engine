@@ -1,15 +1,15 @@
 //! Center panel: transparent over the wgpu viewport, with the tool
-//! bar, Persp button, Delete/Add/Duplicate bar and the axis gizmo.
+//! bar, view cube and Delete/Add/Duplicate bar.
 
-use egui::{
-    pos2, vec2, Align2, Area, FontId, Frame, Id, Order, Painter, Pos2, Shape, Stroke, Vec2,
-};
+use egui::{pos2, vec2, Align2, Area, Frame, Id, Order, Pos2};
 
 use super::icons::Icon;
-use super::menu;
-use super::widgets::{self, Pill, PillStyle};
+use super::widgets::{self, Pill};
 use super::{theme, EditorState, RunState, Tool};
 use ainsoft_core::glam::Vec3;
+
+#[rustfmt::skip]
+mod chrome;
 
 pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
     let ctx = ui.ctx().clone();
@@ -18,26 +18,6 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
         .show(ui, |ui| {
             let rect = ui.max_rect();
             st.viewport_rect = rect;
-
-            // Axis gizmo follows camera orbit.
-            let (sy, cy) = st.camera_yaw.sin_cos();
-            let (sp, cp) = st.camera_pitch.sin_cos();
-            let right = [cy, 0.0, -sy];
-            let up = [-sy * sp, cp, -cy * sp];
-            let project = |axis: [f32; 3]| {
-                vec2(
-                    (axis[0] * right[0] + axis[1] * right[1] + axis[2] * right[2]) * 44.0,
-                    -(axis[0] * up[0] + axis[1] * up[1] + axis[2] * up[2]) * 44.0,
-                )
-            };
-            let dirs = [
-                project([1.0, 0.0, 0.0]),
-                project([0.0, 1.0, 0.0]),
-                project([0.0, 0.0, 1.0]),
-            ];
-            if !st.fullscreen {
-                axes_gizmo(ui.painter(), rect.left_top() + vec2(82.0, 72.0), dirs);
-            }
 
             st.ui_rects.clear();
             st.fly_input = Vec3::ZERO;
@@ -48,14 +28,14 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
                 fullscreen_button(&ctx, st, pos2(rect.right() - 34.0, rect.bottom() - 26.0));
                 return;
             }
-            // LT: transform tools, under the axis gizmo.
+            // LT: transform tools.
             let bar = tool_bar(&ctx, st, pos2(rect.left() + 10.0, rect.top() + 150.0));
             if st.fly_mode {
                 fly_pad(&ctx, st, pos2(bar.right() + 8.0, rect.bottom() - 70.0));
             }
-            persp_button(&ctx, st, pos2(rect.right() - 16.0, rect.top() + 26.0));
-            // RT: snapping and camera helpers, under Persp.
-            extra_bar(&ctx, st, pos2(rect.right() - 10.0, rect.top() + 76.0));
+            chrome::view_cube(&ctx, st, pos2(rect.right() - 4.0, rect.top() + 4.0));
+            // RT: snapping and camera helpers, under the view cube.
+            extra_bar(&ctx, st, pos2(rect.right() - 10.0, rect.top() + 150.0));
             if st.is_editing() {
                 selection_chip(&ctx, st, pos2(rect.center().x, rect.bottom() - 78.0));
             }
@@ -75,14 +55,12 @@ fn tool_bar(ctx: &egui::Context, st: &mut EditorState, pos: Pos2) -> egui::Rect 
             widgets::float_frame().show(ui, |ui| {
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
-                    for tool in Tool::ALL {
-                        let clicked = Pill::new(tool.label())
-                            .icon(tool.icon())
-                            .selected(st.tool == tool)
-                            .height(36.0)
-                            .show(ui)
-                            .clicked();
-                        if clicked {
+                    for (i, tool) in Tool::ALL.iter().copied().enumerate() {
+                        if i > 0 {
+                            chrome::divider(ui);
+                        }
+                        let glyph = chrome::icon(tool.icon());
+                        if chrome::button(ui, glyph, st.tool == tool, tool.label()) {
                             st.tool = tool;
                         }
                     }
@@ -93,7 +71,7 @@ fn tool_bar(ctx: &egui::Context, st: &mut EditorState, pos: Pos2) -> egui::Rect 
     shown.response.rect
 }
 
-/// Snapping and camera helpers, under the tool bar.
+/// Snapping and camera helpers, under the view cube.
 fn extra_bar(ctx: &egui::Context, st: &mut EditorState, pos: Pos2) -> egui::Rect {
     let shown = Area::new(Id::unique("ainsoft_vp_extra"))
         .order(Order::Foreground)
@@ -103,28 +81,31 @@ fn extra_bar(ctx: &egui::Context, st: &mut EditorState, pos: Pos2) -> egui::Rect
             widgets::float_frame().show(ui, |ui| {
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
-                    let pill = |ui: &mut egui::Ui, text: &str, on: bool| {
-                        Pill::new(text).selected(on).height(30.0).show(ui).clicked()
-                    };
-                    if pill(ui, "Grid", st.snap_grid) {
+                    if chrome::button(ui, chrome::GRID, st.snap_grid, "Grid") {
                         st.snap_grid = !st.snap_grid;
                     }
-                    if pill(ui, "Angle", st.snap_angle) {
+                    chrome::divider(ui);
+                    if chrome::button(ui, chrome::ANGLE, st.snap_angle, "Angle") {
                         st.snap_angle = !st.snap_angle;
                     }
-                    if pill(ui, "Surface", st.snap_surface) {
+                    chrome::divider(ui);
+                    if chrome::button(ui, chrome::SURFACE, st.snap_surface, "Surface") {
                         st.snap_surface = !st.snap_surface;
                     }
-                    if pill(ui, "Drop", false) {
+                    chrome::divider(ui);
+                    if chrome::button(ui, chrome::DROP, false, "Drop") {
                         st.drop_to_ground();
                     }
-                    if pill(ui, "Focus", false) {
+                    chrome::divider(ui);
+                    if chrome::button(ui, chrome::FOCUS, false, "Focus") {
                         st.focus_selection();
                     }
-                    if pill(ui, "Fly", st.fly_mode) {
+                    chrome::divider(ui);
+                    if chrome::button(ui, chrome::FLY, st.fly_mode, "Fly") {
                         st.fly_mode = !st.fly_mode;
                     }
-                    if pill(ui, "Search", false) {
+                    chrome::divider(ui);
+                    if chrome::button(ui, chrome::SEARCH, false, "Search") {
                         st.show_commands = true;
                     }
                 });
@@ -159,42 +140,6 @@ fn fly_pad(ctx: &egui::Context, st: &mut EditorState, pos: Pos2) {
                     hold(ui, "Back", Vec3::NEG_Z);
                     hold(ui, "Right", Vec3::X);
                 });
-            });
-        });
-    st.ui_rects.push(shown.response.rect);
-}
-
-const VIEWS: [(&str, (f32, f32)); 4] = [
-    ("Persp", (0.61, 0.42)),
-    ("Front", (0.0, 0.0)),
-    ("Side", (std::f32::consts::FRAC_PI_2, 0.0)),
-    ("Top", (0.0, 1.45)),
-];
-
-fn persp_button(ctx: &egui::Context, st: &mut EditorState, pos: Pos2) {
-    let shown = Area::new(Id::unique("ainsoft_vp_persp"))
-        .order(Order::Foreground)
-        .fixed_pos(pos)
-        .pivot(Align2::RIGHT_TOP)
-        .show(ctx, |ui| {
-            // Each tap turns the camera to the next view.
-            let near = |(yaw, pitch): (f32, f32)| {
-                (st.camera_yaw - yaw).abs() < 0.02 && (st.camera_pitch - pitch).abs() < 0.02
-            };
-            let current = VIEWS.iter().position(|(_, view)| near(*view));
-            let label = current.map_or("Persp", |i| VIEWS[i].0);
-            let button = Pill::new(label)
-                .icon(Icon::Cube)
-                .style(PillStyle::Outlined)
-                .height(38.0)
-                .chevron()
-                .show(ui);
-            egui::Popup::menu(&button).show(|ui| {
-                for (name, view) in VIEWS {
-                    if menu::item(ui, Icon::Cube, name, false) {
-                        st.view_request = Some(view);
-                    }
-                }
             });
         });
     st.ui_rects.push(shown.response.rect);
@@ -246,64 +191,22 @@ fn action_bar(ctx: &egui::Context, st: &mut EditorState, pos: Pos2) {
         .show(ctx, |ui| {
             widgets::float_frame().show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 0.0;
-                    if Pill::new("Delete")
-                        .icon(Icon::Trash)
-                        .height(36.0)
-                        .show(ui)
-                        .clicked()
-                    {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    if chrome::button(ui, chrome::DELETE, false, "Delete") {
                         st.delete_selected();
                     }
                     widgets::separator(ui, 22.0);
-                    if Pill::new("Add")
-                        .icon(Icon::Plus)
-                        .height(36.0)
-                        .show(ui)
-                        .clicked()
-                    {
+                    if chrome::button(ui, chrome::ADD, false, "Add") {
                         st.show_add_menu = true;
                     }
                     widgets::separator(ui, 22.0);
-                    if Pill::new("Duplicate")
-                        .icon(Icon::Duplicate)
-                        .height(36.0)
-                        .show(ui)
-                        .clicked()
-                    {
+                    if chrome::button(ui, chrome::DUPLICATE, false, "Duplicate") {
                         st.duplicate_selected();
                     }
                 });
             });
         });
     st.ui_rects.push(shown.response.rect);
-}
-
-/// Small X/Y/Z orientation gizmo; `dirs` are screen-space axis vectors.
-fn axes_gizmo(p: &Painter, origin: Pos2, dirs: [Vec2; 3]) {
-    for (i, dir) in dirs.into_iter().enumerate() {
-        let color = theme::AXIS[i];
-        let end = origin + dir;
-        p.line_segment([origin, end], Stroke::new(2.0, color));
-        let n = dir.normalized();
-        let perp = vec2(-n.y, n.x);
-        p.add(Shape::convex_polygon(
-            vec![
-                end + n * 7.0,
-                end - n * 3.0 + perp * 5.0,
-                end - n * 3.0 - perp * 5.0,
-            ],
-            color,
-            Stroke::NONE,
-        ));
-        p.text(
-            end + n * 16.0,
-            Align2::CENTER_CENTER,
-            ["X", "Y", "Z"][i],
-            FontId::proportional(17.0),
-            color,
-        );
-    }
 }
 
 fn fullscreen_button(ctx: &egui::Context, st: &mut EditorState, pos: Pos2) {
