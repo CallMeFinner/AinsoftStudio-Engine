@@ -4,7 +4,7 @@ use ainsoft_core::{Node, NodeId, Scene};
 use egui::{pos2, vec2, FontId, Rect, RichText, Sense, Stroke, StrokeKind};
 
 use super::icons::Icon;
-use super::widgets;
+use super::{menu, widgets};
 use super::{theme, EditorState, LeftTab};
 
 const MAX_DEPTH: usize = 32;
@@ -20,6 +20,10 @@ enum Act {
     UnlockGroup(NodeId),
     ToggleGroup(NodeId),
     Move(NodeId, Option<NodeId>, bool),
+    Duplicate(NodeId),
+    ToggleLock(NodeId),
+    Isolate(NodeId),
+    NewFolder(NodeId),
 }
 
 pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
@@ -76,119 +80,7 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
 
                 match st.left_tab {
                     LeftTab::Explorer => explorer_tab(ui, st),
-                    LeftTab::Files => {
-                        egui::ScrollArea::vertical().show(ui, |ui| {
-                            // Content browser like Unity/Unreal: search,
-                            // collapsible folders by kind, create row.
-                            ui.add_space(12.0);
-                            ui.horizontal(|ui| {
-                                ui.add_space(12.0);
-                                let width = ui.available_width() - 12.0;
-                                ui.allocate_ui(vec2(width, 34.0), |ui| {
-                                    widgets::search_field(
-                                        ui,
-                                        &mut st.files_search,
-                                        "Search files...",
-                                        Icon::Search,
-                                        34.0,
-                                    );
-                                });
-                            });
-                            let mut remove: Option<String> = None;
-                            // Ainsoft project layout, Unreal-style split:
-                            // Content/ holds game files, Config/ settings,
-                            // Plugins/ add-ons, Saved/ cache (safe to delete).
-                            let groups: [(&str, &[&str], &str); 7] = [
-                                ("Content/Worlds", &[".world"], "W"),
-                                ("Content/Scripts", &[".ae", ".aino"], "S"),
-                                ("Content/Materials", &[".material"], "M"),
-                                ("Content/Assets", &[".png", ".glb", ".wav"], "A"),
-                                ("Config", &[".ini"], "C"),
-                                ("Plugins", &[".plugin"], "P"),
-                                ("Saved", &[".log", ".cache"], "~"),
-                            ];
-                            for (gi, (title, exts, badge)) in groups.iter().enumerate() {
-                                let mut files: Vec<String> = st
-                                    .project_files
-                                    .iter()
-                                    .filter(|f| exts.iter().any(|e| f.ends_with(e)))
-                                    .filter(|f| {
-                                        f.to_ascii_lowercase()
-                                            .contains(&st.files_search.to_ascii_lowercase())
-                                    })
-                                    .cloned()
-                                    .collect();
-                                files.sort();
-                                let collapsed = st.files_collapsed & (1 << gi) != 0;
-                                ui.add_space(12.0);
-                                ui.horizontal(|ui| {
-                                    ui.add_space(12.0);
-                                    let arrow = if collapsed { ">" } else { "v" };
-                                    if ui
-                                        .add(
-                                            egui::Label::new(
-                                                RichText::new(format!(
-                                                    "{arrow}  {title}  ({})",
-                                                    files.len()
-                                                ))
-                                                .color(theme::TEXT_SOFT)
-                                                .size(14.0),
-                                            )
-                                            .sense(Sense::click()),
-                                        )
-                                        .clicked()
-                                    {
-                                        st.files_collapsed ^= 1 << gi;
-                                    }
-                                });
-                                if collapsed {
-                                    continue;
-                                }
-                                ui.add_space(6.0);
-                                if files.is_empty() {
-                                    ui.horizontal(|ui| {
-                                        ui.add_space(36.0);
-                                        ui.label(
-                                            RichText::new("Empty").color(theme::MUTED).size(13.0),
-                                        );
-                                    });
-                                    ui.add_space(6.0);
-                                }
-                                for file in files {
-                                    ui.horizontal(|ui| {
-                                        ui.add_space(36.0);
-                                        ui.label(
-                                            RichText::new(*badge).color(theme::ACCENT).size(13.0),
-                                        );
-                                        ui.label(RichText::new(&file).color(theme::TEXT));
-                                        let protected = file == "Main.world"
-                                            || file == "main.ae"
-                                            || file == "main.aino"
-                                            || file == st.current_world;
-                                        if !protected
-                                            && ui
-                                                .with_layout(
-                                                    egui::Layout::right_to_left(
-                                                        egui::Align::Center,
-                                                    ),
-                                                    |ui| {
-                                                        ui.add_space(12.0);
-                                                        ui.button("x").clicked()
-                                                    },
-                                                )
-                                                .inner
-                                        {
-                                            remove = Some(file.clone());
-                                        }
-                                    });
-                                    ui.add_space(6.0);
-                                }
-                            }
-                            if let Some(file) = remove {
-                                st.remove_file(&file);
-                            }
-                        });
-                    }
+                    LeftTab::Files => super::files::show(ui, st),
                 }
             });
             // Painted after the panel so its fill cannot cover the
@@ -199,6 +91,11 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
 }
 
 fn explorer_tab(ui: &mut egui::Ui, st: &mut EditorState) {
+    if let Some(id) = egui::DragAndDrop::payload::<NodeId>(ui.ctx()) {
+        if let Some(node) = st.scene.node(*id) {
+            menu::drag_ghost(ui, &node.name);
+        }
+    }
     ui.add_space(12.0);
     ui.horizontal(|ui| {
         ui.add_space(12.0);
@@ -290,6 +187,37 @@ fn explorer_tab(ui: &mut egui::Ui, st: &mut EditorState) {
     });
     ui.add_space(8.0);
 
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+        ui.add_space(6.0);
+        if tool(ui, "Fold", Icon::ChevRight) {
+            st.closed_groups = st
+                .scene
+                .nodes()
+                .iter()
+                .filter(|n| n.kind == ainsoft_core::NodeKind::Group)
+                .map(|n| n.id)
+                .collect();
+        }
+        if tool(ui, "Unfold", Icon::ChevDown) {
+            st.closed_groups.clear();
+            st.world_closed = false;
+            st.environment_closed = false;
+        }
+        if tool(ui, "Show all", Icon::Eye) {
+            let hidden: Vec<_> = st
+                .scene
+                .nodes()
+                .iter()
+                .filter(|n| !n.visible)
+                .map(|n| n.id)
+                .collect();
+            // Every id is hidden, so the toggle shows them in one undo step.
+            st.toggle_visible_many(&hidden);
+        }
+    });
+    ui.add_space(8.0);
+
     let mut acts = Vec::new();
     let rows = visible_rows(&st.scene, &st.explorer_search, &st.closed_groups);
     let height = (ui.available_height() - 48.0).max(40.0);
@@ -335,8 +263,51 @@ fn explorer_tab(ui: &mut egui::Ui, st: &mut EditorState) {
             Act::UnlockGroup(id) => st.unlock_group(id),
             Act::ToggleGroup(id) => st.toggle_group_visible(id),
             Act::Move(id, parent, environment) => st.move_node(id, parent, environment),
+            Act::Duplicate(id) => {
+                st.set_multi(false);
+                st.pick(Some(id));
+                st.duplicate_selected();
+            }
+            Act::ToggleLock(id) => {
+                st.set_multi(false);
+                st.pick(Some(id));
+                st.toggle_lock_targets();
+            }
+            Act::NewFolder(id) => {
+                st.set_multi(false);
+                st.pick(Some(id));
+                st.group_selected();
+            }
+            Act::Isolate(id) => {
+                // Hide every other visible object; "Show all" brings them back.
+                let others: Vec<_> = st
+                    .scene
+                    .nodes()
+                    .iter()
+                    .filter(|n| {
+                        n.visible
+                            && n.id != id
+                            && !matches!(
+                                n.kind,
+                                ainsoft_core::NodeKind::Ground | ainsoft_core::NodeKind::Group
+                            )
+                    })
+                    .map(|n| n.id)
+                    .collect();
+                st.toggle_visible_many(&others);
+            }
         }
     }
+}
+
+/// A small outlined button for the panel toolbars.
+fn tool(ui: &mut egui::Ui, label: &str, icon: Icon) -> bool {
+    widgets::Pill::new(label)
+        .icon(icon)
+        .style(widgets::PillStyle::Outlined)
+        .height(28.0)
+        .show(ui)
+        .clicked()
 }
 
 /// Slides open while Multi is on: what mode this is, how many are
@@ -391,7 +362,11 @@ fn multi_banner(ui: &mut egui::Ui, st: &mut EditorState) {
 
 /// Rename box, shown while exactly one whole group is selected.
 fn name_field(ui: &mut egui::Ui, st: &mut EditorState) {
-    let Some(id) = st.picked_group().filter(|_| st.is_editing()) else {
+    let single = match st.targets()[..] {
+        [id] => Some(id),
+        _ => None,
+    };
+    let Some(id) = st.picked_group().or(single).filter(|_| st.is_editing()) else {
         return;
     };
     let Some(mut name) = st.scene.node(id).map(|n| n.name.clone()) else {
@@ -400,7 +375,7 @@ fn name_field(ui: &mut egui::Ui, st: &mut EditorState) {
     ui.add_space(8.0);
     ui.horizontal(|ui| {
         ui.add_space(12.0);
-        ui.label(RichText::new("Group name  ").color(theme::MUTED).size(13.0));
+        ui.label(RichText::new("Name  ").color(theme::MUTED).size(13.0));
         let width = ui.available_width() - 12.0;
         let field = egui::TextEdit::singleline(&mut name).desired_width(width);
         if ui.add(field).changed() {
@@ -415,7 +390,7 @@ fn name_field(ui: &mut egui::Ui, st: &mut EditorState) {
 fn tree(ui: &mut egui::Ui, st: &mut EditorState, rows: &[(NodeId, usize)], acts: &mut Vec<Act>) {
     let searching = !st.explorer_search.trim().is_empty();
     let world = st.current_world.trim_end_matches(".world").to_string();
-    let top = folder_row(ui, &world, Icon::Layers, 0, st.world_closed);
+    let top = folder_row(ui, &world, Icon::Globe, 0, st.world_closed);
     if let Some(id) = top.dnd_release_payload::<NodeId>() {
         acts.push(Act::Move(*id, None, false));
     }
@@ -468,7 +443,14 @@ fn node_row(ui: &mut egui::Ui, st: &EditorState, id: NodeId, depth: usize, acts:
         multi: st.multi_mode && !st.group_pick,
         open: group,
     };
-    row(ui, node, depth, state, acts);
+    let folders: Vec<_> = st
+        .scene
+        .nodes()
+        .iter()
+        .filter(|n| n.kind == ainsoft_core::NodeKind::Group)
+        .map(|n| (n.id, n.name.clone()))
+        .collect();
+    row(ui, node, depth, state, &folders, acts);
     ui.add_space(6.0);
 }
 
@@ -566,7 +548,7 @@ fn icon_for(kind: ainsoft_core::NodeKind) -> Icon {
         NodeKind::Cone => Icon::Cone,
         NodeKind::Capsule => Icon::Capsule,
         NodeKind::Torus => Icon::Torus,
-        NodeKind::Group => Icon::Layers,
+        NodeKind::Group => Icon::Folder,
     }
 }
 
@@ -578,7 +560,14 @@ struct RowState {
     open: Option<bool>,
 }
 
-fn row(ui: &mut egui::Ui, node: &Node, depth: usize, state: RowState, acts: &mut Vec<Act>) {
+fn row(
+    ui: &mut egui::Ui,
+    node: &Node,
+    depth: usize,
+    state: RowState,
+    folders: &[(NodeId, String)],
+    acts: &mut Vec<Act>,
+) {
     let RowState {
         selected,
         locked,
@@ -728,6 +717,62 @@ fn row(ui: &mut egui::Ui, node: &Node, depth: usize, state: RowState, acts: &mut
 
     let group = open.is_some();
     let id = node.id;
+    resp.context_menu(|ui| {
+        if group {
+            if menu::item(ui, Icon::Eye, "Show / Hide", false) {
+                acts.push(Act::ToggleGroup(id));
+            }
+            if menu::item(ui, Icon::Ungroup, "Ungroup", false) {
+                acts.push(Act::Ungroup(id));
+            }
+            return;
+        }
+        if menu::item(ui, Icon::Duplicate, "Duplicate", false) {
+            acts.push(Act::Duplicate(id));
+        }
+        if menu::item(ui, Icon::Eye, "Show / Hide", false) {
+            acts.push(Act::ToggleVisible(id));
+        }
+        if menu::item(ui, Icon::Search, "Isolate", false) {
+            acts.push(Act::Isolate(id));
+        }
+        let (icon, label) = if locked {
+            (Icon::Unlock, "Unlock")
+        } else {
+            (Icon::Lock, "Lock")
+        };
+        if menu::item(ui, icon, label, false) {
+            acts.push(Act::ToggleLock(id));
+        }
+        if node.kind != ainsoft_core::NodeKind::Ground {
+            menu::line(ui);
+            if menu::item(ui, Icon::Folder, "New folder with this", false) {
+                acts.push(Act::NewFolder(id));
+            }
+            for (group_id, name) in folders {
+                if node.parent != Some(*group_id)
+                    && menu::item(ui, Icon::Folder, &format!("Move to {name}"), false)
+                {
+                    acts.push(Act::Move(id, Some(*group_id), false));
+                }
+            }
+            if node.parent.is_some() && menu::item(ui, Icon::Layers, "Move out of folder", false) {
+                acts.push(Act::Move(id, None, false));
+            }
+        }
+        menu::line(ui);
+        if menu::item(ui, Icon::Trash, "Delete", true) {
+            acts.push(Act::Delete(id));
+        }
+    });
+    if open.is_some() && resp.dnd_hover_payload::<NodeId>().is_some() {
+        ui.painter().rect_stroke(
+            rect,
+            9.0,
+            Stroke::new(1.5, theme::ACCENT),
+            StrokeKind::Inside,
+        );
+    }
     if slot.is_some_and(|r| r.clicked()) {
         acts.push(match (locked, group) {
             (true, true) => Act::UnlockGroup(id),
