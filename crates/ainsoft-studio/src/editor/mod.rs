@@ -19,6 +19,7 @@ mod group;
 mod icons;
 mod inspector;
 mod lobby;
+mod pivot;
 mod script;
 mod selection;
 mod status_bar;
@@ -106,6 +107,7 @@ pub(crate) struct EditorState {
     pub(crate) scene: Scene,
     pub(crate) selected: Option<NodeId>,
     pub(crate) multi_mode: bool,
+    pub(crate) group_pick: bool,
     pub(crate) multi_selected: Vec<NodeId>,
     pub(crate) locked_nodes: Vec<NodeId>,
     /// Folded rows of the Explorer tree.
@@ -206,6 +208,7 @@ impl Default for EditorState {
             scene,
             selected,
             multi_mode: false,
+            group_pick: false,
             multi_selected: Vec::new(),
             locked_nodes: Vec::new(),
             closed_groups: Vec::new(),
