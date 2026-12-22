@@ -13,6 +13,7 @@
 // Remove once app.rs calls `show`.
 #![allow(dead_code)]
 
+mod add_menu;
 mod explorer;
 mod icons;
 mod inspector;
