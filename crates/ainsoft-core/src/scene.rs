@@ -138,6 +138,9 @@ pub struct Scene {
     pub script: String,
     #[serde(default)]
     pub ui_elements: Vec<(String, String, f32, f32, f32, f32, bool)>,
+    /// Joystick touch zone [x, y, width, height] on the 1604x720 screen.
+    #[serde(default)]
+    pub joystick_zone: Option<[f32; 4]>,
     nodes: Vec<Node>,
     next_id: u64,
 }
@@ -150,6 +153,7 @@ impl Scene {
             gravity: -9.81,
             script: default_script(),
             ui_elements: vec![("Score".into(), "Score: 0".into(), 3.0, 5.0, 1.0, 1.0, true)],
+            joystick_zone: None,
             nodes: Vec::new(),
             next_id: 1,
         }
