@@ -33,6 +33,26 @@ impl EditorState {
                 self.project_files.push(name);
             }
         }
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let Ok(folder) = entry.file_name().into_string() else {
+                continue;
+            };
+            if !entry.path().is_dir() || !folder.starts_with("Folder") {
+                continue;
+            }
+            for file in std::fs::read_dir(entry.path())
+                .into_iter()
+                .flatten()
+                .flatten()
+            {
+                let name = format!("{folder}/{}", file.file_name().to_string_lossy());
+                if name.ends_with(".world") && !self.project_files.contains(&name) {
+                    self.project_files.push(name);
+                }
+            }
+            self.folders.push(folder);
+        }
+        self.folders.sort();
         self.data_dir = Some(dir);
         if let Some(path) = self.world_path(MAIN_WORLD) {
             self.load_scene_file(&path);
@@ -164,6 +184,141 @@ impl EditorState {
         self.project_files.retain(|f| f != name);
     }
 
+    /// Copies a world to the next free "-copy" name and returns that name.
+    pub(crate) fn duplicate_world(&mut self, name: &str) -> Option<String> {
+        let stem = name.strip_suffix(".world")?;
+        if name == self.current_world && !self.autosave() {
+            return None;
+        }
+        let source = self.world_path(name)?;
+        let copy = (1..)
+            .map(|n| match n {
+                1 => format!("{stem}-copy.world"),
+                n => format!("{stem}-copy{n}.world"),
+            })
+            .find(|c| {
+                !self.project_files.contains(c) && !self.world_path(c).is_some_and(|p| p.exists())
+            })?;
+        let target = self.world_path(&copy)?;
+        let result = if source.exists() {
+            std::fs::copy(&source, &target).map(|_| ())
+        } else if name == self.current_world {
+            write_scene(&self.scene, &target)
+        } else {
+            write_scene(&Scene::starter(), &target)
+        };
+        if let Err(error) = result {
+            self.report(format!("Copying {name} failed: {error}"), true);
+            return None;
+        }
+        self.project_files.push(copy.clone());
+        Some(copy)
+    }
+
+    /// Renames a world. The main world keeps its name, and an existing
+    /// file is never overwritten.
+    pub(crate) fn rename_world(&mut self, old: &str, new_stem: &str) -> bool {
+        let stem = new_stem.trim().trim_end_matches(".world");
+        let valid = !stem.is_empty()
+            && stem.len() <= 48
+            && stem
+                .chars()
+                .all(|c| c.is_alphanumeric() || " -_".contains(c));
+        // A renamed world stays in its folder.
+        let folder = old
+            .rsplit_once('/')
+            .map_or(String::new(), |(f, _)| format!("{f}/"));
+        let new = format!("{folder}{stem}.world");
+        if old == MAIN_WORLD || !old.ends_with(".world") || !valid || new == old {
+            return false;
+        }
+        let (Some(from), Some(to)) = (self.world_path(old), self.world_path(&new)) else {
+            return false;
+        };
+        if new.eq_ignore_ascii_case(MAIN_WORLD) || self.project_files.contains(&new) || to.exists()
+        {
+            self.report(format!("{new} already exists"), true);
+            return false;
+        }
+        if let Err(error) = std::fs::rename(&from, &to) {
+            self.report(format!("Renaming {old} failed: {error}"), true);
+            return false;
+        }
+        for file in &mut self.project_files {
+            if file == old {
+                file.clone_from(&new);
+            }
+        }
+        if self.current_world == old {
+            self.current_world = new;
+        }
+        true
+    }
+
+    /// Makes the next free "FolderN" directory for worlds.
+    pub(crate) fn add_folder(&mut self) {
+        let Some(dir) = self.data_dir.clone() else {
+            self.report("no writable folder".to_string(), true);
+            return;
+        };
+        let Some(name) = (1..)
+            .map(|n| format!("Folder{n}"))
+            .find(|name| !dir.join(name).exists())
+        else {
+            return;
+        };
+        match std::fs::create_dir(dir.join(&name)) {
+            Ok(()) => self.folders.push(name),
+            Err(error) => self.report(format!("Creating {name} failed: {error}"), true),
+        }
+    }
+
+    /// Removes a folder only when nothing is left in it.
+    pub(crate) fn remove_folder(&mut self, name: &str) {
+        let Some(path) = self.data_dir.as_ref().map(|d| d.join(name)) else {
+            return;
+        };
+        match std::fs::remove_dir(path) {
+            Ok(()) => self.folders.retain(|f| f != name),
+            Err(_) => self.report(
+                format!("{name} still holds worlds or deleted backups"),
+                true,
+            ),
+        }
+    }
+
+    /// Moves a world into a folder, or back to the root with `None`.
+    pub(crate) fn move_world(&mut self, name: &str, folder: Option<&str>) -> bool {
+        if name == MAIN_WORLD || !self.project_files.iter().any(|f| f == name) {
+            return false;
+        }
+        let file = name.rsplit('/').next().unwrap_or(name);
+        let new = folder.map_or_else(|| file.to_string(), |f| format!("{f}/{file}"));
+        let (Some(from), Some(to)) = (self.world_path(name), self.world_path(&new)) else {
+            return false;
+        };
+        if new == name {
+            return false;
+        }
+        if new == MAIN_WORLD || self.project_files.contains(&new) || to.exists() {
+            self.report(format!("{new} already exists"), true);
+            return false;
+        }
+        if let Err(error) = std::fs::rename(&from, &to) {
+            self.report(format!("Moving {name} failed: {error}"), true);
+            return false;
+        }
+        for entry in &mut self.project_files {
+            if entry == name {
+                entry.clone_from(&new);
+            }
+        }
+        if self.current_world == name {
+            self.current_world = new;
+        }
+        true
+    }
+
     /// When the world file was last written.
     pub(crate) fn world_modified(&self, name: &str) -> Option<SystemTime> {
         modified(&self.world_path(name)?)
@@ -224,6 +379,44 @@ mod tests {
         assert!(dir.join("World2.deleted-1").exists());
         state.remove_file(MAIN_WORLD);
         assert!(state.project_files.iter().any(|f| f == MAIN_WORLD));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn worlds_can_be_copied_and_renamed() {
+        let dir = temp("copy");
+        let mut state = storage(&dir);
+        state.add_cube();
+        let copy = state.duplicate_world(MAIN_WORLD).expect("copy");
+        assert_eq!(copy, "Main-copy.world");
+        assert!(state.rename_world(&copy, "Level 1"));
+        assert!(dir.join("Level 1.world").exists());
+        assert!(!state.rename_world("Level 1.world", "../escape"));
+        assert!(!state.rename_world("Level 1.world", "main"));
+        assert!(!state.rename_world(MAIN_WORLD, "Other"));
+        state.open_world("Level 1.world");
+        assert!(state.rename_world("Level 1.world", "Level 2"));
+        assert_eq!(state.current_world, "Level 2.world");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn worlds_move_between_folders_and_survive_a_restart() {
+        let dir = temp("folders");
+        let mut state = storage(&dir);
+        state.add_folder();
+        let world = state.add_world().expect("world");
+        assert!(state.move_world(&world, Some("Folder1")));
+        assert!(!state.move_world(MAIN_WORLD, Some("Folder1")));
+        assert!(state.rename_world("Folder1/World2.world", "Cave"));
+        let mut again = storage(&dir);
+        again.open_world("Folder1/Cave.world");
+        assert_eq!(again.current_world, "Folder1/Cave.world");
+        again.remove_folder("Folder1");
+        assert_eq!(again.folders, ["Folder1"]);
+        assert!(again.move_world("Folder1/Cave.world", None));
+        again.remove_folder("Folder1");
+        assert!(again.folders.is_empty());
         std::fs::remove_dir_all(&dir).ok();
     }
 
