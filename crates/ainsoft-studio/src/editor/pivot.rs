@@ -35,7 +35,7 @@ impl EditorState {
             return;
         }
         let ids = self.movable();
-        let turn = Quat::from_axis_angle(Vec3::AXES[axis], amount.clamp(-0.25, 0.25));
+        let turn = Quat::from_axis_angle(Vec3::AXES[axis], amount.clamp(-0.3, 0.3));
         // Scaling is uniform, limited so every member stays in range.
         let mut low = 0.0_f32;
         let mut high = f32::MAX;
@@ -45,6 +45,7 @@ impl EditorState {
         }
         let factor = amount.clamp(-0.5, 0.5).exp().max(low).min(high);
         let tool = self.tool;
+        let before = self.transforms_of(&ids);
         for id in ids {
             let Some(node) = self.scene.node_mut(id) else {
                 continue;
@@ -63,6 +64,7 @@ impl EditorState {
             }
             t.position = ainsoft_core::clamp_position(t.position);
         }
+        self.carry_children(&before);
     }
 
     /// The group whose members are exactly the selection.
@@ -72,22 +74,40 @@ impl EditorState {
             .nodes()
             .iter()
             .filter(|n| n.kind == NodeKind::Group)
-            .find(|n| {
-                self.group_selected_fully(n.id)
-                    && self.scene.children_of(Some(n.id)).count() == count
-            })
+            .find(|n| self.group_selected_fully(n.id) && self.members(n.id).len() == count)
             .map(|n| n.id)
     }
 
-    /// Drag and drop in the Explorer. Groups cannot be nested.
+    /// Drag and drop in the Explorer. Objects go in folders or under
+    /// other objects; folders only go in folders.
     pub(crate) fn move_node(&mut self, id: NodeId, parent: Option<NodeId>, environment: bool) {
         let Some(node) = self.scene.node(id) else {
             return;
         };
-        let nested = node.kind == NodeKind::Group && parent.is_some();
+        let folder = node.kind == NodeKind::Group;
         let same = node.parent == parent && node.environment == environment;
-        if !self.is_editing() || node.kind == NodeKind::Ground || nested || same {
+        if !self.is_editing() || node.kind == NodeKind::Ground || same {
             return;
+        }
+        if let Some(parent) = parent {
+            let below = super::hierarchy::descendants(&self.scene, id);
+            let Some(target) = self.scene.node(parent) else {
+                return;
+            };
+            let height = below
+                .iter()
+                .map(|d| super::hierarchy::depth(&self.scene, *d))
+                .max()
+                .map_or(0, |d| d - super::hierarchy::depth(&self.scene, id));
+            if parent == id
+                || below.contains(&parent)
+                || target.kind == NodeKind::Ground
+                || (folder && target.kind != NodeKind::Group)
+                || super::hierarchy::depth(&self.scene, parent) + 1 + height
+                    > super::hierarchy::MAX_DEPTH
+            {
+                return;
+            }
         }
         self.begin_action();
         if let Some(node) = self.scene.node_mut(id) {
