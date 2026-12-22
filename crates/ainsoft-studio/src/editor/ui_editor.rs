@@ -2,7 +2,6 @@
 
 use egui::{vec2, Align2, Color32, FontId, RichText, ScrollArea, Stroke};
 
-use super::icons::Icon;
 use super::widgets;
 use super::{theme, EditorState};
 
@@ -42,14 +41,6 @@ const PALETTE: [(&str, &[&str]); 3] = [
         ],
     ),
 ];
-
-fn card() -> egui::Frame {
-    egui::Frame::new()
-        .fill(theme::PANEL)
-        .stroke(Stroke::new(1.0, theme::LINE))
-        .corner_radius(12.0)
-        .inner_margin(14.0)
-}
 
 fn default_text(kind: &str, number: usize) -> String {
     match kind {
@@ -197,245 +188,229 @@ fn add_dialog(ui: &mut egui::Ui, st: &mut EditorState) {
     ui.data_mut(|d| d.insert_temp(search_id, search));
 }
 
-fn preview(ui: &mut egui::Ui, kind: &str, text: &str) {
-    let bar = |color: Color32| {
-        egui::ProgressBar::new(1.0)
-            .text(text.to_owned())
-            .fill(color)
-            .desired_width(240.0)
-    };
-    match kind {
-        "Health Bar" => {
-            ui.add(bar(Color32::from_rgb(190, 50, 70)));
-        }
-        "Mana Bar" => {
-            ui.add(bar(Color32::from_rgb(45, 100, 200)));
-        }
-        "Checkbox" => {
-            ui.checkbox(&mut false, text);
-        }
-        "Slider" => {
-            ui.add(egui::Slider::new(&mut 0.5_f32, 0.0..=1.0).text(text));
-        }
-        "Image" | "Panel" | "Minimap" | "Text Input" => {
-            card().show(ui, |ui| {
-                let height = if kind == "Text Input" { 18.0 } else { 80.0 };
-                ui.set_min_size(vec2(180.0, height));
-                ui.label(text);
+fn pane() -> egui::Frame {
+    egui::Frame::new().fill(theme::PANEL).inner_margin(10.0)
+}
+
+fn heading(ui: &mut egui::Ui, title: &str) {
+    ui.label(RichText::new(title).size(14.0).strong());
+    ui.separator();
+}
+
+fn hierarchy(ui: &mut egui::Ui, st: &mut EditorState, sel: &mut usize) {
+    heading(ui, "Hierarchy");
+    let add = RichText::new("+ Add element").color(Color32::WHITE);
+    let width = ui.available_width();
+    if ui
+        .add_sized(
+            vec2(width, 36.0),
+            egui::Button::new(add).fill(theme::ACCENT),
+        )
+        .clicked()
+    {
+        st.show_ui_add = true;
+    }
+    ScrollArea::vertical().id_salt("ui_tree").show(ui, |ui| {
+        for (i, e) in st.scene.ui_elements.iter_mut().enumerate() {
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut e.6, "");
+                if ui.selectable_label(*sel == i, e.0.as_str()).clicked() {
+                    *sel = i;
+                }
             });
         }
-        k if k.contains("Button") => {
-            let _ = ui.add_sized(vec2(220.0, 48.0), egui::Button::new(text));
+    });
+}
+
+fn details(ui: &mut egui::Ui, st: &mut EditorState, sel: &mut usize) {
+    heading(ui, "Details");
+    let list = &mut st.scene.ui_elements;
+    let Some(e) = list.get_mut(*sel) else {
+        ui.label(RichText::new("Add an element to edit it.").color(theme::MUTED));
+        return;
+    };
+    let mut action = 0;
+    ScrollArea::vertical().id_salt("ui_details").show(ui, |ui| {
+        ui.label(RichText::new(e.0.as_str()).color(theme::ACCENT));
+        ui.text_edit_singleline(&mut e.1);
+        ui.add_space(6.0);
+        ui.label("Anchor");
+        ui.horizontal_wrapped(|ui| {
+            for (name, x, y) in [
+                ("TL", 3.0, 5.0),
+                ("TR", 82.0, 5.0),
+                ("C", 42.0, 45.0),
+                ("BL", 3.0, 82.0),
+                ("BR", 82.0, 82.0),
+            ] {
+                if ui.button(name).clicked() {
+                    (e.2, e.3) = (x, y);
+                }
+            }
+        });
+        egui::Grid::new("ui_transform")
+            .num_columns(2)
+            .show(ui, |ui| {
+                for (name, value, min, max, step) in [
+                    ("X %", &mut e.2, 0.0, 100.0, 0.25),
+                    ("Y %", &mut e.3, 0.0, 100.0, 0.25),
+                    ("Scale", &mut e.4, 0.4, 3.0, 0.01),
+                    ("Opacity", &mut e.5, 0.0, 1.0, 0.01),
+                ] {
+                    ui.label(name);
+                    let drag = egui::DragValue::new(value)
+                        .range(min..=max)
+                        .speed(step)
+                        .max_decimals(2);
+                    ui.add_sized(vec2(120.0, 32.0), drag);
+                    ui.end_row();
+                }
+            });
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            for (name, code) in [("Move up", 1), ("Duplicate", 2), ("Delete", 3)] {
+                if ui.button(name).clicked() {
+                    action = code;
+                }
+            }
+        });
+    });
+    match action {
+        1 if *sel > 0 => {
+            list.swap(*sel, *sel - 1);
+            *sel -= 1;
         }
-        _ => {
-            ui.label(RichText::new(text).size(24.0).strong());
+        2 => {
+            let copy = list[*sel].clone();
+            *sel += 1;
+            list.insert(*sel, copy);
+        }
+        3 => {
+            list.remove(*sel);
+            *sel = sel.saturating_sub(1);
+        }
+        _ => {}
+    }
+}
+
+fn canvas(ui: &mut egui::Ui, st: &mut EditorState, sel: &mut usize) {
+    ui.label(RichText::new("Canvas  1604 x 720").color(theme::MUTED));
+    let (area, _) = ui.allocate_exact_size(ui.available_size(), egui::Sense::hover());
+    let k = (area.width() / 1604.0).min(area.height() / 720.0);
+    let screen = egui::Rect::from_center_size(area.center(), vec2(1604.0, 720.0) * k);
+    let p = ui.painter_at(area);
+    p.rect_filled(screen, 0.0, theme::FIELD_BG);
+    for i in 1..16 {
+        let x = screen.left() + screen.width() * i as f32 / 16.0;
+        p.vline(x, screen.y_range(), Stroke::new(1.0, theme::PANEL_2));
+    }
+    for i in 1..8 {
+        let y = screen.top() + screen.height() * i as f32 / 8.0;
+        p.hline(screen.x_range(), y, Stroke::new(1.0, theme::PANEL_2));
+    }
+    let safe = screen.shrink(screen.height() * 0.05);
+    p.rect_stroke(
+        safe,
+        0.0,
+        Stroke::new(1.0, theme::LINE_2),
+        egui::StrokeKind::Inside,
+    );
+    for (i, e) in st.scene.ui_elements.iter_mut().enumerate() {
+        let (kind, text, x, y, scale, opacity, visible) = e;
+        let pos = screen.min + vec2(screen.width() * *x, screen.height() * *y) / 100.0;
+        // Same anchoring as the in-game HUD: round controls are centered.
+        let centered = kind.contains("Button") || kind == "Joystick" || kind == "Crosshair";
+        let size = *scale
+            * match kind.as_str() {
+                "Joystick" => vec2(104.0, 104.0),
+                "Crosshair" => vec2(36.0, 36.0),
+                _ => vec2(150.0, 36.0),
+            };
+        let rect = if centered {
+            egui::Rect::from_center_size(pos, size)
+        } else {
+            egui::Rect::from_min_size(pos, size)
+        };
+        let resp = ui.interact(
+            rect,
+            egui::Id::unique(("ui_item", i)),
+            egui::Sense::click_and_drag(),
+        );
+        if resp.clicked() || resp.drag_started() {
+            *sel = i;
+        }
+        if resp.dragged() {
+            let d = resp.drag_delta();
+            *x = (*x + d.x / screen.width() * 100.0).clamp(0.0, 100.0);
+            *y = (*y + d.y / screen.height() * 100.0).clamp(0.0, 100.0);
+        }
+        let alpha = if *visible { (*opacity).max(0.15) } else { 0.15 };
+        let round = if centered { rect.height() / 2.0 } else { 4.0 };
+        p.rect_filled(rect, round, theme::PANEL_2.gamma_multiply(alpha));
+        p.text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            text.as_str(),
+            FontId::proportional(14.0),
+            theme::TEXT.gamma_multiply(alpha),
+        );
+        if *sel == i {
+            p.rect_stroke(
+                rect,
+                0.0,
+                Stroke::new(1.5, theme::ACCENT),
+                egui::StrokeKind::Outside,
+            );
+            let handle = egui::Rect::from_center_size(rect.right_bottom(), vec2(14.0, 14.0));
+            p.rect_filled(handle, 2.0, theme::ACCENT);
+            let grab = ui.interact(
+                handle.expand(12.0),
+                egui::Id::unique(("ui_size", i)),
+                egui::Sense::drag(),
+            );
+            if grab.dragged() {
+                *scale = (*scale + grab.drag_delta().x / 150.0).clamp(0.4, 3.0);
+            }
         }
     }
 }
 
 pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
+    let key = egui::Id::unique("ui_selected");
+    let mut sel: usize = ui.data_mut(|d| d.get_temp(key)).unwrap_or(0);
+    sel = sel.min(st.scene.ui_elements.len().saturating_sub(1));
+    if ui.available_width() > ui.available_height() {
+        egui::Panel::left("ui_left")
+            .exact_size(230.0)
+            .resizable(false)
+            .frame(pane())
+            .show(ui, |ui| hierarchy(ui, st, &mut sel));
+        egui::Panel::right("ui_right")
+            .exact_size(270.0)
+            .resizable(false)
+            .frame(pane())
+            .show(ui, |ui| details(ui, st, &mut sel));
+    } else {
+        egui::Panel::bottom("ui_bottom")
+            .exact_size(340.0)
+            .resizable(false)
+            .frame(pane())
+            .show(ui, |ui| {
+                ui.columns(2, |c| {
+                    hierarchy(&mut c[0], st, &mut sel);
+                    details(&mut c[1], st, &mut sel);
+                });
+            });
+    }
     egui::CentralPanel::default()
-        .frame(egui::Frame::new().fill(theme::BG).inner_margin(14.0))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.label(RichText::new("UI Canvas").size(20.0).strong());
-                    let hint = RichText::new("Design your game HUD").size(13.0);
-                    ui.label(hint.color(theme::MUTED));
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let add = RichText::new("+ Add element").color(Color32::WHITE);
-                    if ui.add(egui::Button::new(add).fill(theme::ACCENT)).clicked() {
-                        st.show_ui_add = true;
-                    }
-                });
-            });
-            if st.show_ui_add {
-                add_dialog(ui, st);
-            }
-            ui.add_space(12.0);
-            let height = ui.available_height() - 8.0;
-            ui.horizontal_top(|ui| {
-                ui.allocate_ui_with_layout(
-                    vec2(300.0, height),
-                    egui::Layout::top_down(egui::Align::Min),
-                    |ui| {
-                        card().show(ui, |ui| {
-                            ui.label(RichText::new("Elements").color(theme::MUTED));
-                            // Keep the panel full size when the list is empty.
-                            ui.set_min_size(vec2(270.0, ui.available_height()));
-                            let mut action = None;
-                            ScrollArea::vertical().id_salt("elements").show(ui, |ui| {
-                                for (i, (kind, text, x, y, scale, opacity, visible)) in
-                                    st.scene.ui_elements.iter_mut().enumerate()
-                                {
-                                    ui.horizontal(|ui| {
-                                        ui.label(RichText::new(kind.as_str()).color(theme::ACCENT));
-                                        if ui.small_button("Up").clicked() {
-                                            action = Some((i, 0));
-                                        }
-                                        for (icon, code) in [(Icon::Duplicate, 1), (Icon::Trash, 2)]
-                                        {
-                                            let size = vec2(28.0, 28.0);
-                                            let tone = widgets::Tone::Plain;
-                                            if widgets::icon_button(
-                                                ui, icon, size, tone, false, true,
-                                            )
-                                            .clicked()
-                                            {
-                                                action = Some((i, code));
-                                            }
-                                        }
-                                    });
-                                    ui.text_edit_singleline(text);
-                                    ui.horizontal(|ui| {
-                                        for (label, ax, ay) in [
-                                            ("TL", 3.0, 5.0),
-                                            ("TR", 82.0, 5.0),
-                                            ("C", 42.0, 45.0),
-                                            ("BL", 3.0, 82.0),
-                                            ("BR", 82.0, 82.0),
-                                        ] {
-                                            if ui.small_button(label).clicked() {
-                                                *x = ax;
-                                                *y = ay;
-                                            }
-                                        }
-                                    });
-                                    ui.horizontal(|ui| {
-                                        ui.label("X");
-                                        ui.add(egui::Slider::new(x, 0.0..=100.0).suffix("%"));
-                                        ui.label("Y");
-                                        ui.add(egui::Slider::new(y, 0.0..=100.0).suffix("%"));
-                                        ui.label("S");
-                                        ui.add(egui::Slider::new(scale, 0.4..=3.0));
-                                        ui.label("O");
-                                        ui.add(egui::Slider::new(opacity, 0.0..=1.0));
-                                        ui.checkbox(visible, "Show");
-                                    });
-                                    ui.add_space(8.0);
-                                }
-                            });
-                            let list = &mut st.scene.ui_elements;
-                            match action {
-                                Some((i, 0)) if i > 0 => list.swap(i, i - 1),
-                                Some((i, 1)) => {
-                                    let copy = list[i].clone();
-                                    list.insert(i + 1, copy);
-                                }
-                                Some((i, 2)) => {
-                                    list.remove(i);
-                                }
-                                _ => {}
-                            }
-                        });
-                    },
-                );
-                ui.add_space(12.0);
-                ui.allocate_ui_with_layout(
-                    vec2(ui.available_width(), height),
-                    egui::Layout::top_down(egui::Align::Min),
-                    |ui| {
-                        card().show(ui, |ui| {
-                            ui.label(
-                                RichText::new("Preview · Phone 1604x720 · DPI shortest side")
-                                    .color(theme::MUTED),
-                            );
-                            let size = vec2(ui.available_width(), ui.available_height());
-                            let (canvas, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-                            let painter = ui.painter_at(canvas);
-                            let safe = canvas.shrink2(vec2(36.0, 24.0));
-                            painter.rect_stroke(
-                                safe,
-                                8.0,
-                                Stroke::new(1.0, theme::ACCENT),
-                                egui::StrokeKind::Inside,
-                            );
-                            painter.text(
-                                safe.left_top() + vec2(8.0, 4.0),
-                                Align2::LEFT_TOP,
-                                "Safe zone",
-                                FontId::proportional(12.0),
-                                theme::ACCENT,
-                            );
-                            painter.rect_stroke(
-                                canvas,
-                                8.0,
-                                Stroke::new(1.0, theme::LINE),
-                                egui::StrokeKind::Inside,
-                            );
-                            for (kind, text, x, y, scale, _opacity, _visible) in
-                                &mut st.scene.ui_elements
-                            {
-                                let pos = egui::pos2(
-                                    canvas.left() + canvas.width() * *x / 100.0,
-                                    canvas.top() + canvas.height() * *y / 100.0,
-                                );
-                                let rect = egui::Rect::from_min_size(
-                                    pos,
-                                    vec2(170.0 * *scale, 52.0 * *scale),
-                                );
-                                let resp = ui.interact(
-                                    rect,
-                                    egui::Id::unique(("ui_gizmo", kind.as_str(), text.as_str())),
-                                    egui::Sense::drag(),
-                                );
-                                if resp.dragged() {
-                                    let d = resp.drag_delta();
-                                    *x = (*x + d.x / canvas.width() * 100.0).clamp(0.0, 92.0);
-                                    *y = (*y + d.y / canvas.height() * 100.0).clamp(0.0, 90.0);
-                                }
-                                painter.rect_filled(rect, 10.0, theme::PANEL_2);
-                                painter.rect_stroke(
-                                    rect,
-                                    10.0,
-                                    Stroke::new(
-                                        1.5,
-                                        if resp.dragged() || resp.hovered() {
-                                            theme::ACCENT
-                                        } else {
-                                            theme::LINE
-                                        },
-                                    ),
-                                    egui::StrokeKind::Inside,
-                                );
-                                // Gizmo arrows: X right, Y down.
-                                painter.arrow(
-                                    rect.left_top(),
-                                    vec2(44.0, 0.0),
-                                    Stroke::new(2.5, egui::Color32::from_rgb(240, 82, 107)),
-                                );
-                                painter.arrow(
-                                    rect.left_top(),
-                                    vec2(0.0, 44.0),
-                                    Stroke::new(2.5, egui::Color32::from_rgb(74, 222, 128)),
-                                );
-                                // Scale handle bottom-right corner.
-                                let handle = egui::Rect::from_center_size(
-                                    rect.right_bottom(),
-                                    vec2(44.0, 44.0),
-                                );
-                                let hresp = ui.interact(
-                                    handle,
-                                    egui::Id::unique(("ui_scale", kind.as_str(), text.as_str())),
-                                    egui::Sense::drag(),
-                                );
-                                if hresp.dragged() {
-                                    *scale =
-                                        (*scale + hresp.drag_delta().x / 170.0).clamp(0.4, 3.0);
-                                }
-                                painter.rect_filled(handle, 6.0, theme::ACCENT);
-                                painter.text(
-                                    rect.center(),
-                                    Align2::CENTER_CENTER,
-                                    text.as_str(),
-                                    FontId::proportional(16.0),
-                                    theme::TEXT_SOFT,
-                                );
-                            }
-                        });
-                    },
-                );
-            });
-        });
+        .frame(egui::Frame::new().fill(theme::BG).inner_margin(12.0))
+        .show(ui, |ui| canvas(ui, st, &mut sel));
+    if st.show_ui_add {
+        let before = st.scene.ui_elements.len();
+        add_dialog(ui, st);
+        if st.scene.ui_elements.len() > before {
+            sel = before;
+        }
+    }
+    ui.data_mut(|d| d.insert_temp(key, sel));
 }
