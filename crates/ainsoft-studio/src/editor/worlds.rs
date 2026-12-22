@@ -13,7 +13,7 @@ pub(crate) const MAIN_WORLD: &str = "Main.world";
 const MAIN_FILE: &str = "scene.ainsoft.json";
 
 impl EditorState {
-    fn world_path(&self, name: &str) -> Option<PathBuf> {
+    pub(super) fn world_path(&self, name: &str) -> Option<PathBuf> {
         let file = if name == MAIN_WORLD { MAIN_FILE } else { name };
         self.data_dir.as_ref().map(|dir| dir.join(file))
     }
@@ -57,6 +57,7 @@ impl EditorState {
         if let Some(path) = self.world_path(MAIN_WORLD) {
             self.load_scene_file(&path);
         }
+        self.check_recovery();
     }
 
     fn report(&mut self, message: String, error: bool) {
@@ -78,6 +79,7 @@ impl EditorState {
         match result {
             Ok(()) => {
                 self.saved_scene = self.scene.clone();
+                self.clear_recovery();
                 self.report(format!("Saved {name}"), false);
                 true
             }
@@ -120,6 +122,7 @@ impl EditorState {
             self.replace_scene(Scene::starter());
         }
         self.current_world = name.to_string();
+        self.check_recovery();
         self.rotation_cache = None;
         self.script_error = false;
         self.script_console = "ready".to_string();
@@ -180,6 +183,9 @@ impl EditorState {
                 self.report(format!("Deleting {name} failed: {error}"), true);
                 return;
             }
+        }
+        if let Some(path) = self.world_path(name) {
+            std::fs::remove_file(super::recovery::path_for(&path)).ok();
         }
         self.project_files.retain(|f| f != name);
     }
@@ -244,6 +250,11 @@ impl EditorState {
             self.report(format!("Renaming {old} failed: {error}"), true);
             return false;
         }
+        std::fs::rename(
+            super::recovery::path_for(&from),
+            super::recovery::path_for(&to),
+        )
+        .ok();
         for file in &mut self.project_files {
             if file == old {
                 file.clone_from(&new);
@@ -308,6 +319,11 @@ impl EditorState {
             self.report(format!("Moving {name} failed: {error}"), true);
             return false;
         }
+        std::fs::rename(
+            super::recovery::path_for(&from),
+            super::recovery::path_for(&to),
+        )
+        .ok();
         for entry in &mut self.project_files {
             if entry == name {
                 entry.clone_from(&new);
