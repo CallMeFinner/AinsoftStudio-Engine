@@ -88,6 +88,33 @@ impl OrbitCamera {
         }
     }
 
+    /// Centers on a sphere and backs off until it fits.
+    pub fn focus(&mut self, center: Vec3, radius: f32) {
+        if center.is_finite() && radius.is_finite() {
+            self.target = center;
+            let half = (self.fov_y_degrees.to_radians() * 0.5).sin().max(0.1);
+            self.distance = (radius / half * 1.2).clamp(1.6, 20.0);
+        }
+    }
+
+    /// Turns the view while the eye stays where it is (fly mode).
+    pub fn look(&mut self, dx_pixels: f32, dy_pixels: f32) {
+        let eye = self.position();
+        self.orbit(dx_pixels * 0.5, dy_pixels * 0.5);
+        self.target += eye - self.position();
+    }
+
+    /// Moves the camera by meters along (right, up, forward).
+    pub fn fly(&mut self, step: Vec3) {
+        if !step.is_finite() {
+            return;
+        }
+        let forward = (self.target - self.position()).normalize_or_zero();
+        let right = forward.cross(Vec3::Y).normalize_or_zero();
+        let moved = self.target + right * step.x + Vec3::Y * step.y + forward * step.z;
+        self.target = moved.clamp(Vec3::splat(-1000.0), Vec3::splat(1000.0));
+    }
+
     pub fn position(&self) -> Vec3 {
         let (sin_yaw, cos_yaw) = self.yaw.sin_cos();
         let (sin_pitch, cos_pitch) = self.pitch.sin_cos();
@@ -124,6 +151,14 @@ mod tests {
         assert!(camera.distance >= 1.6);
         camera.zoom(0.0001);
         assert!(camera.distance <= 20.0);
+    }
+
+    #[test]
+    fn looking_around_keeps_the_eye_still() {
+        let mut camera = OrbitCamera::starter();
+        let eye = camera.position();
+        camera.look(120.0, 40.0);
+        assert!(camera.position().distance(eye) < 1e-4);
     }
 
     #[test]
