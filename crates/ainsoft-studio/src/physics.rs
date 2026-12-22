@@ -56,46 +56,6 @@ fn safe_rotation(q: glam::Quat) -> glam::Quat {
     }
 }
 
-/// How far two bodies may overlap before Play separates them (meters).
-const OVERLAP_TOLERANCE: f32 = 0.1;
-
-/// World-space bounds of a dynamic body at Play start.
-#[derive(Clone, Copy)]
-struct Footprint {
-    center: glam::Vec3,
-    half: glam::Vec3,
-    sphere: bool,
-}
-
-impl Footprint {
-    fn deeply_overlaps(&self, other: &Self) -> bool {
-        let apart = (self.center - other.center).abs();
-        if self.sphere && other.sphere {
-            return apart.length() < self.half.x + other.half.x - OVERLAP_TOLERANCE;
-        }
-        // Tiny objects get a smaller tolerance than their own size.
-        let tolerance = glam::Vec3::splat(OVERLAP_TOLERANCE)
-            .min(self.half)
-            .min(other.half);
-        apart.cmplt(self.half + other.half - tolerance).all()
-    }
-}
-
-/// Half size of the world-aligned box around a shape.
-fn half_extents(kind: NodeKind, scale: glam::Vec3, rotation: glam::Quat) -> glam::Vec3 {
-    let along = |axis: glam::Vec3| {
-        // The extent along a world axis is the Y extent after turning
-        // that axis onto Y.
-        let turn = glam::Quat::from_rotation_arc(axis, glam::Vec3::Y);
-        half_extent_y(kind, scale, turn * rotation)
-    };
-    glam::Vec3::new(
-        along(glam::Vec3::X),
-        along(glam::Vec3::Y),
-        along(glam::Vec3::Z),
-    )
-}
-
 fn half_extent_y(kind: NodeKind, scale: glam::Vec3, rotation: glam::Quat) -> f32 {
     let ax = rotation * glam::Vec3::X;
     let ay = rotation * glam::Vec3::Y;
@@ -198,7 +158,6 @@ impl PhysicsWorld {
             .find(|n| n.kind == NodeKind::Ground)
             .map(|n| n.transform.position.y);
         world.ground_top = ground_top;
-        let mut placed: Vec<Footprint> = Vec::new();
         for node in scene.nodes() {
             if node.parent.is_some() {
                 continue;
@@ -227,25 +186,6 @@ impl PhysicsWorld {
                         position.y += top - lowest + 0.001;
                     }
                 }
-            }
-            if dynamic {
-                let mut own = Footprint {
-                    center: position,
-                    half: half_extents(node.kind, t.scale, rotation),
-                    sphere: node.kind == NodeKind::Sphere,
-                };
-                // Only bodies buried in each other are moved apart; stacked
-                // or touching ones stay where they were authored.
-                while let Some(other) = placed.iter().find(|other| own.deeply_overlaps(other)) {
-                    let x = other.center.x + other.half.x + own.half.x + 0.001;
-                    // At huge coordinates the step rounds away to nothing.
-                    if x <= own.center.x {
-                        break;
-                    }
-                    own.center.x = x;
-                }
-                position = own.center;
-                placed.push(own);
             }
             let pose = Pose3::from_parts(to_phys_vec(position), to_phys_quat(rotation));
             let body = world.bodies.insert(builder.pose(pose));
