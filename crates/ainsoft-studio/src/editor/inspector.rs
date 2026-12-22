@@ -149,17 +149,8 @@ fn content(ui: &mut egui::Ui, st: &mut EditorState) {
 
                 let mut scale = shown.scale.to_array();
                 if widgets::vec3_row(ui, "Scale", &mut scale, 0.01, Some(0.1..=10.0)) && editing {
-                    node.transform.scale = scale.into();
-                    match node.kind {
-                        ainsoft_core::NodeKind::Sphere => {
-                            node.transform.scale =
-                                ainsoft_core::glam::Vec3::splat(node.transform.scale.x);
-                        }
-                        ainsoft_core::NodeKind::Cylinder => {
-                            node.transform.scale.z = node.transform.scale.x;
-                        }
-                        _ => {}
-                    }
+                    node.transform.scale =
+                        locked_scale(node.kind, shown.scale.to_array(), scale).into();
                 }
             });
         });
@@ -286,6 +277,21 @@ fn content(ui: &mut egui::Ui, st: &mut EditorState) {
     }
 }
 
+/// Keeps locked axes equal, following whichever field was just edited.
+fn locked_scale(kind: ainsoft_core::NodeKind, old: [f32; 3], mut new: [f32; 3]) -> [f32; 3] {
+    let edited = (0..3).find(|&i| new[i] != old[i]).unwrap_or(0);
+    let value = new[edited];
+    match kind {
+        ainsoft_core::NodeKind::Sphere => new = [value; 3],
+        ainsoft_core::NodeKind::Cylinder if edited != 1 => {
+            new[0] = value;
+            new[2] = value;
+        }
+        _ => {}
+    }
+    new
+}
+
 /// `#RRGGBB` of a linear RGBA color, as the swatch shows it (sRGB).
 fn hex(linear_rgba: [f32; 4]) -> String {
     let c = egui::Color32::from(egui::Rgba::from_rgba_unmultiplied(
@@ -295,4 +301,23 @@ fn hex(linear_rgba: [f32; 4]) -> String {
         linear_rgba[3],
     ));
     format!("#{:02X}{:02X}{:02X}", c.r(), c.g(), c.b())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ainsoft_core::NodeKind;
+
+    #[test]
+    fn locked_axes_follow_the_edited_field() {
+        let one = [1.0; 3];
+        assert_eq!(
+            locked_scale(NodeKind::Sphere, one, [1.0, 2.0, 1.0]),
+            [2.0; 3]
+        );
+        assert_eq!(
+            locked_scale(NodeKind::Cylinder, one, [1.0, 1.0, 3.0]),
+            [3.0, 1.0, 3.0]
+        );
+    }
 }
