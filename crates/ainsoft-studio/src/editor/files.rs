@@ -3,9 +3,10 @@
 use egui::{pos2, vec2, Align2, FontId, Sense, Stroke, StrokeKind, Ui};
 
 use super::icons::Icon;
-use super::{menu, theme, widgets, EditorState};
+use super::{menu, theme, touch_dnd, widgets, EditorState};
 
 /// A world being dragged to another folder.
+#[derive(Clone)]
 struct WorldDrag(String);
 
 enum Act {
@@ -36,9 +37,19 @@ pub(crate) fn show(ui: &mut Ui, st: &mut EditorState) {
     let mut renaming = ui.data(|d| d.get_temp::<(String, String)>(rename_id));
     let mut closed = ui.data(|d| d.get_temp::<Vec<String>>(closed_id).unwrap_or_default());
     let mut acts = Vec::new();
+    touch_dnd::track(ui.ctx());
+    let dragging = egui::DragAndDrop::has_any_payload(ui.ctx());
 
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
+        .scroll_source(egui::scroll_area::ScrollSource {
+            drag: if dragging {
+                egui::scroll_area::DragScroll::Never
+            } else {
+                egui::scroll_area::DragScroll::OnTouch
+            },
+            ..Default::default()
+        })
         .show(ui, |ui| {
             ui.add_space(12.0);
             ui.horizontal(|ui| {
@@ -92,8 +103,8 @@ pub(crate) fn show(ui: &mut Ui, st: &mut EditorState) {
                 }
                 if kind == 0 {
                     // Dropping on the Worlds header moves back to the root.
-                    if let Some(drag) = head.dnd_release_payload::<WorldDrag>() {
-                        acts.push(Act::Move(drag.0.clone(), None));
+                    if let Some(drag) = touch_dnd::target::<WorldDrag>(ui, head.rect).1 {
+                        acts.push(Act::Move(drag.0, None));
                     }
                 }
                 if shut {
@@ -114,8 +125,8 @@ pub(crate) fn show(ui: &mut Ui, st: &mut EditorState) {
                                 closed.push(folder.clone());
                             }
                         }
-                        if let Some(drag) = head.dnd_release_payload::<WorldDrag>() {
-                            acts.push(Act::Move(drag.0.clone(), Some(folder.clone())));
+                        if let Some(drag) = touch_dnd::target::<WorldDrag>(ui, head.rect).1 {
+                            acts.push(Act::Move(drag.0, Some(folder.clone())));
                         }
                         head.context_menu(|ui| {
                             if menu::item(ui, Icon::Trash, "Delete empty folder", true) {
@@ -193,7 +204,7 @@ fn folder_row(ui: &mut Ui, label: &str, depth: usize, shut: bool) -> egui::Respo
     let (full, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
     let rect = full.shrink2(vec2(10.0, 0.0));
     let p = ui.painter();
-    let target = resp.dnd_hover_payload::<WorldDrag>().is_some();
+    let target = touch_dnd::target_hover::<WorldDrag>(ui, full);
     if resp.hovered() || target {
         p.rect_filled(rect, 8.0, theme::HOVER);
     }
@@ -263,6 +274,7 @@ fn file_row(
     let movable = world && file != "Main.world";
     if movable {
         handle.dnd_set_drag_payload(WorldDrag(file.to_string()));
+        touch_dnd::source(ui, rect, WorldDrag(file.to_string()));
     }
     let current = file == st.current_world;
     let p = ui.painter();
