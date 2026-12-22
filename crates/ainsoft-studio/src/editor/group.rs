@@ -56,9 +56,11 @@ impl EditorState {
             return;
         }
         self.begin_action();
+        let environment = self.scene.node(group).is_some_and(|n| n.environment);
         for id in self.members(group) {
             if let Some(node) = self.scene.node_mut(id) {
                 node.parent = None;
+                node.environment = environment;
             }
         }
         self.scene.remove_node(group);
@@ -71,8 +73,9 @@ impl EditorState {
     /// Multi already on, it adds them, or removes them if all are picked.
     pub(crate) fn pick_group(&mut self, group: NodeId) {
         let members = self.members(group);
-        if !self.multi_mode {
+        if !self.multi_mode || self.group_pick {
             self.set_multi(true);
+            self.group_pick = true;
             self.select_all_of(members);
             return;
         }
