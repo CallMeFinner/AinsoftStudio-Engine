@@ -27,6 +27,7 @@ mod selection;
 mod status_bar;
 mod theme;
 mod top_bar;
+mod touch_dnd;
 mod ui_editor;
 mod viewport;
 mod widgets;
@@ -158,6 +159,8 @@ pub(crate) struct EditorState {
     pub(crate) project_files: Vec<String>,
     /// World folders inside the data folder.
     pub(crate) folders: Vec<String>,
+    pub(crate) clip_transform: Option<ainsoft_core::Transform>,
+    pub(crate) clip_material: Option<ainsoft_core::Material>,
     pub(crate) lobby_filter: u8,
     pub(crate) lobby_search: String,
     pub(crate) lobby_settings: bool,
@@ -244,6 +247,8 @@ impl Default for EditorState {
             show_diagnostics: false,
             explorer_search: String::new(),
             folders: Vec::new(),
+            clip_transform: None,
+            clip_material: None,
             project_files: vec![
                 "Main.world".into(),
                 "main.ae".into(),
