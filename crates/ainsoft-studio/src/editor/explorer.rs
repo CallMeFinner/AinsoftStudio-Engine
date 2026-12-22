@@ -4,7 +4,7 @@ use ainsoft_core::{Node, NodeId, Scene};
 use egui::{pos2, vec2, FontId, Rect, RichText, Sense, Stroke, StrokeKind};
 
 use super::icons::Icon;
-use super::{menu, widgets};
+use super::{menu, touch_dnd, widgets};
 use super::{theme, EditorState, LeftTab};
 
 const MAX_DEPTH: usize = 32;
@@ -190,19 +190,11 @@ fn explorer_tab(ui: &mut egui::Ui, st: &mut EditorState) {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
         ui.add_space(6.0);
-        if tool(ui, "Fold", Icon::ChevRight) {
-            st.closed_groups = st
-                .scene
-                .nodes()
-                .iter()
-                .filter(|n| n.kind == ainsoft_core::NodeKind::Group)
-                .map(|n| n.id)
-                .collect();
+        if tool(ui, "Add", Icon::Plus) && st.is_editing() {
+            st.show_add_menu = true;
         }
-        if tool(ui, "Unfold", Icon::ChevDown) {
-            st.closed_groups.clear();
-            st.world_closed = false;
-            st.environment_closed = false;
+        if tool(ui, "Folder", Icon::Folder) {
+            st.group_selected();
         }
         if tool(ui, "Show all", Icon::Eye) {
             let hidden: Vec<_> = st
@@ -220,30 +212,23 @@ fn explorer_tab(ui: &mut egui::Ui, st: &mut EditorState) {
 
     let mut acts = Vec::new();
     let rows = visible_rows(&st.scene, &st.explorer_search, &st.closed_groups);
-    let height = (ui.available_height() - 48.0).max(40.0);
+    let height = ui.available_height().max(40.0);
+    touch_dnd::track(ui.ctx());
+    let dragging = egui::DragAndDrop::has_any_payload(ui.ctx());
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
+        .scroll_source(egui::scroll_area::ScrollSource {
+            drag: if dragging {
+                egui::scroll_area::DragScroll::Never
+            } else {
+                egui::scroll_area::DragScroll::OnTouch
+            },
+            ..Default::default()
+        })
         .max_height(height)
         .show(ui, |ui| {
             tree(ui, st, &rows, &mut acts);
         });
-
-    ui.add_space(8.0);
-    ui.horizontal(|ui| {
-        ui.add_space(12.0);
-        let (r, resp) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
-        let p = ui.painter();
-        let edge = if resp.hovered() {
-            theme::ACCENT
-        } else {
-            theme::LINE_2
-        };
-        p.circle_stroke(r.center(), 14.0, Stroke::new(1.0, edge));
-        Icon::Plus.paint(p, r.center(), 14.0, theme::MUTED);
-        if resp.clicked() {
-            st.show_add_menu = true;
-        }
-    });
 
     for act in acts {
         match act {
@@ -391,8 +376,8 @@ fn tree(ui: &mut egui::Ui, st: &mut EditorState, rows: &[(NodeId, usize)], acts:
     let searching = !st.explorer_search.trim().is_empty();
     let world = st.current_world.trim_end_matches(".world").to_string();
     let top = folder_row(ui, &world, Icon::Globe, 0, st.world_closed);
-    if let Some(id) = top.dnd_release_payload::<NodeId>() {
-        acts.push(Act::Move(*id, None, false));
+    if let Some(id) = touch_dnd::target::<NodeId>(ui, top.rect).1 {
+        acts.push(Act::Move(id, None, false));
     }
     if top.clicked() {
         st.world_closed = !st.world_closed;
@@ -401,8 +386,8 @@ fn tree(ui: &mut egui::Ui, st: &mut EditorState, rows: &[(NodeId, usize)], acts:
         return;
     }
     let env = folder_row(ui, "Environment", Icon::Sun, 1, st.environment_closed);
-    if let Some(id) = env.dnd_release_payload::<NodeId>() {
-        acts.push(Act::Move(*id, None, true));
+    if let Some(id) = touch_dnd::target::<NodeId>(ui, env.rect).1 {
+        acts.push(Act::Move(id, None, true));
     }
     if env.clicked() {
         st.environment_closed = !st.environment_closed;
@@ -465,7 +450,7 @@ fn folder_row(
     let (full, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
     let rect = full.shrink2(vec2(10.0, 0.0));
     let p = ui.painter();
-    if resp.hovered() || resp.dnd_hover_payload::<NodeId>().is_some() {
+    if resp.hovered() || touch_dnd::target_hover::<NodeId>(ui, full) {
         p.rect_filled(rect, 9.0, theme::HOVER);
     }
     let x = rect.left() + 8.0 + depth as f32 * 16.0;
@@ -621,10 +606,13 @@ fn row(
     );
     if node.kind != ainsoft_core::NodeKind::Ground {
         handle.dnd_set_drag_payload(node.id);
+        // The eye and trash at the right end stay plain buttons.
+        let body = Rect::from_min_max(rect.min, pos2(slot_rect.left(), rect.max.y));
+        touch_dnd::source(ui, body, node.id);
     }
     if open.is_some() {
-        if let Some(dragged) = resp.dnd_release_payload::<NodeId>() {
-            acts.push(Act::Move(*dragged, Some(node.id), false));
+        if let Some(dragged) = touch_dnd::target::<NodeId>(ui, full).1 {
+            acts.push(Act::Move(dragged, Some(node.id), false));
         }
     }
     let ctx = ui.ctx();
@@ -765,7 +753,7 @@ fn row(
             acts.push(Act::Delete(id));
         }
     });
-    if open.is_some() && resp.dnd_hover_payload::<NodeId>().is_some() {
+    if open.is_some() && touch_dnd::target_hover::<NodeId>(ui, full) {
         ui.painter().rect_stroke(
             rect,
             9.0,
