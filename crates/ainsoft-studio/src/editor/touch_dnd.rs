@@ -23,6 +23,46 @@ pub(crate) fn track(ctx: &egui::Context) {
     }
 }
 
+/// How long a drag rests on a shut folder before it opens.
+const OPEN_AFTER: f64 = 0.6;
+/// Distance from a list's edge, in points, that scrolls it during a drag.
+const EDGE: f32 = 36.0;
+
+/// Call every frame a drag rests on `id`. True once it has rested long enough.
+pub(crate) fn dwell(ctx: &egui::Context, id: Id) -> bool {
+    let now = ctx.input(|i| i.time);
+    let key = id.with("dwell");
+    let (start, last) = ctx
+        .data(|d| d.get_temp::<(f64, f64)>(key))
+        .unwrap_or((now, now));
+    // A gap means the finger left and came back.
+    let start = if now - last > 0.2 { now } else { start };
+    ctx.data_mut(|d| d.insert_temp(key, (start, now)));
+    ctx.request_repaint();
+    now - start >= OPEN_AFTER
+}
+
+/// Call inside a scroll area: dragging near its top or bottom scrolls it.
+pub(crate) fn autoscroll(ui: &Ui) {
+    let Some(pos) = ui.data(|d| d.get_temp::<Pos2>(last_id())) else {
+        return;
+    };
+    let view = ui.clip_rect();
+    if !DragAndDrop::has_any_payload(ui.ctx()) || !view.contains(pos) {
+        return;
+    }
+    let step = 420.0 * ui.input(|i| i.stable_dt).min(0.05);
+    let delta = if pos.y < view.top() + EDGE {
+        step
+    } else if pos.y > view.bottom() - EDGE {
+        -step
+    } else {
+        return;
+    };
+    ui.scroll_with_delta(egui::vec2(0.0, delta));
+    ui.ctx().request_repaint();
+}
+
 /// Makes `rect` something that can be held and dragged.
 pub(crate) fn source<T: Any + Send + Sync>(ui: &Ui, rect: Rect, payload: T) {
     let (down, origin, latest, start, now) = ui.input(|i| {
@@ -59,6 +99,11 @@ pub(crate) fn source<T: Any + Send + Sync>(ui: &Ui, rect: Rect, payload: T) {
         DragAndDrop::set_payload(ctx, payload);
     }
     ctx.request_repaint();
+}
+
+/// Where the finger is, or was when it lifted.
+pub(crate) fn last_pos(ctx: &egui::Context) -> Option<Pos2> {
+    ctx.data(|d| d.get_temp::<Pos2>(last_id()))
 }
 
 pub(crate) fn target_hover<T: Any + Send + Sync>(ui: &Ui, rect: Rect) -> bool {
