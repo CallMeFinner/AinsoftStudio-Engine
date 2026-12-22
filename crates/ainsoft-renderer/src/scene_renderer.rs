@@ -50,6 +50,8 @@ pub struct SceneObject {
     pub rotation: Quat,
     pub scale: Vec3,
     pub tint: [f32; 3],
+    /// Gloss, metallic, emission.
+    pub surface: [f32; 3],
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -104,7 +106,8 @@ impl SceneRenderer {
         });
         let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("ainsoft scene mvp uniform"),
-            size: std::mem::size_of::<Mat4>() as u64,
+            // View-projection matrix, then the camera position.
+            size: (std::mem::size_of::<Mat4>() + 16) as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -112,7 +115,7 @@ impl SceneRenderer {
             label: Some("ainsoft scene bind group layout"),
             entries: &[wgpu::BindGroupLayoutEntry {
                 binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
                     has_dynamic_offset: false,
@@ -144,7 +147,7 @@ impl SceneRenderer {
                 buffers: &[Some(wgpu::VertexBufferLayout {
                     array_stride: std::mem::size_of::<Vertex>() as u64,
                     step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3],
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Float32x3],
                 })],
             },
             fragment: Some(wgpu::FragmentState {
@@ -252,6 +255,12 @@ impl SceneRenderer {
             &self.uniform_buffer,
             0,
             bytemuck::bytes_of(&mvp.to_cols_array()),
+        );
+        let eye = camera.position().extend(1.0).to_array();
+        queue.write_buffer(
+            &self.uniform_buffer,
+            std::mem::size_of::<Mat4>() as u64,
+            bytemuck::bytes_of(&eye),
         );
         if self.scene_dirty {
             let (vertices, indices) = build_scene(&self.objects);
@@ -615,6 +624,7 @@ pub fn scaled_along_axis(kind: ObjectKind, scale: Vec3, axis: usize, factor: f32
 fn starter_objects() -> Vec<SceneObject> {
     vec![
         SceneObject {
+            surface: [0.0; 3],
             kind: ObjectKind::Cube,
             center: Vec3::new(0.0, 0.5, 0.0),
             half: Vec3::splat(0.5),
@@ -623,6 +633,7 @@ fn starter_objects() -> Vec<SceneObject> {
             tint: [1.0, 1.0, 1.0],
         },
         SceneObject {
+            surface: [0.0; 3],
             kind: ObjectKind::Sphere,
             center: Vec3::new(1.7, 0.5, 0.0),
             half: Vec3::splat(0.5),
@@ -631,6 +642,7 @@ fn starter_objects() -> Vec<SceneObject> {
             tint: [1.0, 1.0, 1.0],
         },
         SceneObject {
+            surface: [0.0; 3],
             kind: ObjectKind::Cylinder,
             center: Vec3::new(-1.7, 0.5, 0.0),
             half: Vec3::new(0.4, 0.5, 0.4),
@@ -713,6 +725,7 @@ fn build_scene(objects: &[SceneObject]) -> (Vec<Vertex>, Vec<u32>) {
                 // Material base color replaces the mesh color, so
                 // white really is white; shading gives the 3D look.
                 color: object.tint,
+                surface: object.surface,
                 normal: (object.rotation * (Vec3::from_array(vertex.normal) / object.scale))
                     .normalize_or_zero()
                     .to_array(),
@@ -726,11 +739,13 @@ fn build_scene(objects: &[SceneObject]) -> (Vec<Vertex>, Vec<u32>) {
 fn push_line(out: &mut Vec<Vertex>, a: Vec3, b: Vec3, color: [f32; 3]) {
     // Normal toward the light: lines stay full bright, unshaded.
     out.push(Vertex {
+        surface: [0.0; 3],
         position: a.into(),
         color,
         normal: [0.45, 0.8, 0.35],
     });
     out.push(Vertex {
+        surface: [0.0; 3],
         position: b.into(),
         color,
         normal: [0.45, 0.8, 0.35],
@@ -787,7 +802,7 @@ fn line_pipeline(
             buffers: &[Some(wgpu::VertexBufferLayout {
                 array_stride: std::mem::size_of::<Vertex>() as u64,
                 step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3],
+                attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Float32x3],
             })],
         },
         fragment: Some(wgpu::FragmentState {
