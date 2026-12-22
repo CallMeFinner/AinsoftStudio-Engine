@@ -2,6 +2,8 @@
 
 use egui::{vec2, Align2, Color32, FontId, RichText, ScrollArea, Stroke};
 
+use super::icons::Icon;
+use super::widgets;
 use super::{theme, EditorState};
 
 const PALETTE: [(&str, &[&str]); 3] = [
@@ -57,7 +59,7 @@ fn default_text(kind: &str, number: usize) -> String {
         "Timer" => "00:00".into(),
         "Ammo" => "30 / 90".into(),
         "Crosshair" => "+".into(),
-        "Joystick" => "◯".into(),
+        "Joystick" => "Joystick".into(),
         "Jump Button" => "Jump".into(),
         "Pause Button" => "II".into(),
         "Attack Button" => "Attack".into(),
@@ -97,7 +99,12 @@ fn item_card(ui: &mut egui::Ui, name: &str) -> bool {
         "Score" => text("100"),
         "Timer" => text("00:00"),
         "Ammo" => text("30"),
-        "Checkbox" => text("☑"),
+        "Checkbox" => {
+            let b = egui::Rect::from_center_size(m, vec2(22.0, 22.0));
+            painter.rect_stroke(b, 4.0, line, egui::StrokeKind::Inside);
+            painter.line_segment([m + vec2(-6.0, 0.0), m + vec2(-2.0, 5.0)], line);
+            painter.line_segment([m + vec2(-2.0, 5.0), m + vec2(7.0, -5.0)], line);
+        }
         "Text Input" => text("ab|"),
         "Crosshair" => text("+"),
         "Health Bar" | "Mana Bar" | "Slider" => {
@@ -149,7 +156,7 @@ fn add_dialog(ui: &mut egui::Ui, st: &mut EditorState) {
         ui.horizontal(|ui| {
             ui.label(RichText::new("Add element").size(18.0).strong());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("✕").clicked() {
+                if widgets::close_button(ui) {
                     st.show_ui_add = false;
                 }
                 ui.add(
@@ -247,14 +254,26 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
                     |ui| {
                         card().show(ui, |ui| {
                             ui.label(RichText::new("Elements").color(theme::MUTED));
+                            // Keep the panel full size when the list is empty.
+                            ui.set_min_size(vec2(270.0, ui.available_height()));
                             let mut action = None;
                             ScrollArea::vertical().id_salt("elements").show(ui, |ui| {
                                 for (i, (kind, text)) in st.scene.ui_elements.iter_mut().enumerate()
                                 {
                                     ui.horizontal(|ui| {
                                         ui.label(RichText::new(kind.as_str()).color(theme::ACCENT));
-                                        for (label, code) in [("Up", 0), ("Copy", 1), ("✕", 2)] {
-                                            if ui.small_button(label).clicked() {
+                                        if ui.small_button("Up").clicked() {
+                                            action = Some((i, 0));
+                                        }
+                                        for (icon, code) in [(Icon::Duplicate, 1), (Icon::Trash, 2)]
+                                        {
+                                            let size = vec2(28.0, 28.0);
+                                            let tone = widgets::Tone::Plain;
+                                            if widgets::icon_button(
+                                                ui, icon, size, tone, false, true,
+                                            )
+                                            .clicked()
+                                            {
                                                 action = Some((i, code));
                                             }
                                         }
