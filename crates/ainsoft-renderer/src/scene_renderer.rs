@@ -479,11 +479,7 @@ impl SceneRenderer {
         let rot = object.rotation;
         let color = OUTLINE_COLOR;
         match object.kind {
-            ObjectKind::Cube
-            | ObjectKind::Plane
-            | ObjectKind::Cone
-            | ObjectKind::Capsule
-            | ObjectKind::Torus => {
+            ObjectKind::Cube => {
                 let corner =
                     |sx: f32, sy: f32, sz: f32| c + rot * Vec3::new(sx * h.x, sy * h.y, sz * h.z);
                 let edges = [
