@@ -196,7 +196,7 @@ impl App {
                 ),
                 ainsoft_core::NodeKind::Capsule => (
                     ObjectKind::Capsule,
-                    ainsoft_core::glam::Vec3::new(0.35, 0.64, 0.35),
+                    ainsoft_core::glam::Vec3::new(0.35, 0.65, 0.35),
                 ),
                 ainsoft_core::NodeKind::Torus => (
                     ObjectKind::Torus,
