@@ -126,7 +126,7 @@ fn content(ui: &mut egui::Ui, st: &mut EditorState) {
         note(
             ui,
             theme::ACCENT,
-            &format!("{count} selected. Fields edit {name}; gizmo drags apply to all unlocked."),
+            &format!("{count} selected (showing {name}). Edits apply to all unlocked."),
         );
     }
     if locked {
@@ -140,6 +140,7 @@ fn content(ui: &mut egui::Ui, st: &mut EditorState) {
     }
     header_card(ui, st, id, editing);
     let live = st.scene.node(id).map(|node| st.display_transform(node));
+    let before = st.scene.node(id).cloned();
     let Some(node) = st.scene.node_mut(id) else {
         return;
     };
@@ -334,6 +335,10 @@ fn content(ui: &mut egui::Ui, st: &mut EditorState) {
         });
     }
 
+    if let Some(before) = before.filter(|_| editing) {
+        st.apply_edit_to_targets(&before);
+    }
+
     if apply_all && editing {
         if let Some(material) = st.scene.node(id).map(|n| n.material.clone()) {
             for other in st.targets() {
@@ -370,7 +375,11 @@ fn header_card(ui: &mut egui::Ui, st: &mut EditorState, id: ainsoft_core::NodeId
         let tone = widgets::Tone::Plain;
         let can = st.is_editing();
         if widgets::icon_button(ui, Icon::Eye, size, tone, visible, can).clicked() {
-            st.toggle_visible(id);
+            if st.multi_mode && st.is_selected(id) {
+                st.toggle_visible_many(&st.targets());
+            } else {
+                st.toggle_visible(id);
+            }
         }
         let icon = if locked { Icon::Lock } else { Icon::Unlock };
         if widgets::icon_button(ui, icon, size, tone, locked, can).clicked() {
