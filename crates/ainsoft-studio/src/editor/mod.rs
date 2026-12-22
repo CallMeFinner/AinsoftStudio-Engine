@@ -15,10 +15,12 @@
 
 mod add_menu;
 mod explorer;
+mod files;
 mod group;
 mod icons;
 mod inspector;
 mod lobby;
+mod menu;
 mod pivot;
 mod script;
 mod selection;
@@ -154,6 +156,8 @@ pub(crate) struct EditorState {
     pub(crate) show_diagnostics: bool,
     pub(crate) explorer_search: String,
     pub(crate) project_files: Vec<String>,
+    /// World folders inside the data folder.
+    pub(crate) folders: Vec<String>,
     pub(crate) lobby_filter: u8,
     pub(crate) lobby_search: String,
     pub(crate) lobby_settings: bool,
@@ -239,6 +243,7 @@ impl Default for EditorState {
             fit_layout: true,
             show_diagnostics: false,
             explorer_search: String::new(),
+            folders: Vec::new(),
             project_files: vec![
                 "Main.world".into(),
                 "main.ae".into(),
