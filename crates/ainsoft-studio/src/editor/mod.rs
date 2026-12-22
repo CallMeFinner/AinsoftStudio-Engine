@@ -116,6 +116,7 @@ pub(crate) struct EditorState {
     pub(crate) environment_closed: bool,
     /// (yaw, pitch) the viewport camera should turn to.
     pub(crate) view_request: Option<(f32, f32)>,
+    /// Multi was switched on only to hold a tapped group.
     pub(crate) workspace: Workspace,
     pub(crate) tool: Tool,
     pub(crate) left_tab: LeftTab,
@@ -616,6 +617,7 @@ impl EditorState {
                 copy.material = node.material.clone();
                 copy.visible = node.visible;
                 copy.physics = node.physics;
+                copy.environment = node.environment;
             }
             copies.push(id);
         }
