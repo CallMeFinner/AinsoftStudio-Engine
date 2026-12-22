@@ -395,10 +395,7 @@ pub(crate) fn draw_element(
 }
 
 fn canvas(ui: &mut egui::Ui, st: &mut EditorState, sel: &mut usize) {
-    ui.label(
-        RichText::new("Drag to move. Pinch or pull the round handle to resize.")
-            .color(theme::MUTED),
-    );
+    ui.label(RichText::new("Drag to move. Pinch or pull a corner to resize.").color(theme::MUTED));
     let (area, _) = ui.allocate_exact_size(ui.available_size(), egui::Sense::hover());
     let k = (area.width() / 1604.0).min(area.height() / 720.0);
     let screen = egui::Rect::from_center_size(area.center(), vec2(1604.0, 720.0) * k);
@@ -421,6 +418,32 @@ fn canvas(ui: &mut egui::Ui, st: &mut EditorState, sel: &mut usize) {
     );
     let (pinch, fingers) = ui.input(|i| (i.zoom_delta(), i.multi_touch().is_some()));
     let mut selected = None;
+    let joystick = st.scene.ui_elements.get(*sel).filter(|e| e.0 == "Joystick");
+    let zone = joystick.map(|e| {
+        let around = [e.2 * 16.04 - 153.0, e.3 * 7.2 - 123.0, 306.0, 246.0];
+        st.scene.joystick_zone.unwrap_or(around)
+    });
+    let zone_rect = |z: [f32; 4]| {
+        egui::Rect::from_min_size(screen.min + vec2(z[0], z[1]) * k, vec2(z[2], z[3]) * k)
+    };
+    if let Some(mut z) = zone {
+        let r = zone_rect(z);
+        let body = ui.interact(r, egui::Id::unique("ui_zone"), egui::Sense::drag());
+        if body.dragged() {
+            z[0] += body.drag_delta().x / k;
+            z[1] += body.drag_delta().y / k;
+            z[0] = z[0].clamp(0.0, (1604.0 - z[2]).max(0.0));
+            z[1] = z[1].clamp(0.0, (720.0 - z[3]).max(0.0));
+            st.scene.joystick_zone = Some(z);
+        }
+        p.rect_filled(r, 0.0, theme::GREEN.gamma_multiply(0.08));
+        p.rect_stroke(
+            r,
+            0.0,
+            Stroke::new(1.5, theme::GREEN),
+            egui::StrokeKind::Inside,
+        );
+    }
     for (i, (kind, text, x, y, scale, opacity, visible)) in
         st.scene.ui_elements.iter_mut().enumerate()
     {
@@ -450,28 +473,101 @@ fn canvas(ui: &mut egui::Ui, st: &mut EditorState, sel: &mut usize) {
             selected = Some(rect.expand(4.0));
         }
     }
-    // Drawn last so no other element can cover the handle.
+    // Handles are drawn last so nothing can cover them.
+    if let Some(mut z) = zone.map(|z| st.scene.joystick_zone.unwrap_or(z)) {
+        for (n, (sx, sy)) in HANDLES.into_iter().enumerate() {
+            let r = zone_rect(z);
+            let at = r.center() + vec2(r.width() * sx, r.height() * sy) / 2.0;
+            let d = handle(ui, &p, at, ("ui_zone_handle", n), (sx, sy), theme::GREEN) / k;
+            if d == egui::Vec2::ZERO {
+                continue;
+            }
+            // Dragging a left or top handle moves that edge only.
+            for (axis, side, delta) in [(0, sx, d.x), (1, sy, d.y)] {
+                if side != 0.0 {
+                    let size = (z[axis + 2] + delta * side).clamp(120.0, [1604.0, 720.0][axis]);
+                    if side < 0.0 {
+                        z[axis] += z[axis + 2] - size;
+                    }
+                    z[axis + 2] = size;
+                }
+            }
+            st.scene.joystick_zone = Some(z);
+        }
+        let text = format!("Joystick zone {:.0} x {:.0}", z[2], z[3]);
+        p.text(
+            zone_rect(z).left_bottom() + vec2(12.0, -9.0),
+            Align2::LEFT_TOP,
+            text,
+            FontId::proportional(13.0),
+            theme::GREEN,
+        );
+    }
     if let (Some(rect), Some(e)) = (selected, st.scene.ui_elements.get_mut(*sel)) {
         p.rect_stroke(
             rect,
-            4.0,
+            8.0,
             Stroke::new(2.0, theme::ACCENT),
             egui::StrokeKind::Outside,
         );
-        let at = rect.right_bottom() + vec2(10.0, 10.0);
-        let hit = egui::Rect::from_center_size(at, vec2(48.0, 48.0));
-        let grab = ui.interact(hit, egui::Id::unique("ui_size"), egui::Sense::drag());
-        p.circle_filled(at, if grab.dragged() { 18.0 } else { 14.0 }, theme::ACCENT);
-        p.arrow(
-            at - vec2(6.0, 6.0),
-            vec2(12.0, 12.0),
-            Stroke::new(2.0, Color32::WHITE),
+        let text = format!("{}  {:.0}%", e.0, e.4 * 100.0);
+        p.text(
+            rect.center_top() - vec2(0.0, 12.0),
+            Align2::CENTER_BOTTOM,
+            text,
+            FontId::proportional(13.0),
+            theme::ACCENT,
         );
-        if grab.dragged() {
-            let d = grab.drag_delta();
-            e.4 = (e.4 + (d.x + d.y) / 150.0).clamp(0.4, 3.0);
+        for (n, (sx, sy)) in HANDLES.into_iter().enumerate() {
+            // Elements keep their shape, so only the corners resize them.
+            if sx == 0.0 || sy == 0.0 {
+                continue;
+            }
+            let at = rect.center() + vec2(rect.width() * sx, rect.height() * sy) / 2.0;
+            let d = handle(ui, &p, at, ("ui_size", n), (sx, sy), theme::ACCENT);
+            e.4 = (e.4 + (d.x * sx + d.y * sy) / 150.0).clamp(0.4, 3.0);
         }
     }
+}
+
+const HANDLES: [(f32, f32); 8] = [
+    (-1.0, -1.0),
+    (0.0, -1.0),
+    (1.0, -1.0),
+    (1.0, 0.0),
+    (1.0, 1.0),
+    (0.0, 1.0),
+    (-1.0, 1.0),
+    (-1.0, 0.0),
+];
+
+/// A round corner or pill-shaped edge handle. Returns how far it was dragged.
+fn handle(
+    ui: &mut egui::Ui,
+    p: &egui::Painter,
+    at: egui::Pos2,
+    id: (&str, usize),
+    side: (f32, f32),
+    color: Color32,
+) -> egui::Vec2 {
+    let hit = egui::Rect::from_center_size(at, vec2(36.0, 36.0));
+    let resp = ui.interact(hit, egui::Id::unique(id), egui::Sense::drag());
+    let grow = if resp.dragged() { 1.35 } else { 1.0 };
+    let size = match side {
+        (0.0, _) => vec2(28.0, 10.0),
+        (_, 0.0) => vec2(10.0, 28.0),
+        _ => vec2(18.0, 18.0),
+    } * grow;
+    let r = egui::Rect::from_center_size(at, size);
+    let round = size.min_elem() / 2.0;
+    p.rect_filled(r, round, color);
+    p.rect_stroke(
+        r,
+        round,
+        Stroke::new(2.0, Color32::WHITE),
+        egui::StrokeKind::Inside,
+    );
+    resp.drag_delta()
 }
 
 pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
