@@ -19,7 +19,7 @@ enum Act {
     Ungroup(NodeId),
     UnlockGroup(NodeId),
     ToggleGroup(NodeId),
-    Rename(NodeId, String),
+    Move(NodeId, Option<NodeId>, bool),
 }
 
 pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
@@ -204,12 +204,12 @@ fn explorer_tab(ui: &mut egui::Ui, st: &mut EditorState) {
         ui.add_space(12.0);
         if widgets::Pill::new("Multi")
             .icon(Icon::Layers)
-            .selected(st.multi_mode)
+            .selected(st.multi_mode && !st.group_pick)
             .height(32.0)
             .show(ui)
             .clicked()
         {
-            st.set_multi(!st.multi_mode);
+            st.set_multi(!st.multi_mode || st.group_pick);
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.add_space(12.0);
@@ -242,6 +242,7 @@ fn explorer_tab(ui: &mut egui::Ui, st: &mut EditorState) {
         });
     });
     multi_banner(ui, st);
+    name_field(ui, st);
     ui.add_space(8.0);
     // Action row: duplicate / eye / lock / delete, for the whole selection.
     ui.horizontal(|ui| {
@@ -333,11 +334,7 @@ fn explorer_tab(ui: &mut egui::Ui, st: &mut EditorState) {
             Act::Ungroup(id) => st.ungroup(id),
             Act::UnlockGroup(id) => st.unlock_group(id),
             Act::ToggleGroup(id) => st.toggle_group_visible(id),
-            Act::Rename(id, name) => {
-                if let Some(node) = st.scene.node_mut(id) {
-                    node.name = name;
-                }
-            }
+            Act::Move(id, parent, environment) => st.move_node(id, parent, environment),
         }
     }
 }
@@ -345,9 +342,11 @@ fn explorer_tab(ui: &mut egui::Ui, st: &mut EditorState) {
 /// Slides open while Multi is on: what mode this is, how many are
 /// picked, and quick All / Clear.
 fn multi_banner(ui: &mut egui::Ui, st: &mut EditorState) {
-    let t = ui
-        .ctx()
-        .animate_bool_with_time(egui::Id::unique("multi_banner"), st.multi_mode, 0.18);
+    let t = ui.ctx().animate_bool_with_time(
+        egui::Id::unique("multi_banner"),
+        st.multi_mode && !st.group_pick,
+        0.18,
+    );
     if t <= 0.0 {
         return;
     }
@@ -390,29 +389,60 @@ fn multi_banner(ui: &mut egui::Ui, st: &mut EditorState) {
     });
 }
 
+/// Rename box, shown while exactly one whole group is selected.
+fn name_field(ui: &mut egui::Ui, st: &mut EditorState) {
+    let Some(id) = st.picked_group().filter(|_| st.is_editing()) else {
+        return;
+    };
+    let Some(mut name) = st.scene.node(id).map(|n| n.name.clone()) else {
+        return;
+    };
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        ui.add_space(12.0);
+        ui.label(RichText::new("Group name  ").color(theme::MUTED).size(13.0));
+        let width = ui.available_width() - 12.0;
+        let field = egui::TextEdit::singleline(&mut name).desired_width(width);
+        if ui.add(field).changed() {
+            if let Some(node) = st.scene.node_mut(id) {
+                node.name = name.clone();
+            }
+        }
+    });
+}
+
 /// World > Environment (SunLight, Ground) and the objects beside it.
 fn tree(ui: &mut egui::Ui, st: &mut EditorState, rows: &[(NodeId, usize)], acts: &mut Vec<Act>) {
     let searching = !st.explorer_search.trim().is_empty();
     let world = st.current_world.trim_end_matches(".world").to_string();
-    if folder_row(ui, &world, Icon::Layers, 0, st.world_closed) {
+    let top = folder_row(ui, &world, Icon::Layers, 0, st.world_closed);
+    if let Some(id) = top.dnd_release_payload::<NodeId>() {
+        acts.push(Act::Move(*id, None, false));
+    }
+    if top.clicked() {
         st.world_closed = !st.world_closed;
     }
     if st.world_closed && !searching {
         return;
     }
-    if folder_row(ui, "Environment", Icon::Sun, 1, st.environment_closed) {
+    let env = folder_row(ui, "Environment", Icon::Sun, 1, st.environment_closed);
+    if let Some(id) = env.dnd_release_payload::<NodeId>() {
+        acts.push(Act::Move(*id, None, true));
+    }
+    if env.clicked() {
         st.environment_closed = !st.environment_closed;
     }
-    let is_ground = |id: &NodeId| {
-        st.scene
-            .node(*id)
-            .is_some_and(|n| n.kind == ainsoft_core::NodeKind::Ground)
+    let in_environment = |id: &NodeId| {
+        st.scene.node(*id).is_some_and(|n| {
+            let top = n.parent.and_then(|p| st.scene.node(p)).unwrap_or(n);
+            top.environment || n.kind == ainsoft_core::NodeKind::Ground
+        })
     };
-    let (ground, others): (Vec<_>, Vec<_>) = rows.iter().partition(|(id, _)| is_ground(id));
+    let (inside, others): (Vec<_>, Vec<_>) = rows.iter().partition(|(id, _)| in_environment(id));
     if !st.environment_closed || searching {
         sun_row(ui);
-        for (id, _) in ground {
-            node_row(ui, st, id, 2, acts);
+        for (id, depth) in inside {
+            node_row(ui, st, id, depth + 2, acts);
         }
     }
     for (id, depth) in others {
@@ -435,32 +465,25 @@ fn node_row(ui: &mut egui::Ui, st: &EditorState, id: NodeId, depth: usize, acts:
             Some(_) => st.group_locked(id),
             None => st.is_locked(id),
         },
-        multi: st.multi_mode,
+        multi: st.multi_mode && !st.group_pick,
         open: group,
     };
-    let selected_group = group.is_some() && state.selected;
     row(ui, node, depth, state, acts);
     ui.add_space(6.0);
-    if selected_group && st.is_editing() {
-        let mut name = node.name.clone();
-        ui.horizontal(|ui| {
-            ui.add_space(26.0 + depth as f32 * 16.0);
-            let width = ui.available_width() - 12.0;
-            let field = egui::TextEdit::singleline(&mut name).desired_width(width);
-            if ui.add(field).changed() {
-                acts.push(Act::Rename(id, name.clone()));
-            }
-        });
-        ui.add_space(6.0);
-    }
 }
 
-/// A fixed folder of the tree. True when tapped.
-fn folder_row(ui: &mut egui::Ui, name: &str, icon: Icon, depth: usize, closed: bool) -> bool {
+/// A fixed folder of the tree. Also a place to drop nodes.
+fn folder_row(
+    ui: &mut egui::Ui,
+    name: &str,
+    icon: Icon,
+    depth: usize,
+    closed: bool,
+) -> egui::Response {
     let (full, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
     let rect = full.shrink2(vec2(10.0, 0.0));
     let p = ui.painter();
-    if resp.hovered() {
+    if resp.hovered() || resp.dnd_hover_payload::<NodeId>().is_some() {
         p.rect_filled(rect, 9.0, theme::HOVER);
     }
     let x = rect.left() + 8.0 + depth as f32 * 16.0;
@@ -479,7 +502,7 @@ fn folder_row(ui: &mut egui::Ui, name: &str, icon: Icon, depth: usize, closed: b
         theme::TEXT,
     );
     ui.add_space(4.0);
-    resp.clicked()
+    resp
 }
 
 /// The built-in light. It has no settings yet, so it cannot be tapped.
@@ -596,6 +619,25 @@ fn row(ui: &mut egui::Ui, node: &Node, depth: usize, state: RowState, acts: &mut
         )
     });
     // Checkboxes slide in with Multi; lock badges pop in.
+    // Drag by the icon, so swiping the rest of the row still scrolls.
+    let icon_x = rect.left()
+        + 21.0
+        + depth as f32 * 16.0
+        + if multi { 10.0 } else { 0.0 }
+        + if open.is_some() { 8.0 } else { 0.0 };
+    let handle = ui.interact(
+        Rect::from_center_size(pos2(icon_x, rect.center().y), vec2(28.0, 36.0)),
+        ui.scope_id().with(("drag", node.id.0)),
+        Sense::click_and_drag(),
+    );
+    if node.kind != ainsoft_core::NodeKind::Ground {
+        handle.dnd_set_drag_payload(node.id);
+    }
+    if open.is_some() {
+        if let Some(dragged) = resp.dnd_release_payload::<NodeId>() {
+            acts.push(Act::Move(*dragged, Some(node.id), false));
+        }
+    }
     let ctx = ui.ctx();
     let check = ctx.animate_bool_with_time(egui::Id::unique("row_checks"), multi, 0.18);
     let tick =
@@ -701,7 +743,7 @@ fn row(ui: &mut egui::Ui, node: &Node, depth: usize, state: RowState, acts: &mut
         });
     } else if fold.is_some_and(|r| r.clicked()) {
         acts.push(Act::FoldGroup(id));
-    } else if resp.clicked() {
+    } else if resp.clicked() || handle.clicked() {
         acts.push(if group {
             Act::PickGroup(id)
         } else {
