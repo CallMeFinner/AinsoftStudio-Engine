@@ -203,7 +203,7 @@ fn explorer_tab(ui: &mut egui::Ui, st: &mut EditorState) {
             if widgets::icon_button(
                 ui,
                 Icon::Expand,
-                vec2(38.0, 38.0),
+                vec2(32.0, 32.0),
                 widgets::Tone::Plain,
                 false,
                 true,
@@ -221,7 +221,7 @@ fn explorer_tab(ui: &mut egui::Ui, st: &mut EditorState) {
         if widgets::icon_button(
             ui,
             Icon::Duplicate,
-            vec2(38.0, 38.0),
+            vec2(32.0, 32.0),
             widgets::Tone::Plain,
             false,
             st.selected.is_some(),
@@ -233,7 +233,7 @@ fn explorer_tab(ui: &mut egui::Ui, st: &mut EditorState) {
         if widgets::icon_button(
             ui,
             Icon::Eye,
-            vec2(38.0, 38.0),
+            vec2(32.0, 32.0),
             widgets::Tone::Plain,
             false,
             st.selected.is_some(),
@@ -248,7 +248,7 @@ fn explorer_tab(ui: &mut egui::Ui, st: &mut EditorState) {
         widgets::icon_button(
             ui,
             Icon::Lock,
-            vec2(38.0, 38.0),
+            vec2(32.0, 32.0),
             widgets::Tone::Plain,
             false,
             false,
@@ -256,7 +256,7 @@ fn explorer_tab(ui: &mut egui::Ui, st: &mut EditorState) {
         if widgets::icon_button(
             ui,
             Icon::Trash,
-            vec2(38.0, 38.0),
+            vec2(32.0, 32.0),
             widgets::Tone::Plain,
             false,
             st.selected.is_some(),
