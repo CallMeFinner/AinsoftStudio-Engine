@@ -266,7 +266,26 @@ impl PhysicsWorld {
                 NodeKind::Plane => ColliderBuilder::cuboid(0.5 * t.scale.x, 0.02, 0.5 * t.scale.z),
                 NodeKind::Cone => ColliderBuilder::cone(0.5 * t.scale.y, 0.4 * t.scale.x),
                 NodeKind::Capsule => ColliderBuilder::capsule_y(0.3 * t.scale.y, 0.35 * t.scale.x),
-                NodeKind::Torus => ColliderBuilder::ball(0.48 * t.scale.x),
+                NodeKind::Torus => {
+                    // Ring of balls: the hole stays open.
+                    let parts = (0..12)
+                        .map(|i| {
+                            let a = std::f32::consts::TAU * i as f32 / 12.0;
+                            (
+                                Pose3::from_parts(
+                                    PhysVec3::new(
+                                        0.32 * t.scale.x * a.cos(),
+                                        0.0,
+                                        0.32 * t.scale.z * a.sin(),
+                                    ),
+                                    PhysQuat::IDENTITY,
+                                ),
+                                SharedShape::ball(0.16 * t.scale.x),
+                            )
+                        })
+                        .collect();
+                    ColliderBuilder::compound(parts)
+                }
             }
             .restitution(settings.restitution)
             .friction(settings.friction);
