@@ -20,6 +20,8 @@ enum Act {
     UnlockGroup(NodeId),
     ToggleGroup(NodeId),
     Move(NodeId, Option<NodeId>, bool),
+    Place(NodeId, NodeId, bool),
+    OpenGroup(NodeId),
     Duplicate(NodeId),
     ToggleLock(NodeId),
     Isolate(NodeId),
@@ -93,8 +95,13 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
 
 fn explorer_tab(ui: &mut egui::Ui, st: &mut EditorState) {
     if let Some(id) = egui::DragAndDrop::payload::<NodeId>(ui.ctx()) {
+        let count = st.drag_set(*id).len();
         if let Some(node) = st.scene.node(*id) {
-            menu::drag_ghost(ui, &node.name);
+            if count > 1 {
+                menu::drag_ghost(ui, &format!("{count} objects"));
+            } else {
+                menu::drag_ghost(ui, &node.name);
+            }
         }
     }
     ui.add_space(12.0);
@@ -228,6 +235,7 @@ fn explorer_tab(ui: &mut egui::Ui, st: &mut EditorState) {
         })
         .max_height(height)
         .show(ui, |ui| {
+            touch_dnd::autoscroll(ui);
             tree(ui, st, &rows, &mut acts);
         });
 
@@ -249,6 +257,8 @@ fn explorer_tab(ui: &mut egui::Ui, st: &mut EditorState) {
             Act::UnlockGroup(id) => st.unlock_group(id),
             Act::ToggleGroup(id) => st.toggle_group_visible(id),
             Act::Move(id, parent, environment) => st.move_node(id, parent, environment),
+            Act::Place(id, anchor, after) => st.place_node(id, anchor, after),
+            Act::OpenGroup(id) => st.closed_groups.retain(|x| *x != id),
             Act::Duplicate(id) => {
                 st.set_multi(false);
                 st.pick(Some(id));
@@ -450,7 +460,16 @@ fn node_row(ui: &mut egui::Ui, st: &EditorState, id: NodeId, depth: usize, acts:
         .filter(|n| n.kind == ainsoft_core::NodeKind::Group)
         .map(|n| (n.id, n.name.clone()))
         .collect();
-    row(ui, node, depth, state, &folders, acts);
+    let drag = egui::DragAndDrop::payload::<NodeId>(ui.ctx()).map(|dragged| {
+        let free = !st.drag_set(*dragged).contains(&id);
+        Drag {
+            id: *dragged,
+            into: free && st.accepts(*dragged, Some(id)),
+            beside: free && st.accepts(*dragged, node.parent),
+            lines: st.explorer_search.trim().is_empty(),
+        }
+    });
+    row(ui, node, depth, state, drag, &folders, acts);
     ui.add_space(6.0);
 }
 
@@ -467,6 +486,14 @@ fn folder_row(
     let p = ui.painter();
     if resp.hovered() || touch_dnd::target_hover::<NodeId>(ui, full) {
         p.rect_filled(rect, 9.0, theme::HOVER);
+    }
+    if touch_dnd::target_hover::<NodeId>(ui, full) {
+        p.rect_stroke(
+            rect,
+            9.0,
+            Stroke::new(1.5, theme::ACCENT),
+            StrokeKind::Inside,
+        );
     }
     let x = rect.left() + 8.0 + depth as f32 * 16.0;
     let arrow = if closed {
@@ -552,6 +579,40 @@ fn icon_for(kind: ainsoft_core::NodeKind) -> Icon {
     }
 }
 
+/// What is being dragged right now.
+struct Drag {
+    id: NodeId,
+    /// Whether the drop can go inside this row, or beside it.
+    into: bool,
+    beside: bool,
+    /// Off while searching: the flat list has no order to drop into.
+    lines: bool,
+}
+
+/// Where a drop on a row would land.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Spot {
+    Before,
+    Into,
+    After,
+}
+
+/// `t` is the finger's height within the row, 0 at the top and 1 at the
+/// bottom. `folder` is Some(open) for a folder that can take the drag.
+/// Lines are off when `lines` is false (search results have no order).
+fn spot_at(t: f32, folder: Option<bool>, lines: bool) -> Option<Spot> {
+    match folder {
+        Some(_) if !lines => Some(Spot::Into),
+        Some(_) if t < 0.25 => Some(Spot::Before),
+        // Below an open folder is its first member, so that stays "into".
+        Some(open) if t > 0.75 && !open => Some(Spot::After),
+        Some(_) => Some(Spot::Into),
+        None if !lines => None,
+        None if t < 0.5 => Some(Spot::Before),
+        None => Some(Spot::After),
+    }
+}
+
 struct RowState {
     selected: bool,
     locked: bool,
@@ -566,6 +627,7 @@ fn row(
     node: &Node,
     depth: usize,
     state: RowState,
+    drag: Option<Drag>,
     folders: &[(NodeId, String)],
     acts: &mut Vec<Act>,
 ) {
@@ -589,6 +651,10 @@ fn row(
         Sense::click(),
     );
     let has_slot = locked || folder || (selected && !multi);
+    // The selected row shows a grip that drags at once, without a hold.
+    let grip_rect = (selected && node.kind != ainsoft_core::NodeKind::Ground).then(|| {
+        Rect::from_center_size(pos2(rect.right() - 84.0, rect.center().y), vec2(28.0, 32.0))
+    });
     let slot = has_slot.then(|| {
         ui.interact(
             slot_rect,
@@ -627,11 +693,35 @@ fn row(
         let body = Rect::from_min_max(rect.min, pos2(slot_rect.left(), rect.max.y));
         touch_dnd::source(ui, body, node.id);
     }
-    let droppable = node.kind != ainsoft_core::NodeKind::Ground;
-    if droppable {
-        if let Some(dragged) = touch_dnd::target::<NodeId>(ui, full).1 {
-            if dragged != node.id {
-                acts.push(Act::Move(dragged, Some(node.id), node.environment));
+    if let Some(grip) = grip_rect {
+        ui.interact(
+            grip,
+            ui.scope_id().with(("grip", node.id.0)),
+            Sense::click_and_drag(),
+        )
+        .dnd_set_drag_payload(node.id);
+    }
+    // The gap under a row belongs to it too, so lines do not flicker.
+    let zone = full.expand2(vec2(0.0, 3.0));
+    let mut spot = None;
+    if let Some(drag) = &drag {
+        if touch_dnd::target_hover::<NodeId>(ui, zone) {
+            let t =
+                touch_dnd::last_pos(ui.ctx()).map_or(0.5, |p| (p.y - full.top()) / full.height());
+            let into = drag.into.then(|| open == Some(true));
+            spot = spot_at(t, into, drag.lines).filter(|s| *s == Spot::Into || drag.beside);
+            if spot == Some(Spot::Into)
+                && open == Some(false)
+                && touch_dnd::dwell(ui.ctx(), egui::Id::unique(("group_dwell", node.id.0)))
+            {
+                acts.push(Act::OpenGroup(node.id));
+            }
+            if let (Some(spot), Some(_)) = (spot, touch_dnd::target::<NodeId>(ui, zone).1) {
+                acts.push(match spot {
+                    Spot::Into => Act::Move(drag.id, Some(node.id), node.environment),
+                    Spot::Before => Act::Place(drag.id, node.id, false),
+                    Spot::After => Act::Place(drag.id, node.id, true),
+                });
             }
         }
     }
@@ -685,7 +775,9 @@ fn row(
     }
     icon_for(node.kind).paint(p, pos2(x0 + 9.0, rect.center().y), 18.0, theme::TEXT_SOFT);
     let name_left = x0 + 32.0;
-    let name_right = if has_slot {
+    let name_right = if let Some(grip) = grip_rect {
+        grip.left()
+    } else if has_slot {
         slot_rect.left()
     } else {
         eye_rect.left()
@@ -699,6 +791,13 @@ fn row(
     let galley = p.layout_job(job);
     let top = rect.center().y - galley.size().y / 2.0;
     p.galley(pos2(name_left, top), galley, text_color);
+    if let Some(grip) = grip_rect {
+        for dx in [-3.0, 3.0] {
+            for dy in [-5.0, 0.0, 5.0] {
+                p.circle_filled(grip.center() + vec2(dx, dy), 1.6, theme::TEXT_SOFT);
+            }
+        }
+    }
     let eye_color = if node.visible {
         theme::TEXT_SOFT
     } else {
@@ -787,13 +886,27 @@ fn row(
             acts.push(Act::Delete(id));
         }
     });
-    if droppable && touch_dnd::target_hover::<NodeId>(ui, full) {
-        ui.painter().rect_stroke(
-            rect,
-            9.0,
-            Stroke::new(1.5, theme::ACCENT),
-            StrokeKind::Inside,
-        );
+    match spot {
+        Some(Spot::Into) => {
+            ui.painter().rect_stroke(
+                rect,
+                9.0,
+                Stroke::new(1.5, theme::ACCENT),
+                StrokeKind::Inside,
+            );
+        }
+        Some(line) => {
+            let y = if line == Spot::Before {
+                full.top() - 3.0
+            } else {
+                full.bottom() + 3.0
+            };
+            let x = rect.left() + 12.0 + depth as f32 * 16.0;
+            let p = ui.painter();
+            p.circle_filled(pos2(x, y), 3.5, theme::ACCENT);
+            p.hline(x..=rect.right(), y, Stroke::new(2.0, theme::ACCENT));
+        }
+        None => {}
     }
     if slot.is_some_and(|r| r.clicked()) {
         acts.push(match (locked, group) {
@@ -816,5 +929,108 @@ fn row(
         } else {
             Act::Select(id)
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Event, Modifiers, PointerButton, Pos2, RawInput};
+
+    /// One frame of the tree; returns where each name was painted.
+    fn frame(
+        ctx: &egui::Context,
+        st: &mut EditorState,
+        time: f64,
+        events: Vec<Event>,
+    ) -> Vec<(String, Pos2)> {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(300.0, 900.0))),
+            time: Some(time),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| explorer_tab(ui, st));
+        out.textures_delta.clear();
+        out.shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some((
+                    t.galley.text().to_owned(),
+                    t.visual_bounding_rect().center(),
+                )),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn button(pos: Pos2, pressed: bool) -> Event {
+        Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        }
+    }
+
+    /// Holds the row named `from`, moves to `dy` off the row named `to`.
+    fn drag(st: &mut EditorState, from: &str, to: &str, dy: f32) {
+        let ctx = egui::Context::default();
+        frame(&ctx, st, 0.0, vec![]);
+        let texts = frame(&ctx, st, 0.1, vec![]);
+        let at = |name: &str| texts.iter().rfind(|(t, _)| t == name).expect(name).1;
+        let start = at(from);
+        let end = at(to) + vec2(0.0, dy);
+        frame(
+            &ctx,
+            st,
+            0.2,
+            vec![Event::PointerMoved(start), button(start, true)],
+        );
+        frame(&ctx, st, 0.7, vec![]);
+        frame(&ctx, st, 0.8, vec![Event::PointerMoved(end)]);
+        frame(&ctx, st, 0.9, vec![button(end, false), Event::PointerGone]);
+    }
+
+    fn names(st: &EditorState) -> Vec<&str> {
+        st.scene
+            .nodes()
+            .iter()
+            .filter(|n| n.kind != ainsoft_core::NodeKind::Group)
+            .map(|n| n.name.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn a_drop_near_a_row_edge_reorders() {
+        let mut st = EditorState::default();
+        drag(&mut st, "Cylinder", "Cube", -16.0);
+        assert_eq!(names(&st), ["Ground", "Cylinder", "Cube", "Sphere"]);
+        drag(&mut st, "Cylinder", "Sphere", 16.0);
+        assert_eq!(names(&st), ["Ground", "Cube", "Sphere", "Cylinder"]);
+    }
+
+    #[test]
+    fn a_drop_on_the_middle_of_a_folder_moves_into_it() {
+        let mut st = EditorState::default();
+        let cube = st.scene.nodes()[1].id;
+        st.pick(Some(cube));
+        st.group_selected();
+        st.set_multi(false);
+        st.pick(None);
+        drag(&mut st, "Sphere", "Group", 0.0);
+        let group = st.scene.node(cube).and_then(|n| n.parent);
+        let sphere = st.scene.nodes().iter().find(|n| n.name == "Sphere");
+        assert_eq!(sphere.and_then(|n| n.parent), group);
+        assert!(group.is_some());
+    }
+
+    #[test]
+    fn folder_edges_and_middle_are_different_drops() {
+        assert_eq!(spot_at(0.1, Some(false), true), Some(Spot::Before));
+        assert_eq!(spot_at(0.5, Some(false), true), Some(Spot::Into));
+        assert_eq!(spot_at(0.9, Some(false), true), Some(Spot::After));
+        assert_eq!(spot_at(0.9, Some(true), true), Some(Spot::Into));
+        assert_eq!(spot_at(0.5, None, false), None);
     }
 }
