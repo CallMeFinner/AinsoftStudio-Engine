@@ -150,6 +150,75 @@ pub fn cylinder(radius: f32, height: f32, color: [f32; 3]) -> MeshData {
     mesh
 }
 
+/// Cone, apex up, base radius 0.4, height 1.
+pub fn cone(color: [f32; 3]) -> MeshData {
+    const SECTORS: usize = 28;
+    let mut mesh = MeshData {
+        vertices: Vec::new(),
+        indices: Vec::new(),
+    };
+    for sector in 0..=SECTORS {
+        let a = 2.0 * std::f32::consts::PI * sector as f32 / SECTORS as f32;
+        let (c, s) = (a.cos(), a.sin());
+        mesh.vertices.push(Vertex {
+            position: [0.4 * c, -0.5, 0.4 * s],
+            color,
+            normal: [c, 0.4, s],
+        });
+        mesh.vertices.push(Vertex {
+            position: [0.0, 0.5, 0.0],
+            color,
+            normal: [c, 0.4, s],
+        });
+    }
+    for sector in 0..SECTORS as u32 {
+        let a = sector * 2;
+        mesh.indices.extend_from_slice(&[a, a + 2, a + 1]);
+    }
+    mesh
+}
+
+/// Capsule approximated by a stretched sphere profile.
+pub fn capsule(color: [f32; 3]) -> MeshData {
+    let mut mesh = sphere(0.35, color);
+    for v in &mut mesh.vertices {
+        v.position[1] = v.position[1] * 1.4 + v.position[1].signum() * 0.15;
+    }
+    mesh
+}
+
+/// Torus in the XZ plane.
+pub fn torus(color: [f32; 3]) -> MeshData {
+    const RINGS: usize = 20;
+    const SECTORS: usize = 12;
+    let mut mesh = MeshData {
+        vertices: Vec::new(),
+        indices: Vec::new(),
+    };
+    for ring in 0..=RINGS {
+        let u = 2.0 * std::f32::consts::PI * ring as f32 / RINGS as f32;
+        for sector in 0..=SECTORS {
+            let v = 2.0 * std::f32::consts::PI * sector as f32 / SECTORS as f32;
+            let r = 0.32 + 0.16 * v.cos();
+            let normal = [v.cos() * u.cos(), v.sin(), v.cos() * u.sin()];
+            mesh.vertices.push(Vertex {
+                position: [r * u.cos(), 0.16 * v.sin(), r * u.sin()],
+                color,
+                normal,
+            });
+        }
+    }
+    for ring in 0..RINGS {
+        for sector in 0..SECTORS {
+            let a = (ring * (SECTORS + 1) + sector) as u32;
+            let b = a + (SECTORS + 1) as u32;
+            mesh.indices
+                .extend_from_slice(&[a, b, a + 1, a + 1, b, b + 1]);
+        }
+    }
+    mesh
+}
+
 /// Ground grid line vertices (pairs), 1 m cells. Axis lines are
 /// brighter: X red-ish, Z blue-ish, matching editor convention.
 pub fn grid(extent: i32) -> Vec<Vertex> {
