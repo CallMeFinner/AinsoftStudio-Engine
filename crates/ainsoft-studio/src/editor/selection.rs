@@ -120,6 +120,7 @@ impl EditorState {
     /// For a newly loaded world: node ids repeat between worlds.
     pub(crate) fn reset_selection(&mut self) {
         self.locked_nodes.clear();
+        self.closed_groups.clear();
         self.selected = self.scene.nodes().first().map(|n| n.id);
         self.multi_selected = if self.multi_mode {
             self.selected.into_iter().collect()
