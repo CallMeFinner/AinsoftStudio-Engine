@@ -7,7 +7,7 @@ use super::icons::Icon;
 use super::{menu, touch_dnd, widgets};
 use super::{theme, EditorState, LeftTab};
 
-const MAX_DEPTH: usize = 32;
+const MAX_DEPTH: usize = super::hierarchy::MAX_DEPTH;
 
 enum Act {
     Select(NodeId),
@@ -24,6 +24,7 @@ enum Act {
     ToggleLock(NodeId),
     Isolate(NodeId),
     NewFolder(NodeId),
+    SavePrefab(NodeId),
 }
 
 pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
@@ -263,6 +264,11 @@ fn explorer_tab(ui: &mut egui::Ui, st: &mut EditorState) {
                 st.pick(Some(id));
                 st.group_selected();
             }
+            Act::SavePrefab(id) => {
+                st.set_multi(false);
+                st.pick(Some(id));
+                st.save_prefab();
+            }
             Act::Isolate(id) => {
                 // Hide every other visible object; "Show all" brings them back.
                 let others: Vec<_> = st
@@ -394,7 +400,13 @@ fn tree(ui: &mut egui::Ui, st: &mut EditorState, rows: &[(NodeId, usize)], acts:
     }
     let in_environment = |id: &NodeId| {
         st.scene.node(*id).is_some_and(|n| {
-            let top = n.parent.and_then(|p| st.scene.node(p)).unwrap_or(n);
+            let mut top = n;
+            for _ in 0..MAX_DEPTH {
+                let Some(up) = top.parent.and_then(|p| st.scene.node(p)) else {
+                    break;
+                };
+                top = up;
+            }
             top.environment || n.kind == ainsoft_core::NodeKind::Ground
         })
     };
@@ -414,8 +426,10 @@ fn node_row(ui: &mut egui::Ui, st: &EditorState, id: NodeId, depth: usize, acts:
     let Some(node) = st.scene.node(id) else {
         return;
     };
-    let group =
-        (node.kind == ainsoft_core::NodeKind::Group).then(|| !st.closed_groups.contains(&id));
+    let is_group = node.kind == ainsoft_core::NodeKind::Group;
+    let open = (is_group || st.scene.children_of(Some(id)).next().is_some())
+        .then(|| !st.closed_groups.contains(&id));
+    let group = is_group.then_some(());
     let state = RowState {
         selected: match group {
             Some(_) => st.group_selected_fully(id),
@@ -426,7 +440,8 @@ fn node_row(ui: &mut egui::Ui, st: &EditorState, id: NodeId, depth: usize, acts:
             None => st.is_locked(id),
         },
         multi: st.multi_mode && !st.group_pick,
-        open: group,
+        open,
+        folder: is_group,
     };
     let folders: Vec<_> = st
         .scene
@@ -541,8 +556,9 @@ struct RowState {
     selected: bool,
     locked: bool,
     multi: bool,
-    /// Set for group rows: whether the members are shown.
+    /// Set for rows with children: whether they are shown.
     open: Option<bool>,
+    folder: bool,
 }
 
 fn row(
@@ -558,6 +574,7 @@ fn row(
         locked,
         multi,
         open,
+        folder,
     } = state;
     let (full, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
     let rect = full.shrink2(vec2(10.0, 0.0));
@@ -571,7 +588,7 @@ fn row(
         ui.scope_id().with(("eye", node.id.0)),
         Sense::click(),
     );
-    let has_slot = locked || open.is_some() || (selected && !multi);
+    let has_slot = locked || folder || (selected && !multi);
     let slot = has_slot.then(|| {
         ui.interact(
             slot_rect,
@@ -610,9 +627,12 @@ fn row(
         let body = Rect::from_min_max(rect.min, pos2(slot_rect.left(), rect.max.y));
         touch_dnd::source(ui, body, node.id);
     }
-    if open.is_some() {
+    let droppable = node.kind != ainsoft_core::NodeKind::Ground;
+    if droppable {
         if let Some(dragged) = touch_dnd::target::<NodeId>(ui, full).1 {
-            acts.push(Act::Move(dragged, Some(node.id), false));
+            if dragged != node.id {
+                acts.push(Act::Move(dragged, Some(node.id), node.environment));
+            }
         }
     }
     let ctx = ui.ctx();
@@ -697,13 +717,13 @@ fn row(
     if locked {
         let size = 18.0 * (1.0 + 0.4 * (pop * std::f32::consts::PI).sin());
         Icon::Lock.paint(p, slot_rect.center(), size, theme::AMBER);
-    } else if open.is_some() {
+    } else if folder {
         Icon::Ungroup.paint(p, slot_rect.center(), 18.0, theme::TEXT_SOFT);
     } else if has_slot {
         Icon::Trash.paint(p, slot_rect.center(), 18.0, theme::TEXT_SOFT);
     }
 
-    let group = open.is_some();
+    let group = folder;
     let id = node.id;
     resp.context_menu(|ui| {
         if group {
@@ -712,6 +732,17 @@ fn row(
             }
             if menu::item(ui, Icon::Ungroup, "Ungroup", false) {
                 acts.push(Act::Ungroup(id));
+            }
+            for (group_id, name) in folders {
+                if *group_id != id
+                    && node.parent != Some(*group_id)
+                    && menu::item(ui, Icon::Folder, &format!("Move to {name}"), false)
+                {
+                    acts.push(Act::Move(id, Some(*group_id), node.environment));
+                }
+            }
+            if node.parent.is_some() && menu::item(ui, Icon::Layers, "Move out", false) {
+                acts.push(Act::Move(id, None, node.environment));
             }
             return;
         }
@@ -744,7 +775,10 @@ fn row(
                     acts.push(Act::Move(id, Some(*group_id), false));
                 }
             }
-            if node.parent.is_some() && menu::item(ui, Icon::Layers, "Move out of folder", false) {
+            if menu::item(ui, Icon::Cube, "Save as prefab", false) {
+                acts.push(Act::SavePrefab(id));
+            }
+            if node.parent.is_some() && menu::item(ui, Icon::Layers, "Move out of parent", false) {
                 acts.push(Act::Move(id, None, false));
             }
         }
@@ -753,7 +787,7 @@ fn row(
             acts.push(Act::Delete(id));
         }
     });
-    if open.is_some() && touch_dnd::target_hover::<NodeId>(ui, full) {
+    if droppable && touch_dnd::target_hover::<NodeId>(ui, full) {
         ui.painter().rect_stroke(
             rect,
             9.0,
