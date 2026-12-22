@@ -147,6 +147,8 @@ pub(crate) struct EditorState {
     pub(crate) files_search: String,
     pub(crate) files_collapsed: u8,
     pub(crate) show_console: bool,
+    pub(crate) show_add_menu: bool,
+    pub(crate) add_search: String,
     pub(crate) inspector_filter: String,
     pub(crate) open_transform: bool,
     pub(crate) open_material: bool,
@@ -226,6 +228,8 @@ impl Default for EditorState {
             files_search: String::new(),
             files_collapsed: 0,
             show_console: true,
+            show_add_menu: false,
+            add_search: String::new(),
             inspector_filter: String::new(),
             open_transform: true,
             open_material: true,
@@ -525,6 +529,23 @@ impl EditorState {
             spot.x += 0.25;
         }
         spot
+    }
+
+    pub(crate) fn add_shape(&mut self, kind: ainsoft_core::NodeKind, base: &str) {
+        if !self.is_editing() || self.is_full() {
+            return;
+        }
+        self.begin_action();
+        let name = self.unused_name(base);
+        let position = self.free_spot();
+        let id = self
+            .scene
+            .add_node(name, None, Transform::from_position(position));
+        if let Some(node) = self.scene.node_mut(id) {
+            node.kind = kind;
+        }
+        self.selected = Some(id);
+        self.end_action();
     }
 
     pub(crate) fn add_cube(&mut self) {
