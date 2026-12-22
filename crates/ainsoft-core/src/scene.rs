@@ -248,6 +248,21 @@ impl Scene {
         true
     }
 
+    /// Moves a node just before or after `anchor` in listing order.
+    /// Parents are not changed. False if either node is missing.
+    pub fn place(&mut self, id: NodeId, anchor: NodeId, after: bool) -> bool {
+        if id == anchor || self.node(anchor).is_none() {
+            return false;
+        }
+        let Some(from) = self.nodes.iter().position(|n| n.id == id) else {
+            return false;
+        };
+        let node = self.nodes.remove(from);
+        let to = self.nodes.iter().position(|n| n.id == anchor).unwrap_or(0);
+        self.nodes.insert(to + usize::from(after), node);
+        true
+    }
+
     pub fn nodes(&self) -> &[Node] {
         &self.nodes
     }
