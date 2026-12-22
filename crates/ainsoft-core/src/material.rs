@@ -10,6 +10,9 @@ pub struct Material {
     pub base_color: [f32; 4],
     pub roughness: f32,
     pub metallic: f32,
+    /// Self-lit strength. Absent in older scene files.
+    #[serde(default)]
+    pub emission: f32,
 }
 
 impl Default for Material {
@@ -19,6 +22,7 @@ impl Default for Material {
             base_color: [0.91, 0.91, 0.91, 1.0],
             roughness: 0.8,
             metallic: 0.0,
+            emission: 0.0,
         }
     }
 }
@@ -41,7 +45,48 @@ impl Material {
         }
         self.roughness = unit_or(self.roughness, default.roughness);
         self.metallic = unit_or(self.metallic, default.metallic);
+        self.emission = unit_or(self.emission, default.emission);
         self
+    }
+
+    /// The built-in library, as (category, material).
+    pub fn presets() -> Vec<(&'static str, Self)> {
+        // name, linear rgb, roughness, metallic, emission
+        type Row = (&'static str, &'static str, [f32; 3], f32, f32, f32);
+        const TABLE: [Row; 18] = [
+            ("Basic", "Default", [0.91, 0.91, 0.91], 0.8, 0.0, 0.0),
+            ("Basic", "Matte", [0.35, 0.35, 0.36], 1.0, 0.0, 0.0),
+            ("Basic", "Plastic", [0.8, 0.05, 0.04], 0.3, 0.0, 0.0),
+            ("Basic", "Rubber", [0.02, 0.02, 0.022], 0.95, 0.0, 0.0),
+            ("Basic", "Ceramic", [0.82, 0.8, 0.74], 0.1, 0.0, 0.0),
+            ("Basic", "Car paint", [0.02, 0.09, 0.45], 0.08, 0.3, 0.0),
+            ("Metal", "Gold", [1.0, 0.71, 0.29], 0.25, 1.0, 0.0),
+            ("Metal", "Silver", [0.95, 0.93, 0.88], 0.2, 1.0, 0.0),
+            ("Metal", "Chrome", [0.55, 0.56, 0.55], 0.02, 1.0, 0.0),
+            ("Metal", "Copper", [0.95, 0.64, 0.54], 0.3, 1.0, 0.0),
+            ("Metal", "Iron", [0.56, 0.57, 0.58], 0.6, 1.0, 0.0),
+            ("Nature", "Wood", [0.23, 0.11, 0.04], 0.7, 0.0, 0.0),
+            ("Nature", "Grass", [0.08, 0.25, 0.04], 0.9, 0.0, 0.0),
+            ("Nature", "Sand", [0.6, 0.45, 0.23], 1.0, 0.0, 0.0),
+            ("Nature", "Concrete", [0.25, 0.25, 0.23], 0.9, 0.0, 0.0),
+            ("Glow", "Neon blue", [0.02, 0.35, 1.0], 0.5, 0.0, 0.9),
+            ("Glow", "Neon pink", [1.0, 0.04, 0.35], 0.5, 0.0, 0.9),
+            ("Glow", "Lava", [1.0, 0.16, 0.01], 0.8, 0.0, 0.7),
+        ];
+        TABLE
+            .iter()
+            .map(
+                |&(category, name, [r, g, b], roughness, metallic, emission)| {
+                    let material = Self {
+                        roughness,
+                        metallic,
+                        emission,
+                        ..Self::new(name, [r, g, b, 1.0])
+                    };
+                    (category, material)
+                },
+            )
+            .collect()
     }
 }
 
