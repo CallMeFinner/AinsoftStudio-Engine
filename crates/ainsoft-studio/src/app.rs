@@ -220,13 +220,12 @@ impl App {
                 half,
                 rotation: transform.rotation,
                 scale: transform.scale,
-                tint: {
-                    // Roughness dims, metallic brightens: visible effect
-                    // until a full PBR pass lands.
-                    let shine = (1.0 - node.material.roughness * 0.4)
-                        * (1.0 + node.material.metallic * 0.5);
-                    tint(node.material.base_color, shine, srgb_surface)
-                },
+                tint: tint(node.material.base_color, 1.0, srgb_surface),
+                surface: [
+                    1.0 - node.material.roughness,
+                    node.material.metallic,
+                    node.material.emission,
+                ],
             });
             ids.push(node.id);
         }
