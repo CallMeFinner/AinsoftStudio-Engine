@@ -10,6 +10,7 @@ use wgpu::util::DeviceExt;
 use crate::camera::OrbitCamera;
 use crate::mesh::{cube_indices, cube_vertices, Vertex};
 use crate::primitives::{self, MeshData};
+use std::collections::BTreeMap;
 
 /// Depth format shared by the pipeline and the studio surface.
 pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -71,13 +72,14 @@ pub const GIZMO_LENGTH: f32 = 0.75;
 /// Writing past the buffer is a wgpu validation error, which aborts
 /// the app on release builds, so every part is truncated to its cap.
 pub const MAX_OBJECTS: usize = 512;
-const OUTLINE_MAX_VERTICES: usize = 1536;
+const OUTLINE_MAX_VERTICES: usize = 6144;
 /// Rotate mode is the largest gizmo: 3 rings x CIRCLE_SEGMENTS thick lines.
 /// (It used to be 512, which cut the Z ring off: 3 * 32 * 6 = 576.)
 const GIZMO_MAX_VERTICES: usize = 3 * CIRCLE_SEGMENTS * VERTS_PER_THICK_LINE;
 const OVERLAY_MAX_VERTICES: usize = OUTLINE_MAX_VERTICES + GIZMO_MAX_VERTICES;
 const CIRCLE_SEGMENTS: usize = 32;
-const OUTLINE_PAD: f32 = 1.0; // exact object size (user rule)
+/// Faces meeting at a sharper angle than this (cos 40) form a drawn edge.
+const CREASE_COS: f32 = 0.766;
 /// Meters per pixel per meter of camera distance.
 const PIXEL_PER_UNIT: f32 = 0.0010;
 /// Extra strands on each side of a line (2 gives 5 in total).
@@ -473,180 +475,8 @@ impl SceneRenderer {
         let Some(object) = self.selected.and_then(|i| self.objects.get(i)) else {
             return (Vec::new(), Vec::new());
         };
-        let mut outline = Vec::new();
         let c = object.center;
-        let h = object.half * object.scale * OUTLINE_PAD;
-        let rot = object.rotation;
-        let color = OUTLINE_COLOR;
-        match object.kind {
-            ObjectKind::Cube => {
-                let corner =
-                    |sx: f32, sy: f32, sz: f32| c + rot * Vec3::new(sx * h.x, sy * h.y, sz * h.z);
-                let edges = [
-                    ((-1., -1., -1.), (1., -1., -1.)),
-                    ((-1., 1., -1.), (1., 1., -1.)),
-                    ((-1., -1., 1.), (1., -1., 1.)),
-                    ((-1., 1., 1.), (1., 1., 1.)),
-                    ((-1., -1., -1.), (-1., 1., -1.)),
-                    ((1., -1., -1.), (1., 1., -1.)),
-                    ((-1., -1., 1.), (-1., 1., 1.)),
-                    ((1., -1., 1.), (1., 1., 1.)),
-                    ((-1., -1., -1.), (-1., -1., 1.)),
-                    ((1., -1., -1.), (1., -1., 1.)),
-                    ((-1., 1., -1.), (-1., 1., 1.)),
-                    ((1., 1., -1.), (1., 1., 1.)),
-                ];
-                for (a, b) in edges {
-                    push_thick_line(
-                        &mut outline,
-                        corner(a.0, a.1, a.2),
-                        corner(b.0, b.1, b.2),
-                        color,
-                        eye,
-                        OUTLINE_LIFT,
-                    );
-                }
-            }
-            ObjectKind::Sphere => {
-                // Exact silhouette, non-uniform scale included:
-                // unit-sphere tangent circle mapped back to world.
-                let radii = (object.half * object.scale).max(Vec3::splat(1e-4));
-                let eye_unit = (rot.inverse() * (eye - c)) / radii;
-                let d = eye_unit.length();
-                if d > 1.02 {
-                    let view = eye_unit / d;
-                    let ring_center = view / d;
-                    let ring_radius = (1.0 - 1.0 / (d * d)).sqrt() * OUTLINE_PAD;
-                    let mut u = view.cross(Vec3::Y);
-                    if u.length_squared() < 1e-6 {
-                        u = view.cross(Vec3::X);
-                    }
-                    let u = u.normalize_or_zero();
-                    let v = view.cross(u).normalize_or_zero();
-                    let to_world = |p: Vec3| rot * (p * radii);
-                    push_ellipse(
-                        &mut outline,
-                        c + to_world(ring_center),
-                        to_world(u * ring_radius),
-                        to_world(v * ring_radius),
-                        color,
-                        eye,
-                        OUTLINE_LIFT,
-                    );
-                }
-            }
-            ObjectKind::Cylinder => {
-                let (x, z) = (rot * (Vec3::X * h.x), rot * (Vec3::Z * h.z));
-                let top = c + rot * (Vec3::Y * h.y);
-                let bottom = c - rot * (Vec3::Y * h.y);
-                push_ellipse(&mut outline, top, x, z, color, eye, OUTLINE_LIFT);
-                push_ellipse(&mut outline, bottom, x, z, color, eye, OUTLINE_LIFT);
-                // Two side lines at the silhouette, no seam in the middle.
-                let local_eye = rot.inverse() * (eye - c);
-                // Treat the oval cross-section as a unit circle.
-                let flat = Vec3::new(local_eye.x / h.x, 0.0, local_eye.z / h.z);
-                let d = flat.length();
-                if d > 1.05 {
-                    let dir = flat / d;
-                    let perp = Vec3::new(-dir.z, 0.0, dir.x);
-                    let cos = 1.0 / d;
-                    let sin = (1.0 - cos * cos).sqrt();
-                    for sign in [1.0, -1.0] {
-                        let p = dir * cos + perp * sin * sign;
-                        let offset = rot * Vec3::new(p.x * h.x, 0.0, p.z * h.z);
-                        push_thick_line(
-                            &mut outline,
-                            top + offset,
-                            bottom + offset,
-                            color,
-                            eye,
-                            OUTLINE_LIFT,
-                        );
-                    }
-                }
-            }
-            ObjectKind::Plane => {
-                let corner = |sx: f32, sz: f32| c + rot * Vec3::new(sx * h.x, 0.0, sz * h.z);
-                for (a, b) in [
-                    ((-1., -1.), (1., -1.)),
-                    ((1., -1.), (1., 1.)),
-                    ((1., 1.), (-1., 1.)),
-                    ((-1., 1.), (-1., -1.)),
-                ] {
-                    push_thick_line(
-                        &mut outline,
-                        corner(a.0, a.1),
-                        corner(b.0, b.1),
-                        color,
-                        eye,
-                        OUTLINE_LIFT,
-                    );
-                }
-            }
-            ObjectKind::Cone => {
-                let (x, z) = (rot * (Vec3::X * h.x), rot * (Vec3::Z * h.z));
-                let bottom = c - rot * (Vec3::Y * h.y);
-                let apex = c + rot * (Vec3::Y * h.y);
-                push_ellipse(&mut outline, bottom, x, z, color, eye, OUTLINE_LIFT);
-                for sign in [1.0, -1.0] {
-                    push_thick_line(
-                        &mut outline,
-                        apex,
-                        bottom + x * sign,
-                        color,
-                        eye,
-                        OUTLINE_LIFT,
-                    );
-                    push_thick_line(
-                        &mut outline,
-                        apex,
-                        bottom + z * sign,
-                        color,
-                        eye,
-                        OUTLINE_LIFT,
-                    );
-                }
-            }
-            ObjectKind::Capsule => {
-                let (x, z) = (rot * (Vec3::X * h.x), rot * (Vec3::Z * h.z));
-                let top = c + rot * (Vec3::Y * h.y);
-                let bottom = c - rot * (Vec3::Y * h.y);
-                push_ellipse(&mut outline, top, x, z, color, eye, OUTLINE_LIFT);
-                push_ellipse(&mut outline, bottom, x, z, color, eye, OUTLINE_LIFT);
-                for sign in [1.0, -1.0] {
-                    push_thick_line(
-                        &mut outline,
-                        top + x * sign,
-                        bottom + x * sign,
-                        color,
-                        eye,
-                        OUTLINE_LIFT,
-                    );
-                    push_thick_line(
-                        &mut outline,
-                        top + z * sign,
-                        bottom + z * sign,
-                        color,
-                        eye,
-                        OUTLINE_LIFT,
-                    );
-                }
-            }
-            ObjectKind::Torus => {
-                let (x, z) = (rot * (Vec3::X * h.x), rot * (Vec3::Z * h.z));
-                push_ellipse(&mut outline, c, x, z, color, eye, OUTLINE_LIFT);
-                let inner = 0.16 / 0.48;
-                push_ellipse(
-                    &mut outline,
-                    c,
-                    x * inner,
-                    z * inner,
-                    color,
-                    eye,
-                    OUTLINE_LIFT,
-                );
-            }
-        }
+        let outline = mesh_outline(object, eye);
         // Gizmo by tool: arrows (move), rings (rotate), cube tips (scale).
         let mut gizmo = Vec::new();
         let axis_colors = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.2, 1.0]];
@@ -776,22 +606,69 @@ fn starter_objects() -> Vec<SceneObject> {
     ]
 }
 
+fn object_mesh(kind: ObjectKind) -> MeshData {
+    match kind {
+        ObjectKind::Cube => MeshData {
+            vertices: cube_vertices().to_vec(),
+            indices: cube_indices().iter().map(|&i| i as u32).collect(),
+        },
+        ObjectKind::Sphere => primitives::sphere(0.5, [1.0, 1.0, 1.0]),
+        ObjectKind::Cylinder => primitives::cylinder(0.4, 1.0, [1.0, 1.0, 1.0]),
+        ObjectKind::Plane => primitives::plane(1.0, [1.0, 1.0, 1.0]),
+        ObjectKind::Cone => primitives::cone([1.0, 1.0, 1.0]),
+        ObjectKind::Capsule => primitives::capsule([1.0, 1.0, 1.0]),
+        ObjectKind::Torus => primitives::torus([1.0, 1.0, 1.0]),
+    }
+}
+
+/// Selection outline: the silhouette from the camera plus the visible
+/// sharp edges, so it always sits exactly on the drawn mesh.
+fn mesh_outline(object: &SceneObject, eye: Vec3) -> Vec<Vertex> {
+    let mesh = object_mesh(object.kind);
+    let points: Vec<Vec3> = mesh
+        .vertices
+        .iter()
+        .map(|v| object.center + object.rotation * (Vec3::from_array(v.position) * object.scale))
+        .collect();
+    // Seam and hard-edge vertices are duplicated, so match by position.
+    let key = |p: Vec3| (p * 10_000.0).round().as_ivec3().to_array();
+    let mut edges = BTreeMap::new();
+    for tri in mesh.indices.chunks(3) {
+        let p = [0, 1, 2].map(|i| points[tri[i] as usize]);
+        let normal = (p[1] - p[0]).cross(p[2] - p[0]).normalize_or_zero();
+        if normal == Vec3::ZERO {
+            continue;
+        }
+        let front = normal.dot(eye - p[0]) > 0.0;
+        for (a, b) in [(p[0], p[1]), (p[1], p[2]), (p[2], p[0])] {
+            let (ka, kb) = (key(a), key(b));
+            if ka == kb {
+                continue;
+            }
+            edges
+                .entry((ka.min(kb), ka.max(kb)))
+                .or_insert_with(|| (a, b, Vec::new()))
+                .2
+                .push((normal, front));
+        }
+    }
+    let mut out = Vec::new();
+    for (a, b, faces) in edges.into_values() {
+        let front = faces.iter().any(|f| f.1);
+        let back = faces.iter().any(|f| !f.1);
+        let sharp = faces.iter().any(|f| f.0.dot(faces[0].0) < CREASE_COS);
+        if front && (back || sharp) {
+            push_thick_line(&mut out, a, b, OUTLINE_COLOR, eye, OUTLINE_LIFT);
+        }
+    }
+    out
+}
+
 fn build_scene(objects: &[SceneObject]) -> (Vec<Vertex>, Vec<u32>) {
     let mut vertices = Vec::new();
     let mut indices = Vec::new();
     for object in objects {
-        let mesh = match object.kind {
-            ObjectKind::Cube => MeshData {
-                vertices: cube_vertices().to_vec(),
-                indices: cube_indices().iter().map(|&i| i as u32).collect(),
-            },
-            ObjectKind::Sphere => primitives::sphere(0.5, [1.0, 1.0, 1.0]),
-            ObjectKind::Cylinder => primitives::cylinder(0.4, 1.0, [1.0, 1.0, 1.0]),
-            ObjectKind::Plane => primitives::plane(1.0, [1.0, 1.0, 1.0]),
-            ObjectKind::Cone => primitives::cone([1.0, 1.0, 1.0]),
-            ObjectKind::Capsule => primitives::capsule([1.0, 1.0, 1.0]),
-            ObjectKind::Torus => primitives::torus([1.0, 1.0, 1.0]),
-        };
+        let mesh = object_mesh(object.kind);
         let base = vertices.len() as u32;
         for vertex in mesh.vertices {
             vertices.push(Vertex {
