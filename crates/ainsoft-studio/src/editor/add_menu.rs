@@ -68,6 +68,8 @@ pub(crate) fn show(ctx: &egui::Context, st: &mut EditorState) {
     // 0 shows everything, n shows GROUPS[n - 1].
     let mut category: usize = ctx.data(|d| d.get_temp(id)).unwrap_or(0);
     let mut picked = None;
+    let mut place = None;
+    let prefabs = st.list_prefabs();
     let mut close = false;
 
     let modal = egui::Modal::new(egui::Id::unique("add_object"))
@@ -121,6 +123,7 @@ pub(crate) fn show(ctx: &egui::Context, st: &mut EditorState) {
                                 / columns as f32)
                                 .floor();
                             let mut found = false;
+                            let mut found_prefab = false;
                             // A search looks through every category.
                             let all = category == 0 || !st.add_search.trim().is_empty();
 
@@ -145,6 +148,26 @@ pub(crate) fn show(ctx: &egui::Context, st: &mut EditorState) {
                                 }
                             }
 
+                            if category == 0 || !st.add_search.trim().is_empty() {
+                                for name in &prefabs {
+                                    if !matches(name, &st.add_search) {
+                                        continue;
+                                    }
+                                    if !found_prefab {
+                                        ui.label(
+                                            RichText::new("Prefabs").size(13.0).color(theme::MUTED),
+                                        );
+                                        found_prefab = true;
+                                        found = true;
+                                    }
+                                    let button = egui::Button::new(name)
+                                        .min_size(vec2(ui.available_width(), 40.0));
+                                    if ui.add(button).clicked() {
+                                        place = Some(name.clone());
+                                    }
+                                }
+                            }
+
                             if !found {
                                 ui.add_space(20.0);
                                 ui.label(
@@ -161,7 +184,10 @@ pub(crate) fn show(ctx: &egui::Context, st: &mut EditorState) {
     if let Some((kind, base)) = picked {
         st.add_shape(kind, base);
     }
-    if picked.is_some() || close || modal.should_close() {
+    if let Some(name) = &place {
+        st.place_prefab(name);
+    }
+    if picked.is_some() || place.is_some() || close || modal.should_close() {
         st.show_add_menu = false;
         st.add_search.clear();
     }
