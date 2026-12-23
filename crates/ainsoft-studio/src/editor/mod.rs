@@ -27,6 +27,7 @@ mod pivot;
 mod prefab;
 mod recovery;
 mod script;
+mod script_tools;
 mod selection;
 mod snap;
 mod status_bar;
@@ -1190,6 +1191,19 @@ mod tests {
         let node = state.scene.node(id).expect("exists").clone();
         assert_eq!(state.display_transform(&node).position.y, 3.0);
         assert_eq!(state.scene, before);
+    }
+
+    #[test]
+    fn hot_reload_replaces_the_running_script() {
+        let mut state = EditorState::default();
+        state.scene.script = "on start:\n    say first\n".to_string();
+        state.play();
+        state.advance_physics(crate::physics::STEP);
+        state.scene.script = "on start:\n    say second\n".to_string();
+        state.advance_physics(crate::physics::STEP);
+        state.advance_physics(crate::physics::STEP);
+        assert_eq!(state.script_console, "second");
+        state.stop();
     }
 
     #[test]
