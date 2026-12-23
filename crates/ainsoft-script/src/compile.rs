@@ -551,7 +551,11 @@ impl Compiler<'_> {
             }
             self.emit(line, Op::Lib(function, count));
         } else {
-            return Err(err(line, format!("unknown function '{name}'")));
+            let hint = match suggest(name) {
+                Some(close) => format!(", did you mean '{close}'?"),
+                None => String::new(),
+            };
+            return Err(err(line, format!("unknown function '{name}'{hint}")));
         }
         Ok(())
     }
@@ -573,6 +577,12 @@ impl Compiler<'_> {
             let opens =
                 matches!(word, "if" | "while" | "for" | "repeat" | "match") && text.ends_with(':');
             if !opens {
+                if matches!(word, "if" | "while" | "for" | "repeat" | "match") {
+                    return Err(err(
+                        line,
+                        format!("missing ':' at the end of the '{word}' line"),
+                    ));
+                }
                 if matches!(word, "else" | "elif") {
                     return Err(err(line, "'else' without a matching 'if'"));
                 }
