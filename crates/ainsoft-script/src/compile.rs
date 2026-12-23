@@ -879,6 +879,15 @@ impl Compiler<'_> {
             self.emit(line, Op::Stop);
             return Ok(());
         }
+        let call_tokens = lex(text, line).unwrap_or_default();
+        if matches!(
+            call_tokens.as_slice(),
+            [Token::Name(_), Token::Symbol("("), ..]
+        ) {
+            self.expression(text, line)?;
+            self.emit(line, Op::Pop(1));
+            return Ok(());
+        }
         if matches!(verb.as_str(), "move" | "spin" | "jump" | "push" | "glide") {
             return self.object_command(line, first, &verb, tail);
         }
