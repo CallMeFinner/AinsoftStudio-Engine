@@ -594,6 +594,18 @@ mod tests {
     }
 
     #[test]
+    fn map_argument_and_escaped_quote() {
+        let source = concat!(
+            "on start:\n",
+            "    save(\"bag\", {\"gold\": 5})\n",
+            "    bag = load(\"bag\")\n",
+            "    say {bag.gold}\n",
+            "    say \"she said \\\"hi\\\"\"\n",
+        );
+        assert_eq!(said(source), ["5", "she said \"hi\""]);
+    }
+
+    #[test]
     #[ignore]
     fn benchmark_loop() {
         let start = std::time::Instant::now();
