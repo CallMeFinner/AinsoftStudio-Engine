@@ -169,6 +169,8 @@ pub(crate) struct EditorState {
     pub(crate) save_requested: bool,
     /// Rect (egui points) the 3D scene should be drawn into.
     pub(crate) viewport_rect: egui::Rect,
+    /// Camera matrix of this frame, to place particles.
+    pub(crate) view_proj: ainsoft_core::glam::Mat4,
     pub(crate) ui_rects: Vec<egui::Rect>,
     locked_zoom: Option<f32>,
     pub(crate) show_explorer: bool,
@@ -274,6 +276,7 @@ impl Default for EditorState {
             rotation_cache: None,
             save_requested: false,
             viewport_rect: egui::Rect::NOTHING,
+            view_proj: ainsoft_core::glam::Mat4::IDENTITY,
             ui_rects: Vec::new(),
             locked_zoom: None,
             show_explorer: true,
@@ -415,6 +418,7 @@ impl EditorState {
         if let Some(world) = self.physics.as_mut() {
             let steps = world.advance(dt);
             let dt = steps as f32 * crate::physics::STEP;
+            world.hud.advance(dt);
             let collisions = world.take_collisions();
             if let (Some(runner), Some(program)) =
                 (self.script_runner.as_mut(), &self.script_program)
@@ -465,6 +469,11 @@ impl EditorState {
     /// A key press during Play runs its `on key <name>:` block.
     pub(crate) fn key_object(&mut self, key: &str) {
         self.fire(ainsoft_script::Event::Key(key.to_string()));
+    }
+
+    /// A tap on a script button during Play runs `on button <id>:`.
+    pub(crate) fn press_button(&mut self, id: &str) {
+        self.fire(ainsoft_script::Event::Button(id.to_string()));
     }
 
     /// A tap on an object during Play runs its `on tap <name>:` block.
