@@ -106,7 +106,7 @@ pub(crate) fn infer(
             Lib::Replace | Lib::Type => Type::Text,
             Lib::Split | Lib::Shuffle | Lib::Sort | Lib::Insert => Type::List,
             Lib::Chance | Lib::StartsWith | Lib::EndsWith => Type::Bool,
-            Lib::Exists | Lib::MoveTo | Lib::MoveToward => Type::Bool,
+            Lib::Exists | Lib::Grounded | Lib::MoveTo | Lib::MoveToward => Type::Bool,
             Lib::Count | Lib::Average | Lib::Wrap | Lib::Remap => Type::Number,
             Lib::Smooth | Lib::Speed => Type::Number,
             Lib::Values => Type::List,
