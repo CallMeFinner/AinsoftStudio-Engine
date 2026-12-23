@@ -436,6 +436,7 @@ impl ApplicationHandler for App {
     }
 
     fn suspended(&mut self, _event_loop: &ActiveEventLoop) {
+        crate::audio::stop();
         // A backgrounded app can be killed at any time.
         self.editor.autosave();
         // Android is taking the window; drop the GPU surface so the
