@@ -34,6 +34,43 @@ pub enum Event {
     Tap(String),
     Collide(String),
     Key(String),
+    /// A tap on a button made with `ui_button()`.
+    Button(String),
+}
+
+/// Something to show on screen. Positions are percent of the viewport.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Effect {
+    Burst {
+        at: glam::Vec3,
+        color: String,
+        count: u32,
+    },
+    Text {
+        id: String,
+        text: String,
+        x: f32,
+        y: f32,
+    },
+    Button {
+        id: String,
+        label: String,
+        x: f32,
+        y: f32,
+    },
+    Bar {
+        id: String,
+        fraction: f32,
+        x: f32,
+        y: f32,
+    },
+    Hide(String),
+    /// A short synthesized tone sliding from `from` to `to` hertz.
+    Sound {
+        from: f32,
+        to: f32,
+        seconds: f32,
+    },
 }
 
 /// One compiled event handler.
@@ -176,6 +213,8 @@ pub trait ScriptHost {
     /// Where the object is now, for `x()`, `y()`, `z()` and `distance()`.
     fn position(&self, name: &str) -> Option<glam::Vec3>;
     fn say(&mut self, text: &str);
+    /// Particles and UI. Hosts without a screen ignore them.
+    fn effect(&mut self, _effect: Effect) {}
 }
 
 /// Runs one block to the end with instant waits (preview/tests).
@@ -667,5 +706,67 @@ mod language_tests {
         ] {
             let _ = parse(&start(junk));
         }
+    }
+}
+
+#[cfg(test)]
+mod effect_tests {
+    use super::*;
+
+    struct Screen(Vec<Effect>);
+    impl ScriptHost for Screen {
+        fn object_names(&self) -> Vec<String> {
+            Vec::new()
+        }
+        fn move_object(&mut self, _: &str, _: glam::Vec3) -> bool {
+            false
+        }
+        fn rotate_object(&mut self, _: &str, _: glam::Quat) -> bool {
+            false
+        }
+        fn jump_object(&mut self, _: &str, _: f32) -> bool {
+            false
+        }
+        fn push_object(&mut self, _: &str, _: glam::Vec3) -> bool {
+            false
+        }
+        fn position(&self, _: &str) -> Option<glam::Vec3> {
+            Some(glam::Vec3::ONE)
+        }
+        fn say(&mut self, _: &str) {}
+        fn effect(&mut self, effect: Effect) {
+            self.0.push(effect);
+        }
+    }
+
+    #[test]
+    fn sounds_reach_the_host_and_bad_names_fail() {
+        let program = parse("on start:\n    beep(9, 60)\n    sound(\"boom\")\n").unwrap();
+        let mut screen = Screen(Vec::new());
+        let error = Runner::new(&program).tick(0.0, &mut screen).unwrap_err();
+        assert_eq!(error.line, 3);
+        assert_eq!(
+            screen.0,
+            [Effect::Sound {
+                from: 50.0,
+                to: 50.0,
+                seconds: 2.0
+            }]
+        );
+    }
+
+    #[test]
+    fn ui_and_particles_reach_the_host() {
+        let program = parse(
+            "on start:\n    ui_bar(\"HP\", 5, 10, 3, 4)\non button Go:\n    burst(\"cube\", \"gold\", 999)\n",
+        )
+        .unwrap();
+        let mut screen = Screen(Vec::new());
+        let mut runner = Runner::new(&program);
+        runner.tick(0.0, &mut screen).unwrap();
+        assert!(runner.spawn(&program, &Event::Button("go".into())));
+        runner.tick(0.0, &mut screen).unwrap();
+        assert!(matches!(screen.0[0], Effect::Bar { fraction, .. } if fraction == 0.5));
+        assert!(matches!(screen.0[1], Effect::Burst { count: 200, .. }));
     }
 }
