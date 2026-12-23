@@ -56,6 +56,8 @@ fn safe_rotation(q: glam::Quat) -> glam::Quat {
     }
 }
 
+/// How far a node's collider reaches below its center. Keep in step with
+/// the shapes built in `from_scene`.
 fn half_extent_y(kind: NodeKind, scale: glam::Vec3, rotation: glam::Quat) -> f32 {
     let ax = rotation * glam::Vec3::X;
     let ay = rotation * glam::Vec3::Y;
@@ -72,10 +74,18 @@ fn half_extent_y(kind: NodeKind, scale: glam::Vec3, rotation: glam::Quat) -> f32
             let c = ay.y.abs().min(1.0);
             half_h * c + radius * (1.0 - c * c).sqrt()
         }
-        NodeKind::Plane => 0.02 * scale.y,
-        NodeKind::Cone => 0.5 * scale.y,
-        NodeKind::Capsule => 0.65 * scale.y,
-        NodeKind::Torus => 0.16 * scale.y,
+        NodeKind::Plane => {
+            ax.y.abs() * 0.5 * scale.x + ay.y.abs() * 0.02 + az.y.abs() * 0.5 * scale.z
+        }
+        NodeKind::Cone => {
+            // Either the apex or the rim of the base is lowest.
+            let c = ay.y.clamp(-1.0, 1.0);
+            let apex = 0.5 * scale.y * c;
+            let rim = apex + 0.4 * scale.x * (1.0 - c * c).sqrt();
+            rim.max(-apex)
+        }
+        NodeKind::Capsule => 0.3 * scale.y * ay.y.abs() + 0.35 * scale.x,
+        NodeKind::Torus => 0.32 * (scale.x * ax.y).hypot(scale.z * az.y) + 0.16 * scale.x,
         NodeKind::Ground | NodeKind::Group => 0.0,
     }
 }
@@ -120,8 +130,8 @@ pub struct PhysicsWorld {
 }
 
 impl PhysicsWorld {
-    /// Ground is a static slab (top at node Y); other root nodes get
-    /// colliders matching their mesh. Parented nodes have no body yet.
+    /// Ground is a static slab (top at node Y); every other visible node,
+    /// parented or not, gets a collider matching its mesh. Groups have none.
     pub fn from_scene(scene: &Scene) -> Self {
         let mut world = Self {
             pipeline: PhysicsPipeline::new(),
@@ -477,6 +487,64 @@ mod tests {
         }
         assert_eq!(hits.iter().filter(|n| *n == "Box").count(), 1, "{hits:?}");
         assert_eq!(hits.iter().filter(|n| *n == "Cube").count(), 1, "{hits:?}");
+    }
+
+    #[test]
+    fn rotated_shapes_start_on_top_of_the_ground() {
+        use std::f32::consts::FRAC_PI_2;
+        let cases = [
+            // A wide cone on its side reaches down by its base radius.
+            (
+                NodeKind::Cone,
+                Quat::from_rotation_z(FRAC_PI_2),
+                Vec3::new(10.0, 1.0, 10.0),
+                4.0,
+            ),
+            // A torus stood on edge reaches down by ring plus tube.
+            (
+                NodeKind::Torus,
+                Quat::from_rotation_x(FRAC_PI_2),
+                Vec3::splat(2.0),
+                0.96,
+            ),
+            (
+                NodeKind::Capsule,
+                Quat::from_rotation_z(FRAC_PI_2),
+                Vec3::splat(2.0),
+                0.7,
+            ),
+        ];
+        for (kind, rotation, scale, height) in cases {
+            let mut scene = Scene::new("Test");
+            scene.add_node_kind("Ground", NodeKind::Ground, None, Transform::default());
+            let transform = Transform {
+                position: Vec3::ZERO,
+                rotation,
+                scale,
+            };
+            let id = scene.add_node_kind("Shape", kind, None, transform);
+            let world = PhysicsWorld::from_scene(&scene);
+            let y = world.transform(id).expect("body").position.y;
+            assert!((y - height).abs() < 0.01, "{kind:?}: {y} != {height}");
+        }
+    }
+
+    #[test]
+    fn a_parented_node_is_simulated() {
+        let (mut scene, parent) =
+            scene_with_cube(Transform::from_position(Vec3::new(0.0, 0.5, 0.0)));
+        let child = scene.add_node_kind(
+            "Child",
+            NodeKind::Cube,
+            Some(parent),
+            Transform::from_position(Vec3::new(3.0, 3.0, 0.0)),
+        );
+        let mut world = PhysicsWorld::from_scene(&scene);
+        for _ in 0..120 {
+            world.step();
+        }
+        let y = world.transform(child).expect("body").position.y;
+        assert!((y - 0.5).abs() < 0.05, "{y}");
     }
 
     /// Gate 1: what goes in is what comes out before any step, with
