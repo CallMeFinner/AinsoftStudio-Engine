@@ -606,6 +606,20 @@ mod tests {
     }
 
     #[test]
+    fn per_node_self_commands() {
+        let source = concat!(
+            "node cube:\n",
+            "    on start:\n",
+            "        self.move(up, 2)\n",
+            "        self.glide(up, 1, 1, out)\n",
+            "        say {y(\"cube\")}\n",
+            "    on tap:\n",
+            "        say tapped\n",
+        );
+        assert_eq!(said(source), ["3.5"]);
+    }
+
+    #[test]
     #[ignore]
     fn benchmark_loop() {
         let start = std::time::Instant::now();
