@@ -90,6 +90,7 @@ fn console(ui: &mut egui::Ui, st: &mut EditorState, c: &mut Console, now: f64) {
         ui.selectable_value(&mut c.tab, 0, "Console");
         let label = format!("Problems ({})", usize::from(problem.is_some()));
         ui.selectable_value(&mut c.tab, 1, label);
+        ui.selectable_value(&mut c.tab, 2, "Variables");
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui.button("Clear").clicked() {
                 c.log.clear();
@@ -117,6 +118,16 @@ fn console(ui: &mut egui::Ui, st: &mut EditorState, c: &mut Console, now: f64) {
             let mono = |s: String, color: Color32| {
                 RichText::new(s).font(FontId::monospace(13.0)).color(color)
             };
+            if c.tab == 2 {
+                let vars = st.debug_variables();
+                if vars.is_empty() {
+                    ui.label(mono("No variables yet, press Play".into(), theme::MUTED));
+                }
+                for (name, value) in vars {
+                    ui.label(mono(format!("{name} = {value}"), theme::TEXT_SOFT));
+                }
+                return;
+            }
             if c.tab == 1 {
                 match &problem {
                     Some(p) => ui.label(mono(p.clone(), RED)),
