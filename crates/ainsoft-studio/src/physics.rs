@@ -369,6 +369,12 @@ impl ainsoft_script::ScriptHost for PhysicsWorld {
         }
     }
 
+    fn position(&self, name: &str) -> Option<glam::Vec3> {
+        let id = self.names.get(&name.to_ascii_lowercase())?;
+        let body = self.bodies.get(self.tracked.get(id)?.handle)?;
+        Some(from_phys_vec(body.position().translation))
+    }
+
     fn move_object(&mut self, name: &str, delta: glam::Vec3) -> bool {
         let Some(&id) = self.names.get(&name.to_ascii_lowercase()) else {
             return false;
