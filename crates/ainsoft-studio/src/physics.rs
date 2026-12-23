@@ -513,6 +513,9 @@ impl ainsoft_script::ScriptHost for PhysicsWorld {
     fn load_data(&self, key: &str) -> Option<String> {
         self.saved_data.get(key).cloned()
     }
+    fn delete_data(&mut self, key: &str) {
+        self.saved_data.remove(key);
+    }
 }
 
 #[cfg(test)]
