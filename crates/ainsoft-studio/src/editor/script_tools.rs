@@ -103,6 +103,40 @@ const WORDS: [&str; 73] = [
     "set_velocity(",
 ];
 
+/// Reindents by block depth and trims trailing space. Text inside
+/// quotes is never touched.
+pub(crate) fn format_script(source: &str) -> String {
+    let mut depth = 0usize;
+    let mut out: Vec<String> = Vec::new();
+    for raw in source.lines() {
+        let text = raw.trim();
+        if text.is_empty() {
+            if out.last().is_some_and(|l: &String| !l.is_empty()) {
+                out.push(String::new());
+            }
+            continue;
+        }
+        let lower = text.to_ascii_lowercase();
+        let dedent =
+            lower.starts_with("else") || lower.starts_with("elif") || lower.starts_with("case ");
+        let level = if dedent {
+            depth.saturating_sub(1)
+        } else {
+            depth
+        };
+        out.push(format!("{}{text}", INDENT.repeat(level)));
+        if text.ends_with(':') && !text.starts_with('#') {
+            depth = level + 1;
+        } else if dedent {
+            depth = level;
+        }
+    }
+    while out.last().is_some_and(|l| l.is_empty()) {
+        out.pop();
+    }
+    out.join("\n") + "\n"
+}
+
 fn byte(text: &str, chars: usize) -> usize {
     text.char_indices()
         .nth(chars)
@@ -259,6 +293,16 @@ mod tests {
         assert_eq!(found, ["Cube"]);
         assert_eq!(insert(&mut text, 2, 2, &found[0]), 4);
         assert_eq!(text, "Cube");
+    }
+
+    #[test]
+    fn format_reindents_blocks() {
+        let messy =
+            "on start:\n  score=0\n      if score>5:\n  say win\n  else:\n     say again  \n\n\n";
+        assert_eq!(
+            format_script(messy),
+            "on start:\n    score=0\n    if score>5:\n        say win\n    else:\n        say again\n"
+        );
     }
 
     #[test]
