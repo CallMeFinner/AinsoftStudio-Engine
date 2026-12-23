@@ -482,6 +482,15 @@ mod tests {
     }
 
     #[test]
+    #[ignore]
+    fn benchmark_loop() {
+        let start = std::time::Instant::now();
+        let out = said("on start:\n    n = 0\n    repeat 1000:\n        n += 1\n    say {n}\n");
+        assert_eq!(out, ["1000"]);
+        eprintln!("benchmark {:?}", start.elapsed());
+    }
+
+    #[test]
     fn wait_until_resumes_when_true() {
         let source = concat!(
             "on start:\n",
