@@ -2,7 +2,7 @@
 
 use egui::{vec2, Color32, FontId, RichText, ScrollArea, TextEdit};
 
-use super::{theme, EditorState};
+use super::{script_tools, theme, EditorState};
 
 const RED: Color32 = Color32::from_rgb(240, 82, 107);
 
@@ -47,7 +47,7 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
             }
 
             let console_height = if st.show_console { 174.0 } else { 0.0 };
-            let height = (ui.available_height() - console_height - 165.0).max(120.0);
+            let height = (ui.available_height() - console_height - 205.0).max(120.0);
             card().show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("</>").color(theme::ACCENT).strong());
@@ -191,6 +191,7 @@ fn editor(ui: &mut egui::Ui, st: &mut EditorState, height: f32) {
     let bad_line = problem.as_ref().map(|e| e.line);
     let font = FontId::monospace(CODE_SIZE);
     let mut position = (1, 1);
+    let mut cursor_at = None;
     ScrollArea::both()
         .id_salt("code")
         .max_height(height)
@@ -219,6 +220,7 @@ fn editor(ui: &mut egui::Ui, st: &mut EditorState, height: f32) {
                     .show(ui);
                 let focused = output.response.has_focus();
                 let cursor = output.cursor_range.map(|r| r.primary.index.0);
+                cursor_at = cursor;
                 if let Some(at) = cursor {
                     let head: String = st.scene.script.chars().take(at).collect();
                     let line = head.matches('\n').count() + 1;
@@ -298,6 +300,34 @@ fn editor(ui: &mut egui::Ui, st: &mut EditorState, height: f32) {
                 }
             });
         });
+    if editing {
+        if let Some(at) = cursor_at {
+            let typed = script_tools::prefix(&st.scene.script, at).to_string();
+            let objects: Vec<String> = st.scene.nodes().iter().map(|n| n.name.clone()).collect();
+            let found = script_tools::completions(&typed, &objects);
+            if !found.is_empty() {
+                ui.horizontal(|ui| {
+                    for word in found {
+                        if ui.button(&word).clicked() {
+                            let next = script_tools::insert(
+                                &mut st.scene.script,
+                                at,
+                                typed.chars().count(),
+                                &word,
+                            );
+                            if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), id) {
+                                let end = egui::text::CCursor::new(next);
+                                state
+                                    .cursor
+                                    .set_char_range(Some(egui::text::CCursorRange::one(end)));
+                                state.store(ui.ctx(), id);
+                            }
+                        }
+                    }
+                });
+            }
+        }
+    }
     ui.separator();
     ui.horizontal(|ui| {
         match &problem {
