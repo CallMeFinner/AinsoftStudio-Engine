@@ -255,6 +255,21 @@ mod tests {
     }
 
     #[test]
+    fn new_builtins_complete() {
+        for (typed, want) in [
+            ("gro", "grounded("),
+            ("sav", "save("),
+            ("loa", "load("),
+            ("deb", "debug("),
+        ] {
+            assert!(
+                completions(typed, &[]).contains(&want.to_string()),
+                "{typed}"
+            );
+        }
+    }
+
+    #[test]
     fn snippets_parse_and_never_split_a_line() {
         for (name, code) in SNIPPETS {
             let mut text = "on start:\n    score = 0".to_string();
