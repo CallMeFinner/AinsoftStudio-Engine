@@ -21,6 +21,10 @@ const FRAME_BUDGET: u32 = 10_000;
 /// Instructions one block may run in a preview, so it always ends.
 const PREVIEW_BUDGET: u32 = 100_000;
 const MAX_CALL_DEPTH: usize = 64;
+/// Most messages waiting to be delivered at the end of one frame.
+const MAX_MESSAGES: usize = 64;
+/// Messages a preview delivers, so two blocks cannot ping-pong forever.
+const PREVIEW_MESSAGES: u32 = 1_000;
 /// Most values waiting on one block's stack.
 const MAX_STACK: usize = 1_000;
 
@@ -45,6 +49,7 @@ pub(crate) enum Binary {
     Le,
     Gt,
     Ge,
+    In,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -78,6 +83,7 @@ pub(crate) enum Builtin {
     UiHide,
     Sound,
     Beep,
+    Send,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -122,6 +128,12 @@ pub(crate) enum Op {
     Spin(String, Axis),
     JumpObject(String),
     PushObject(String, Direction),
+    /// Stack holds the distance and the seconds.
+    Glide(String, Direction),
+    /// Pops this many values; pushes whether the one below equals any.
+    Case(usize),
+    /// Ends this block.
+    Stop,
 }
 
 struct Frame {
@@ -139,6 +151,15 @@ struct Thread {
     wait_left: f32,
     from_event: bool,
     ran: u32,
+    glide: Option<Glide>,
+}
+
+/// A movement spread over several frames.
+struct Glide {
+    object: String,
+    left: glam::Vec3,
+    seconds: f32,
+    line: usize,
 }
 
 /// State every block of one Play session shares.
@@ -150,6 +171,8 @@ struct Shared {
     seed: u64,
     /// Seconds of Play time so far, for `time()`.
     clock: f64,
+    /// Messages sent during this frame, with their data.
+    outbox: Vec<(String, Value)>,
 }
 
 /// Resumable runner for one Play session: `wait` yields across frames
@@ -158,6 +181,9 @@ struct Shared {
 pub struct Runner {
     threads: Vec<Thread>,
     shared: Shared,
+    /// The `on message` blocks.
+    listeners: Vec<Block>,
+    delivered: u32,
     /// An event handler was refused since the last `take_dropped`.
     dropped: bool,
 }
@@ -193,7 +219,15 @@ impl Runner {
                 preview: false,
                 seed: seed | 1,
                 clock: 0.0,
+                outbox: Vec::new(),
             },
+            listeners: program
+                .blocks
+                .iter()
+                .filter(|b| matches!(b.event, Event::Message(_)) && !b.code.is_empty())
+                .cloned()
+                .collect(),
+            delivered: 0,
             dropped: false,
         }
     }
@@ -210,7 +244,8 @@ impl Runner {
             (Event::Tap(a), Event::Tap(b))
             | (Event::Collide(a), Event::Collide(b))
             | (Event::Key(a), Event::Key(b))
-            | (Event::Button(a), Event::Button(b)) => a.eq_ignore_ascii_case(b),
+            | (Event::Button(a), Event::Button(b))
+            | (Event::Message(a), Event::Message(b)) => a.eq_ignore_ascii_case(b),
             _ => false,
         };
         let mut running = self.threads.iter().filter(|t| t.from_event).count();
@@ -248,7 +283,35 @@ impl Runner {
                     false
                 }
             });
+        self.deliver();
         first_error.map_or(Ok(()), Err)
+    }
+
+    /// Starts the listeners of every message sent this frame. They run
+    /// from the next frame, with the sent value in `data`.
+    fn deliver(&mut self) {
+        for (name, data) in std::mem::take(&mut self.shared.outbox) {
+            if self.shared.preview {
+                if self.delivered >= PREVIEW_MESSAGES {
+                    break;
+                }
+                self.delivered += 1;
+            }
+            let mut running = self.threads.iter().filter(|t| t.from_event).count();
+            for block in &self.listeners {
+                if !matches!(&block.event, Event::Message(n) if *n == name) {
+                    continue;
+                }
+                if running >= MAX_EVENT_THREADS {
+                    self.dropped = true;
+                    break;
+                }
+                let mut thread = Thread::new(block.code.clone(), true);
+                thread.frames[0].locals.insert("data".into(), data.clone());
+                self.threads.push(thread);
+                running += 1;
+            }
+        }
     }
 
     /// Runs to the end with instant waits and returns the time waited.
@@ -264,7 +327,10 @@ impl Runner {
                 .threads
                 .iter()
                 .filter(|t| !t.is_done())
-                .map(|t| t.wait_left.max(0.0))
+                .map(|t| match &t.glide {
+                    Some(glide) => glide.seconds,
+                    None => t.wait_left.max(0.0),
+                })
                 .fold(f32::MAX, f32::min);
             waited += step;
             self.tick(step, host)?;
@@ -287,11 +353,12 @@ impl Thread {
             wait_left: 0.0,
             from_event,
             ran: 0,
+            glide: None,
         }
     }
 
     fn is_done(&self) -> bool {
-        self.frames.is_empty() && self.wait_left <= 0.0
+        self.frames.is_empty() && self.wait_left <= 0.0 && self.glide.is_none()
     }
 
     fn pop(&mut self) -> Value {
@@ -315,7 +382,25 @@ impl Thread {
         host: &mut dyn ScriptHost,
     ) -> Result<(), ScriptError> {
         let mut leftover = 0.0;
-        if self.wait_left > 0.0 {
+        if let Some(glide) = &mut self.glide {
+            let step = dt.max(0.0).min(glide.seconds);
+            let done = glide.seconds - step <= 1e-6;
+            let part = if done {
+                glide.left
+            } else {
+                glide.left * (step / glide.seconds)
+            };
+            if !host.move_object(&glide.object, part) {
+                return Err(no_object(glide.line, &glide.object, host));
+            }
+            glide.left -= part;
+            glide.seconds -= step;
+            if !done {
+                return Ok(());
+            }
+            leftover = dt.max(0.0) - step;
+            self.glide = None;
+        } else if self.wait_left > 0.0 {
             self.wait_left -= dt.max(0.0);
             if self.wait_left > 0.0 {
                 return Ok(());
@@ -473,6 +558,16 @@ impl Thread {
                         function: true,
                     });
                 }
+                Op::Builtin(Builtin::Send, count) => {
+                    let mut args = self.pop_many(count).into_iter();
+                    let name = args.next().map(|v| v.to_string()).unwrap_or_default();
+                    let data = args.next().unwrap_or(Value::Bool(false));
+                    if shared.outbox.len() >= MAX_MESSAGES {
+                        return Err(err(line, "too many messages at once"));
+                    }
+                    shared.outbox.push((name.to_ascii_lowercase(), data));
+                    self.stack.push(Value::Bool(false));
+                }
                 Op::Builtin(builtin, count) => {
                     let args = self.pop_many(count);
                     let value = call_builtin(builtin, &args, &mut shared.seed, &mut *host, line)?;
@@ -558,6 +653,40 @@ impl Thread {
                     let seconds = self.number(line)? as f32;
                     self.wait_left = (seconds.max(0.0) - leftover).max(0.0);
                     return Ok(());
+                }
+                Op::Case(count) => {
+                    let options = self.pop_many(count);
+                    let found = self
+                        .stack
+                        .last()
+                        .is_some_and(|value| options.iter().any(|o| o.same(value)));
+                    self.stack.push(Value::Bool(found));
+                }
+                Op::Stop => {
+                    self.frames.clear();
+                    self.stack.clear();
+                }
+                Op::Glide(object, direction) => {
+                    let seconds = self.number(line)? as f32;
+                    let left = direction.vector() * self.number(line)? as f32;
+                    // An instant glide is a move; this also checks the name.
+                    let now = if seconds > 0.0 {
+                        glam::Vec3::ZERO
+                    } else {
+                        left
+                    };
+                    if !host.move_object(&object, now) {
+                        return Err(no_object(line, &object, host));
+                    }
+                    if seconds > 0.0 {
+                        self.glide = Some(Glide {
+                            object,
+                            left,
+                            seconds,
+                            line,
+                        });
+                        return Ok(());
+                    }
                 }
                 Op::Say(count) => {
                     let text: String = self.pop_many(count).iter().map(Value::to_string).collect();
@@ -651,6 +780,7 @@ fn binary(op: Binary, a: Value, b: Value, line: usize) -> Result<Value, ScriptEr
     match op {
         Eq => return Ok(Value::Bool(a.same(&b))),
         Ne => return Ok(Value::Bool(!a.same(&b))),
+        In => return contains(&b, &a, line).map(Value::Bool),
         Add if matches!(a, Value::Text(_)) || matches!(b, Value::Text(_)) => {
             let text = Value::Text(format!("{a}{b}"));
             check_size(&text, line)?;
@@ -669,8 +799,17 @@ fn binary(op: Binary, a: Value, b: Value, line: usize) -> Result<Value, ScriptEr
         Le => Ok(Value::Bool(a <= b)),
         Gt => Ok(Value::Bool(a > b)),
         Ge => Ok(Value::Bool(a >= b)),
-        Eq | Ne => unreachable!(),
+        Eq | Ne | In => unreachable!(),
     }
+}
+
+fn contains(whole: &Value, item: &Value, line: usize) -> Result<bool, ScriptError> {
+    Ok(match whole {
+        Value::List(items) => items.iter().any(|i| i.same(item)),
+        Value::Map(map) => map.contains_key(&item.to_string()),
+        Value::Text(text) => text.contains(&item.to_string()),
+        _ => return Err(err(line, "'in' and has() need a list, map or text")),
+    })
 }
 
 fn call_builtin(
@@ -816,14 +955,7 @@ fn call_builtin(
             items.push(args[1].clone());
             return Ok(Value::List(items));
         }
-        Has => {
-            return Ok(Value::Bool(match &args[0] {
-                Value::List(items) => items.iter().any(|item| item.same(&args[1])),
-                Value::Map(map) => map.contains_key(&args[1].to_string()),
-                Value::Text(text) => text.contains(&args[1].to_string()),
-                _ => return Err(err(line, "has() needs a list, map or text")),
-            }))
-        }
+        Has => return contains(&args[0], &args[1], line).map(Value::Bool),
         Remove => {
             return match &args[0] {
                 Value::List(items) => {
@@ -851,7 +983,9 @@ fn call_builtin(
         Y => f64::from(at(0)?.y),
         Z => f64::from(at(0)?.z),
         Distance => f64::from(at(0)?.distance(at(1)?)),
-        Burst | UiText | UiButton | UiBar | UiHide | Sound | Beep => unreachable!("handled above"),
+        Burst | UiText | UiButton | UiBar | UiHide | Sound | Beep | Send => {
+            unreachable!("handled above")
+        }
     };
     finite(value, line)
 }
