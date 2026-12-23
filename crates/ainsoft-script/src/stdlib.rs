@@ -1,0 +1,331 @@
+//! Extra AE built-ins: more math, text, lists, random and objects.
+
+use ainsoft_core::glam;
+
+use super::{finite, no_object, number, position_in};
+use crate::value::{Value, MAX_SIZE};
+use crate::{err, ScriptError, ScriptHost};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Lib {
+    Clamp,
+    Lerp,
+    Sign,
+    Pow,
+    Tan,
+    Atan2,
+    RandInt,
+    Chance,
+    Pick,
+    Shuffle,
+    Sum,
+    Sort,
+    Reverse,
+    Insert,
+    IndexOf,
+    Slice,
+    Upper,
+    Lower,
+    Trim,
+    Split,
+    Join,
+    Replace,
+    StartsWith,
+    EndsWith,
+    Type,
+    Time,
+    Exists,
+    MoveTo,
+    MoveToward,
+}
+
+/// The built-in called `name` and how many values it takes.
+pub(crate) fn lookup(name: &str) -> Option<(Lib, usize)> {
+    use Lib::*;
+    Some(match name {
+        "clamp" => (Clamp, 3),
+        "lerp" => (Lerp, 3),
+        "sign" => (Sign, 1),
+        "pow" => (Pow, 2),
+        "tan" => (Tan, 1),
+        "atan2" => (Atan2, 2),
+        "randint" => (RandInt, 2),
+        "chance" => (Chance, 1),
+        "pick" => (Pick, 1),
+        "shuffle" => (Shuffle, 1),
+        "sum" => (Sum, 1),
+        "sort" => (Sort, 1),
+        "reverse" => (Reverse, 1),
+        "insert" => (Insert, 3),
+        "index_of" => (IndexOf, 2),
+        "slice" => (Slice, 3),
+        "upper" => (Upper, 1),
+        "lower" => (Lower, 1),
+        "trim" => (Trim, 1),
+        "split" => (Split, 2),
+        "join" => (Join, 2),
+        "replace" => (Replace, 3),
+        "starts_with" => (StartsWith, 2),
+        "ends_with" => (EndsWith, 2),
+        "type" => (Type, 1),
+        "time" => (Time, 0),
+        "exists" => (Exists, 1),
+        "move_to" => (MoveTo, 4),
+        "move_toward" => (MoveToward, 3),
+        _ => return None,
+    })
+}
+
+/// A random number from 0 up to, not including, 1 (xorshift64).
+fn unit(seed: &mut u64) -> f64 {
+    *seed ^= *seed << 13;
+    *seed ^= *seed >> 7;
+    *seed ^= *seed << 17;
+    (*seed >> 11) as f64 / (1u64 << 53) as f64
+}
+
+fn list(value: &Value, line: usize) -> Result<&[Value], ScriptError> {
+    match value {
+        Value::List(items) => Ok(items),
+        other => Err(err(line, format!("'{other}' is not a list"))),
+    }
+}
+
+/// Sorts a list that is all numbers or all text.
+fn sorted(value: &Value, line: usize) -> Result<Value, ScriptError> {
+    let mut items = list(value, line)?.to_vec();
+    if items.iter().all(|i| matches!(i, Value::Number(_))) {
+        items.sort_by(|a, b| match (a, b) {
+            (Value::Number(a), Value::Number(b)) => a.total_cmp(b),
+            _ => std::cmp::Ordering::Equal,
+        });
+    } else if items.iter().all(|i| matches!(i, Value::Text(_))) {
+        items.sort_by_key(Value::to_string);
+    } else {
+        return Err(err(line, "sort() needs all numbers or all text"));
+    }
+    Ok(Value::List(items))
+}
+
+fn too_big(line: usize) -> ScriptError {
+    err(line, "list or text is too big")
+}
+
+pub(super) fn call(
+    function: Lib,
+    args: &[Value],
+    seed: &mut u64,
+    clock: f64,
+    host: &mut dyn ScriptHost,
+    line: usize,
+) -> Result<Value, ScriptError> {
+    use Lib::*;
+    let n = |i: usize| number(&args[i], line);
+    let text = |i: usize| args[i].to_string();
+    let value = match function {
+        Clamp => {
+            let (a, b) = (n(1)?, n(2)?);
+            finite(n(0)?.clamp(a.min(b), a.max(b)), line)?
+        }
+        Lerp => {
+            let (a, b) = (n(0)?, n(1)?);
+            finite(a + (b - a) * n(2)?, line)?
+        }
+        Sign => {
+            let v = n(0)?;
+            Value::Number(if v == 0.0 { 0.0 } else { v.signum() })
+        }
+        Pow => finite(n(0)?.powf(n(1)?), line)?,
+        Tan => finite(n(0)?.to_radians().tan(), line)?,
+        Atan2 => finite(n(0)?.atan2(n(1)?).to_degrees(), line)?,
+        RandInt => {
+            let (low, high) = (n(0)?.ceil(), n(1)?.floor());
+            if high < low {
+                return Err(err(line, "randint() needs low <= high"));
+            }
+            finite(low + (unit(seed) * (high - low + 1.0)).floor(), line)?
+        }
+        Chance => Value::Bool(unit(seed) * 100.0 < n(0)?),
+        Pick => {
+            let items = list(&args[0], line)?;
+            if items.is_empty() {
+                return Err(err(line, "pick() needs a list with items"));
+            }
+            let at = (unit(seed) * items.len() as f64) as usize;
+            items[at.min(items.len() - 1)].clone()
+        }
+        Shuffle => {
+            let mut items = list(&args[0], line)?.to_vec();
+            for i in (1..items.len()).rev() {
+                let j = (unit(seed) * (i + 1) as f64) as usize;
+                items.swap(i, j.min(i));
+            }
+            Value::List(items)
+        }
+        Sum => {
+            let mut total = 0.0;
+            for item in list(&args[0], line)? {
+                total += number(item, line)?;
+            }
+            finite(total, line)?
+        }
+        Sort => sorted(&args[0], line)?,
+        Reverse => match &args[0] {
+            Value::Text(t) => Value::Text(t.chars().rev().collect()),
+            other => Value::List(list(other, line)?.iter().rev().cloned().collect()),
+        },
+        Insert => {
+            let mut items = list(&args[0], line)?.to_vec();
+            let at = position_in(&args[1], items.len() + 1, line)?;
+            items.insert(at, args[2].clone());
+            Value::List(items)
+        }
+        IndexOf => {
+            let found = match &args[0] {
+                Value::Text(t) => t.find(&text(1)).map(|at| t[..at].chars().count()),
+                other => list(other, line)?.iter().position(|i| i.same(&args[1])),
+            };
+            Value::Number(found.map_or(-1.0, |at| at as f64))
+        }
+        Slice => {
+            // Items from `from` up to, not including, `to`.
+            let from = n(1)?.max(0.0) as usize;
+            let count = (n(2)?.max(0.0) as usize).saturating_sub(from);
+            match &args[0] {
+                Value::Text(t) => Value::Text(t.chars().skip(from).take(count).collect()),
+                other => {
+                    let items = list(other, line)?.iter().skip(from).take(count);
+                    Value::List(items.cloned().collect())
+                }
+            }
+        }
+        Upper => Value::Text(text(0).to_uppercase()),
+        Lower => Value::Text(text(0).to_lowercase()),
+        Trim => Value::Text(text(0).trim().to_string()),
+        Split => {
+            let (whole, mark) = (text(0), text(1));
+            let parts: Vec<Value> = if mark.is_empty() {
+                whole.chars().map(|c| Value::Text(c.to_string())).collect()
+            } else {
+                let parts = whole.split(mark.as_str());
+                parts.map(|p| Value::Text(p.to_string())).collect()
+            };
+            Value::List(parts)
+        }
+        Join => {
+            let items = list(&args[0], line)?;
+            let mark = text(1);
+            // Checked first so a long separator cannot eat the memory.
+            if mark.len().saturating_mul(items.len()) > MAX_SIZE {
+                return Err(too_big(line));
+            }
+            let parts: Vec<String> = items.iter().map(Value::to_string).collect();
+            Value::Text(parts.join(&mark))
+        }
+        Replace => {
+            let (whole, old, new) = (text(0), text(1), text(2));
+            if old.is_empty() {
+                return Err(err(line, "replace() needs text to look for"));
+            }
+            let found = whole.matches(old.as_str()).count();
+            if new.len().saturating_mul(found) > MAX_SIZE {
+                return Err(too_big(line));
+            }
+            Value::Text(whole.replace(&old, &new))
+        }
+        StartsWith => Value::Bool(text(0).starts_with(&text(1))),
+        EndsWith => Value::Bool(text(0).ends_with(&text(1))),
+        Type => {
+            let kind = match &args[0] {
+                Value::Number(_) => "number",
+                Value::Text(_) => "text",
+                Value::Bool(_) => "bool",
+                Value::List(_) => "list",
+                Value::Map(_) => "map",
+            };
+            Value::Text(kind.to_string())
+        }
+        Time => finite(clock, line)?,
+        Exists => Value::Bool(host.position(&text(0)).is_some()),
+        MoveTo | MoveToward => {
+            let name = text(0);
+            let Some(from) = host.position(&name) else {
+                return Err(no_object(line, &name, &*host));
+            };
+            let (delta, arrived) = if function == MoveTo {
+                let to = glam::Vec3::new(n(1)? as f32, n(2)? as f32, n(3)? as f32);
+                (to - from, true)
+            } else {
+                let target = text(1);
+                let Some(to) = host.position(&target) else {
+                    return Err(no_object(line, &target, &*host));
+                };
+                let step = n(2)?.max(0.0) as f32;
+                let gap = to - from;
+                if gap.length() <= step {
+                    (gap, true)
+                } else {
+                    (gap.normalize() * step, false)
+                }
+            };
+            if !host.move_object(&name, delta) {
+                return Err(no_object(line, &name, &*host));
+            }
+            Value::Bool(arrived)
+        }
+    };
+    Ok(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{parse, Runner, SceneHost};
+    use ainsoft_core::Scene;
+
+    fn said(source: &str) -> Vec<String> {
+        let program = parse(source).expect("parses");
+        let mut scene = Scene::starter();
+        let mut host = SceneHost {
+            scene: &mut scene,
+            said: Vec::new(),
+        };
+        let mut runner = Runner::new(&program);
+        for _ in 0..120 {
+            runner.tick(1.0 / 60.0, &mut host).expect("runs");
+        }
+        host.said
+    }
+
+    #[test]
+    fn math_text_and_lists() {
+        let source = concat!(
+            "on start:\n",
+            "    say {clamp(15, 0, 10) + pow(2, 3) + sum([1, 2])}\n",
+            "    say {join(sort([3, 1, 2]), \"-\")}\n",
+            "    say {upper(\"ae\")}\n",
+            "    say {index_of([5, 6], 6)}\n",
+            "    say {type(split(\"a b\", \" \"))}\n",
+        );
+        assert_eq!(said(source), ["21", "1-2-3", "AE", "1", "list"]);
+    }
+
+    #[test]
+    fn move_to_places_an_object() {
+        let source = "on start:\n    move_to(\"cube\", 1, 2, 3)\n    say {y(\"cube\")}\n";
+        assert_eq!(said(source), ["2"]);
+    }
+
+    #[test]
+    fn wait_until_resumes_when_true() {
+        let source = concat!(
+            "on start:\n",
+            "    n = 0\n",
+            "    wait until n == 1\n",
+            "    say done\n",
+            "on start:\n",
+            "    wait 0.5\n",
+            "    n = 1\n",
+        );
+        assert_eq!(said(source), ["done"]);
+    }
+}
