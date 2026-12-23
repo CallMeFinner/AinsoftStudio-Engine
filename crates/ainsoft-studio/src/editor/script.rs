@@ -2,9 +2,160 @@
 
 use egui::{vec2, Color32, FontId, RichText, ScrollArea, TextEdit};
 
-use super::{theme, EditorState};
+use super::{script_tools as tools, theme, EditorState};
 
 const RED: Color32 = Color32::from_rgb(240, 82, 107);
+const SYMBOLS: [&str; 10] = [":", "\"", "(", ")", "=", "+", "-", "<", ">", "#"];
+
+/// A toolbar press, applied to the text at the cursor.
+enum Edit {
+    Insert(usize, String),
+    Block(&'static str),
+    Indent(bool),
+    Comment,
+}
+
+fn key(ui: &mut egui::Ui, label: &str) -> bool {
+    ui.add(egui::Button::new(label).min_size(vec2(36.0, 32.0)))
+        .clicked()
+}
+
+/// The code editor with its toolbar, key row and live error line.
+fn editor(ui: &mut egui::Ui, st: &mut EditorState, height: f32) {
+    let id = egui::Id::unique("ae_code");
+    let size_id = egui::Id::unique("ae_font_size");
+    let mut size: f32 = ui.data_mut(|d| d.get_temp(size_id)).unwrap_or(15.0);
+    let editing = st.is_editing();
+    let state = egui::text_edit::TextEditState::load(ui.ctx(), id);
+    let cursor = state
+        .and_then(|s| s.cursor.char_range())
+        .map_or(st.scene.script.chars().count(), |r| r.primary.index.0)
+        .min(st.scene.script.chars().count());
+    let objects: Vec<String> = st.scene.nodes().iter().map(|n| n.name.clone()).collect();
+    let word = tools::prefix(&st.scene.script, cursor).to_string();
+    let mut edit = None;
+
+    ui.add_enabled_ui(editing, |ui| {
+        ui.horizontal(|ui| {
+            ui.menu_button("+ Snippet", |ui| {
+                for (name, code) in tools::SNIPPETS {
+                    if ui.button(name).clicked() {
+                        edit = Some(Edit::Block(code));
+                        ui.close();
+                    }
+                }
+            });
+            if key(ui, "Comment") {
+                edit = Some(Edit::Comment);
+            }
+            if key(ui, "A-") {
+                size = (size - 1.0).max(12.0);
+            }
+            if key(ui, "A+") {
+                size = (size + 1.0).min(24.0);
+            }
+        });
+        ScrollArea::horizontal().id_salt("keys").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                // Suggestions come first so they are always in reach.
+                for found in tools::completions(&word, &objects) {
+                    let button = egui::Button::new(RichText::new(&found).color(theme::ACCENT));
+                    if ui.add(button.min_size(vec2(36.0, 32.0))).clicked() {
+                        edit = Some(Edit::Insert(word.chars().count(), found));
+                    }
+                }
+                if key(ui, "Tab") {
+                    edit = Some(Edit::Indent(false));
+                }
+                if key(ui, "Untab") {
+                    edit = Some(Edit::Indent(true));
+                }
+                for symbol in SYMBOLS {
+                    if key(ui, symbol) {
+                        edit = Some(Edit::Insert(0, symbol.to_string()));
+                    }
+                }
+            });
+        });
+    });
+    ui.data_mut(|d| d.insert_temp(size_id, size));
+
+    if let Some(edit) = edit {
+        let text = &mut st.scene.script;
+        let at = match edit {
+            Edit::Insert(back, add) => tools::insert(text, cursor, back, &add),
+            Edit::Block(code) => tools::insert_block(text, cursor, code),
+            Edit::Indent(out) => tools::indent_line(text, cursor, out),
+            Edit::Comment => tools::toggle_comment(text, cursor),
+        };
+        set_cursor(ui.ctx(), id, at);
+    }
+    ui.separator();
+
+    let problem = ainsoft_script::parse(&st.scene.script).err();
+    let bad_line = problem.as_ref().map(|e| e.line);
+    let font = FontId::monospace(size);
+    ScrollArea::both()
+        .id_salt("code")
+        .max_height(height)
+        .min_scrolled_height(height)
+        .auto_shrink(false)
+        .show(ui, |ui| {
+            ui.horizontal_top(|ui| {
+                let lines = st.scene.script.split('\n').count();
+                let mut numbers = egui::text::LayoutJob::default();
+                for n in 1..=lines {
+                    let color = if Some(n) == bad_line {
+                        RED
+                    } else {
+                        theme::MUTED
+                    };
+                    let end = if n < lines { "\n" } else { "" };
+                    numbers.append(
+                        &format!("{n:>3}{end}"),
+                        0.0,
+                        egui::TextFormat::simple(font.clone(), color),
+                    );
+                }
+                ui.label(numbers);
+                let before = st.scene.script.len();
+                // No wrapping, so line numbers stay beside their lines.
+                let output = TextEdit::multiline(&mut st.scene.script)
+                    .id(id)
+                    .font(font.clone())
+                    .frame(egui::Frame::NONE)
+                    .layouter(&mut |ui, text, _| {
+                        let job = highlight(text.as_str(), size, bad_line);
+                        ui.fonts_mut(|f| f.layout_job(job))
+                    })
+                    .desired_width(f32::INFINITY)
+                    .interactive(editing)
+                    .show(ui);
+                if st.scene.script.len() == before + 1 {
+                    if let Some(range) = output.cursor_range {
+                        let at = range.primary.index.0;
+                        let next = tools::auto_indent(&mut st.scene.script, at);
+                        if next != at {
+                            set_cursor(ui.ctx(), id, next);
+                        }
+                    }
+                }
+            });
+        });
+    if let Some(error) = problem {
+        ui.label(RichText::new(error.to_string()).color(RED).size(13.0));
+    }
+}
+
+fn set_cursor(ctx: &egui::Context, id: egui::Id, at: usize) {
+    let mut state = egui::text_edit::TextEditState::load(ctx, id).unwrap_or_default();
+    let cursor = egui::text::CCursor::new(at);
+    state
+        .cursor
+        .set_char_range(Some(egui::text::CCursorRange::one(cursor)));
+    state.store(ctx, id);
+    ctx.memory_mut(|m| m.request_focus(id));
+}
 
 #[derive(Clone, Default)]
 struct Console {
@@ -47,7 +198,7 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
             }
 
             let console_height = if st.show_console { 230.0 } else { 0.0 };
-            let height = (ui.available_height() - console_height - 90.0).max(120.0);
+            let height = (ui.available_height() - console_height - 190.0).max(120.0);
             card().show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("</>").color(theme::ACCENT).strong());
@@ -63,36 +214,7 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
                         }
                     });
                 });
-                ui.separator();
-                let editing = st.is_editing();
-                let lines = st.scene.script.split('\n').count();
-                ScrollArea::vertical()
-                    .id_salt("code")
-                    .max_height(height)
-                    .min_scrolled_height(height)
-                    .auto_shrink(false)
-                    .show(ui, |ui| {
-                        ui.horizontal_top(|ui| {
-                            let numbers: Vec<String> = (1..=lines).map(|n| n.to_string()).collect();
-                            ui.label(
-                                RichText::new(numbers.join("\n"))
-                                    .font(FontId::monospace(15.0))
-                                    .color(theme::MUTED),
-                            );
-                            ui.add(
-                                TextEdit::multiline(&mut st.scene.script)
-                                    .font(FontId::monospace(15.0))
-                                    .frame(egui::Frame::NONE)
-                                    .layouter(&mut |ui, text, wrap| {
-                                        let mut job = highlight(text.as_str());
-                                        job.wrap.max_width = wrap;
-                                        ui.fonts_mut(|f| f.layout_job(job))
-                                    })
-                                    .desired_width(f32::INFINITY)
-                                    .interactive(editing),
-                            );
-                        });
-                    });
+                editor(ui, st, height);
             });
 
             if st.show_console {
@@ -207,19 +329,23 @@ fn run_check(st: &mut EditorState, c: &mut Console, now: f64) {
 }
 
 /// Simple AE syntax colors.
-fn highlight(text: &str) -> egui::text::LayoutJob {
+fn highlight(text: &str, size: f32, bad_line: Option<usize>) -> egui::text::LayoutJob {
     let mut job = egui::text::LayoutJob::default();
-    let font = FontId::monospace(15.0);
-    for line in text.split_inclusive('\n') {
+    let font = FontId::monospace(size);
+    for (index, line) in text.split_inclusive('\n').enumerate() {
+        let first = job.sections.len();
         if line.trim_start().starts_with('#') {
             job.append(
                 line,
                 0.0,
                 egui::TextFormat::simple(font.clone(), theme::MUTED),
             );
-            continue;
         }
-        let mut rest = line;
+        let mut rest = if line.trim_start().starts_with('#') {
+            ""
+        } else {
+            line
+        };
         while !rest.is_empty() {
             let (word, tail) = match rest.find(|c: char| !(c.is_alphanumeric() || c == '_')) {
                 Some(0) => rest.split_at(rest.chars().next().map_or(1, |c| c.len_utf8())),
@@ -242,6 +368,11 @@ fn highlight(text: &str) -> egui::text::LayoutJob {
             };
             job.append(word, 0.0, egui::TextFormat::simple(font.clone(), color));
             rest = tail;
+        }
+        if Some(index + 1) == bad_line {
+            for section in &mut job.sections[first..] {
+                section.format.background = RED.gamma_multiply(0.25);
+            }
         }
     }
     job
