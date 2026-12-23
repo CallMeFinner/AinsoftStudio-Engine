@@ -620,6 +620,25 @@ mod tests {
     }
 
     #[test]
+    fn runner_exposes_live_variables() {
+        let program = crate::parse("on start:\n    score = 7\n    name = \"kai\"\n").unwrap();
+        let mut scene = ainsoft_core::Scene::starter();
+        let mut host = crate::SceneHost {
+            scene: &mut scene,
+            said: Vec::new(),
+        };
+        let mut runner = crate::Runner::new(&program);
+        runner.tick(0.0, &mut host).unwrap();
+        assert_eq!(
+            runner.variables(),
+            [
+                ("name".to_string(), "kai".to_string()),
+                ("score".to_string(), "7".to_string())
+            ]
+        );
+    }
+
+    #[test]
     #[ignore]
     fn benchmark_loop() {
         let start = std::time::Instant::now();
