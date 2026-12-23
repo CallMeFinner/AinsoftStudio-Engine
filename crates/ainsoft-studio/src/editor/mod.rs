@@ -158,6 +158,7 @@ pub(crate) struct EditorState {
     /// Parsed script for the current Play session; events start
     /// handlers from it.
     script_program: Option<ainsoft_script::Program>,
+    script_source: String,
     /// `say_count` already shown in the console.
     said_seen: u64,
     /// Set when an unreadable scene file could not be backed up.
@@ -271,6 +272,7 @@ impl Default for EditorState {
             physics: None,
             script_runner: None,
             script_program: None,
+            script_source: String::new(),
             said_seen: 0,
             save_blocked: false,
             rotation_cache: None,
@@ -362,7 +364,7 @@ impl EditorState {
             RunState::Stopped => {
                 self.settle_rename();
                 self.physics = Some(PhysicsWorld::from_scene(&self.scene));
-                match ainsoft_script::parse(&{
+                self.script_source = {
                     let mut all = self.scene.script.clone();
                     for node in self.scene.nodes() {
                         if !node.script.trim().is_empty() {
@@ -371,7 +373,8 @@ impl EditorState {
                         }
                     }
                     all
-                }) {
+                };
+                match ainsoft_script::parse(&self.script_source.clone()) {
                     Ok(program) => {
                         self.script_runner = Some(ainsoft_script::Runner::new(&program));
                         self.script_program = Some(program);
@@ -417,6 +420,22 @@ impl EditorState {
     pub(crate) fn advance_physics(&mut self, dt: f32) {
         if self.run != RunState::Playing {
             return;
+        }
+        let mut source = self.scene.script.clone();
+        for node in self.scene.nodes() {
+            if !node.script.trim().is_empty() {
+                source.push('\n');
+                source.push_str(&node.script);
+            }
+        }
+        if source != self.script_source {
+            self.script_source = source;
+            if let Ok(program) = ainsoft_script::parse(&self.script_source) {
+                self.script_runner = Some(ainsoft_script::Runner::new(&program));
+                self.script_program = Some(program);
+                self.script_error = false;
+                self.script_console = "hot reloaded".to_string();
+            }
         }
         if let Some(world) = self.physics.as_mut() {
             let steps = world.advance(dt);
