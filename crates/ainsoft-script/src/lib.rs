@@ -177,8 +177,46 @@ impl ScriptError {
 pub(crate) fn suggest(word: &str) -> Option<&'static str> {
     let word: Vec<char> = word.chars().collect();
     [
-        "move", "spin", "jump", "push", "glide", "wait", "say", "while", "for", "repeat", "return",
-        "break", "match", "stop",
+        "move",
+        "spin",
+        "jump",
+        "push",
+        "glide",
+        "wait",
+        "say",
+        "while",
+        "for",
+        "repeat",
+        "return",
+        "break",
+        "match",
+        "stop",
+        "grounded",
+        "save",
+        "load",
+        "debug",
+        "sound",
+        "beep",
+        "burst",
+        "ui_text",
+        "ui_button",
+        "ui_bar",
+        "ui_hide",
+        "random",
+        "range",
+        "distance",
+        "append",
+        "len",
+        "send",
+        "has",
+        "remove",
+        "keys",
+        "values",
+        "count",
+        "average",
+        "speed",
+        "set_velocity",
+        "move_to",
     ]
     .into_iter()
     .find(|verb| {
@@ -570,6 +608,15 @@ mod regression_tests {
             ),
             ["ok"]
         );
+        // Function typos and a missing colon get a plain hint too.
+        let error = parse("on start:\n  x = grouded(\"cube\")\n").expect_err("typo");
+        assert!(
+            error.message.contains("did you mean 'grounded'?"),
+            "{}",
+            error.message
+        );
+        let error = parse("on start:\n  if true\n    say ok\n").expect_err("colon");
+        assert!(error.message.contains("missing ':'"), "{}", error.message);
     }
 
     #[test]
