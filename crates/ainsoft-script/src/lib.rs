@@ -226,6 +226,10 @@ pub trait ScriptHost {
     }
     /// Particles and UI. Hosts without a screen ignore them.
     fn effect(&mut self, _effect: Effect) {}
+    fn save_data(&mut self, _key: &str, _value: &str) {}
+    fn load_data(&self, _key: &str) -> Option<String> {
+        None
+    }
 }
 
 /// Runs one block to the end with instant waits (preview/tests).
@@ -287,6 +291,14 @@ impl ScriptHost for SceneHost<'_> {
     }
     fn say(&mut self, text: &str) {
         self.said.push(text.to_string());
+    }
+    fn save_data(&mut self, key: &str, value: &str) {
+        self.scene
+            .saved_data
+            .insert(key.to_string(), value.to_string());
+    }
+    fn load_data(&self, key: &str) -> Option<String> {
+        self.scene.saved_data.get(key).cloned()
     }
 }
 
