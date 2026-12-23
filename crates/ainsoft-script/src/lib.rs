@@ -230,6 +230,11 @@ pub trait ScriptHost {
     fn load_data(&self, _key: &str) -> Option<String> {
         None
     }
+    /// Standing on something, for `grounded()`. Physics hosts check real
+    /// contacts; preview hosts fall back to the floor height.
+    fn grounded(&self, name: &str) -> bool {
+        self.position(name).is_some_and(|p| p.y <= 0.6)
+    }
 }
 
 /// Runs one block to the end with instant waits (preview/tests).
