@@ -407,6 +407,7 @@ impl EditorState {
         self.script_runner = None;
         self.script_program = None;
         self.run = RunState::Stopped;
+        crate::audio::stop();
     }
 
     /// Feeds one frame of real time to physics. Only `Playing` adds
