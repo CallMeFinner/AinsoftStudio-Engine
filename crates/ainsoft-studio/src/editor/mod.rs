@@ -27,7 +27,6 @@ mod pivot;
 mod prefab;
 mod recovery;
 mod script;
-mod script_tools;
 mod selection;
 mod snap;
 mod status_bar;
