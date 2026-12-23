@@ -103,7 +103,7 @@ pub(crate) fn infer(
             Lib::Clamp | Lib::Lerp | Lib::Sign | Lib::Pow | Lib::Tan => Type::Number,
             Lib::Atan2 | Lib::RandInt | Lib::Sum | Lib::IndexOf | Lib::Time => Type::Number,
             Lib::Upper | Lib::Lower | Lib::Trim | Lib::Join => Type::Text,
-            Lib::Replace | Lib::Type | Lib::Load => Type::Text,
+            Lib::Replace | Lib::Type | Lib::Load | Lib::Debug => Type::Text,
             Lib::Split | Lib::Shuffle | Lib::Sort | Lib::Insert => Type::List,
             Lib::Chance | Lib::StartsWith | Lib::EndsWith => Type::Bool,
             Lib::Exists | Lib::Grounded | Lib::Save | Lib::MoveTo | Lib::MoveToward => Type::Bool,
