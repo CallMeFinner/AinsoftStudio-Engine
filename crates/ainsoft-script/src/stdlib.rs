@@ -49,6 +49,7 @@ pub(crate) enum Lib {
     Grounded,
     Save,
     Load,
+    Debug,
 }
 
 /// The built-in called `name` and how many values it takes.
@@ -96,6 +97,7 @@ pub(crate) fn lookup(name: &str) -> Option<(Lib, usize)> {
         "grounded" => (Grounded, 1),
         "save" => (Save, 2),
         "load" => (Load, 1),
+        "debug" => (Debug, 1),
         _ => return None,
     })
 }
@@ -319,6 +321,17 @@ pub(super) fn call(
         Load => host
             .load_data(&text(0))
             .map_or(Value::Text(String::new()), |v| decode(&v)),
+        Debug => Value::Text(format!(
+            "{}: {}",
+            match &args[0] {
+                Value::Number(_) => "number",
+                Value::Text(_) => "text",
+                Value::Bool(_) => "bool",
+                Value::List(_) => "list",
+                Value::Map(_) => "map",
+            },
+            args[0]
+        )),
         MoveTo | MoveToward => {
             let name = text(0);
             let Some(from) = host.position(&name) else {
@@ -455,6 +468,28 @@ mod tests {
             "    say {type(split(\"a b\", \" \"))}\n",
         );
         assert_eq!(said(source), ["21", "1-2-3", "AE", "1", "list"]);
+    }
+
+    #[test]
+    fn debug_reports_each_type() {
+        let source = concat!(
+            "on start:\n",
+            "    say {debug(7)}\n",
+            "    say {debug(\"hi\")}\n",
+            "    say {debug(true)}\n",
+            "    say {debug([1, 2])}\n",
+            "    say {debug({\"gold\": 5})}\n",
+        );
+        assert_eq!(
+            said(source),
+            [
+                "number: 7",
+                "text: hi",
+                "bool: true",
+                "list: [1, 2]",
+                "map: {gold: 5}"
+            ]
+        );
     }
 
     #[test]
