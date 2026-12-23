@@ -138,10 +138,26 @@ fn lex(text: &str, line: usize) -> Result<Vec<Token>, ScriptError> {
     let mut rest = text.trim_start();
     while let Some(first) = rest.chars().next() {
         let used = if first == '"' {
-            let end = rest[1..]
-                .find('"')
-                .ok_or_else(|| err(line, "missing closing quote"))?;
-            tokens.push(Token::Text(rest[1..=end].to_string()));
+            let mut text = String::new();
+            let mut chars = rest[1..].char_indices();
+            let end = loop {
+                match chars.next() {
+                    Some((at, '"')) => break at,
+                    Some((_, '\\')) => match chars.next() {
+                        Some((_, '"')) => text.push('"'),
+                        Some((_, '\\')) => text.push('\\'),
+                        Some((_, 'n')) => text.push('\n'),
+                        Some((_, other)) => {
+                            text.push('\\');
+                            text.push(other);
+                        }
+                        None => return Err(err(line, "missing closing quote")),
+                    },
+                    Some((_, c)) => text.push(c),
+                    None => return Err(err(line, "missing closing quote")),
+                }
+            };
+            tokens.push(Token::Text(text));
             end + 2
         } else if first.is_ascii_digit()
             || (first == '.' && rest[1..].starts_with(|c: char| c.is_ascii_digit()))
@@ -928,7 +944,9 @@ impl Compiler<'_> {
         let mut quoted = false;
         let bytes = text.as_bytes();
         let found = (0..bytes.len()).find(|&i| {
-            quoted ^= bytes[i] == b'"';
+            if bytes[i] == b'"' && (i == 0 || bytes[i - 1] != b'\\') {
+                quoted = !quoted;
+            }
             !quoted
                 && bytes[i] == b'='
                 && bytes.get(i + 1) != Some(&b'=')
@@ -1073,7 +1091,9 @@ impl Compiler<'_> {
         // line with quotes inside, like "{y("cube")}", drops the outer two.
         let quoted = text.len() >= 2 && text.starts_with('"') && text.ends_with('"');
         let plain = if single || quoted {
-            text[1..text.len() - 1].to_string()
+            text[1..text.len() - 1]
+                .replace("\\\"", "\"")
+                .replace("\\\\", "\\")
         } else {
             text.split_whitespace().collect::<Vec<_>>().join(" ")
         };
