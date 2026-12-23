@@ -84,6 +84,7 @@ dependencies = [
  "egui-wgpu",
  "egui-winit",
  "log",
+ "ndk",
  "pollster",
  "rapier3d",
  "raw-window-handle",
