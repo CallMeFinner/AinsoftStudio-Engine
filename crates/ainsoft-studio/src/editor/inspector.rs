@@ -321,7 +321,9 @@ fn content(ui: &mut egui::Ui, st: &mut EditorState) {
                         [76.0, 32.0],
                         egui::Label::new(RichText::new("Gravity").size(15.0)),
                     );
-                    ui.add(
+                    // Play's world keeps the gravity it started with.
+                    ui.add_enabled(
+                        editing,
                         egui::DragValue::new(&mut st.gravity_edit)
                             .range(-100.0..=100.0)
                             .speed(0.1),
@@ -369,6 +371,7 @@ fn header_card(ui: &mut egui::Ui, st: &mut EditorState, id: ainsoft_core::NodeId
         if ui.add_enabled(editing, field).changed() {
             if let Some(node) = st.scene.node_mut(id) {
                 node.name = name;
+                st.note_rename(id);
             }
         }
         let size = vec2(34.0, 34.0);
