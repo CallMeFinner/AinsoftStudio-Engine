@@ -4,7 +4,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::value::Value;
-use crate::vm::{Binary, Builtin, Function, Op};
+use crate::vm::types::{self, Type};
+use crate::vm::{stdlib, Binary, Builtin, Function, Op};
 use crate::{err, suggest, Axis, Block, Direction, Event, Program, ScriptError};
 
 type SourceLine = (usize, usize, String); // line, indent, text
@@ -226,6 +227,10 @@ struct Compiler<'a> {
     code: Vec<(usize, Op)>,
     loops: Vec<Loop>,
     in_function: bool,
+    /// Declared variable types visible here.
+    types: HashMap<String, Type>,
+    returns: &'a [Option<Type>],
+    result: Option<Type>,
 }
 
 /// Cursor over one expression's tokens.
@@ -280,6 +285,21 @@ impl Compiler<'_> {
     fn emit(&mut self, line: usize, op: Op) -> usize {
         self.code.push((line, op));
         self.code.len() - 1
+    }
+
+    /// Checks the value just compiled, now if possible and again when run.
+    fn check(&mut self, line: usize, want: Option<Type>, what: &str) -> Result<(), ScriptError> {
+        let Some(want) = want else {
+            return Ok(());
+        };
+        let last = self.code.last().map(|(_, op)| op);
+        if let Some(found) = types::infer(last, &self.types, self.returns) {
+            if found != want {
+                return Err(want.mismatch(found, what, line));
+            }
+        }
+        self.emit(line, Op::Check(want, what.to_string()));
+        Ok(())
     }
 
     /// Points the jump at `at` to the next instruction.
@@ -511,6 +531,11 @@ impl Compiler<'_> {
                 return Err(wrong(min));
             }
             self.emit(line, Op::Builtin(builtin, count));
+        } else if let Some((function, wanted)) = stdlib::lookup(name) {
+            if count != wanted {
+                return Err(wrong(wanted));
+            }
+            self.emit(line, Op::Lib(function, count));
         } else {
             return Err(err(line, format!("unknown function '{name}'")));
         }
@@ -565,7 +590,12 @@ impl Compiler<'_> {
                     let name = variable(name, line)?;
                     self.expression(list, line)?;
                     self.emit(line, Op::Push(Value::Number(0.0)));
-                    let top = self.emit(line, Op::ForNext(name, 0));
+                    let top = self.emit(line, Op::ForNext(name.clone(), 0));
+                    if let Some(want) = self.types.get(&name).copied() {
+                        self.emit(line, Op::Load(name.clone()));
+                        self.emit(line, Op::Check(want, name));
+                        self.emit(line, Op::Pop(1));
+                    }
                     let ended = self.loop_body(body, depth)?;
                     self.emit(line, Op::Jump(top));
                     self.patch(top);
@@ -689,8 +719,20 @@ impl Compiler<'_> {
         match lower.split_whitespace().next().unwrap_or("") {
             "say" => return self.say(line, text[3..].trim()),
             "wait" => {
-                self.expression(&text[4..], line)?;
-                self.emit(line, Op::Wait);
+                let rest = lower[4..].trim_start();
+                if rest.starts_with("until ") {
+                    // Checks the condition once per pass until it is true.
+                    let top = self.code.len();
+                    self.expression(&text[text.len() - rest.len() + 6..], line)?;
+                    self.emit(line, Op::Not);
+                    let done = self.emit(line, Op::JumpUnless(0));
+                    self.emit(line, Op::Yield);
+                    self.emit(line, Op::Jump(top));
+                    self.patch(done);
+                } else {
+                    self.expression(&text[4..], line)?;
+                    self.emit(line, Op::Wait);
+                }
                 return Ok(());
             }
             "break" | "continue" if lower == "break" || lower == "continue" => {
@@ -714,6 +756,7 @@ impl Compiler<'_> {
                 } else {
                     self.expression(&text[6..], line)?;
                 }
+                self.check(line, self.result, "return value")?;
                 self.emit(line, Op::Return);
                 return Ok(());
             }
@@ -721,8 +764,11 @@ impl Compiler<'_> {
                 let (name, value) = text[3..]
                     .split_once('=')
                     .ok_or_else(|| err(line, "expected 'let <name> = <value>'"))?;
+                let (name, _) = types::annotated(name, line)?;
                 let name = variable(name, line)?;
                 self.expression(value, line)?;
+                let want = self.types.get(&name).copied();
+                self.check(line, want, &name)?;
                 self.emit(line, Op::Declare(name));
                 return Ok(());
             }
@@ -815,6 +861,8 @@ impl Compiler<'_> {
         if let Some((_, op)) = compound {
             self.emit(line, Op::Binary(op));
         }
+        let want = self.types.get(&name).copied();
+        self.check(line, want, &name)?;
         self.emit(line, Op::Store(name));
         Ok(true)
     }
@@ -1000,6 +1048,7 @@ fn event(text: &str, lower: &str) -> Option<Event> {
 struct Source {
     name: String,
     params: Vec<String>,
+    header: types::Header,
     lines: Vec<SourceLine>,
 }
 
@@ -1026,11 +1075,13 @@ pub fn parse(source: &str) -> Result<Program, ScriptError> {
             continue;
         }
         if lower.starts_with("function ") && lower.ends_with(':') {
-            let (name, params) = signature(&text, line)?;
+            let header = types::header(&text, line)?;
+            let (name, params) = signature(&header.plain, line)?;
             functions.push(Source {
                 name,
                 params,
                 lines: Vec::new(),
+                header,
             });
             in_function = true;
             continue;
@@ -1057,28 +1108,48 @@ pub fn parse(source: &str) -> Result<Program, ScriptError> {
         .enumerate()
         .map(|(id, f)| (f.name.clone(), (id, f.params.len())))
         .collect();
-    let compile = |lines: &[SourceLine], in_function: bool| {
+    let globals = types::globals(events.iter().map(|(_, lines)| lines.as_slice()))?;
+    let returns: Vec<_> = functions.iter().map(|f| f.header.result).collect();
+    let compile = |lines: &[SourceLine], function: Option<&Source>| {
         let mut compiler = Compiler {
             signatures: &signatures,
             code: Vec::new(),
             loops: Vec::new(),
-            in_function,
+            in_function: function.is_some(),
+            types: globals.clone(),
+            returns: &returns,
+            result: None,
         };
+        if let Some(f) = function {
+            types::locals(&mut compiler.types, &f.params, &f.header, &f.lines)?;
+            compiler.result = f.header.result;
+            for (name, want) in &f.header.params {
+                compiler.emit(f.header.line, Op::Load(name.clone()));
+                compiler.emit(f.header.line, Op::Check(*want, name.clone()));
+                compiler.emit(f.header.line, Op::Pop(1));
+            }
+        }
         compiler.block(lines, 0)?;
+        if let (Some(f), Some(want)) = (function, compiler.result) {
+            // Reaching the end without a `return` is a type error.
+            compiler.emit(f.header.line, Op::Push(Value::Bool(false)));
+            compiler.emit(f.header.line, Op::Check(want, "return value".into()));
+            compiler.emit(f.header.line, Op::Return);
+        }
         Ok::<_, ScriptError>(Arc::new(compiler.code))
     };
     let mut blocks = Vec::new();
     for (event, lines) in events {
         blocks.push(Block {
             event,
-            code: compile(&lines, false)?,
+            code: compile(&lines, None)?,
         });
     }
     let functions = functions
         .into_iter()
         .map(|f| {
             Ok(Function {
-                code: compile(&f.lines, true)?,
+                code: compile(&f.lines, Some(&f))?,
                 params: f.params,
             })
         })
