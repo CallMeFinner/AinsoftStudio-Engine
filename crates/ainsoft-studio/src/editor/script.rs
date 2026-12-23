@@ -330,6 +330,9 @@ fn editor(ui: &mut egui::Ui, st: &mut EditorState, height: f32) {
     }
     ui.separator();
     ui.horizontal(|ui| {
+        if ui.button("Format").clicked() {
+            st.scene.script = script_tools::format_script(&st.scene.script);
+        }
         match &problem {
             Some(error) => ui.label(RichText::new(error.to_string()).size(13.0).color(RED)),
             None => ui.label(RichText::new("No problems").size(13.0).color(theme::GREEN)),
