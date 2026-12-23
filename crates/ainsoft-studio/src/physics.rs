@@ -99,6 +99,7 @@ struct Tracked {
 
 /// A private Rapier world built from one `Scene` snapshot.
 pub struct PhysicsWorld {
+    pub(crate) hud: crate::hud::Hud,
     pipeline: PhysicsPipeline,
     params: IntegrationParameters,
     islands: IslandManager,
@@ -151,6 +152,7 @@ impl PhysicsWorld {
             gravity: PhysVec3::new(0.0, scene.gravity, 0.0),
             tracked: HashMap::new(),
             names: HashMap::new(),
+            hud: Default::default(),
             said: Vec::new(),
             say_count: 0,
             ground_top: None,
@@ -446,6 +448,10 @@ impl ainsoft_script::ScriptHost for PhysicsWorld {
         let change = velocity.clamp_length_max(50.0);
         body.apply_impulse(to_phys_vec(change) * body.mass(), true);
         true
+    }
+
+    fn effect(&mut self, effect: ainsoft_script::Effect) {
+        self.hud.apply(effect);
     }
 
     fn say(&mut self, text: &str) {
