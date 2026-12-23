@@ -59,6 +59,9 @@ pub(crate) enum Builtin {
     Num,
     Range,
     Append,
+    Has,
+    Remove,
+    Keys,
     X,
     Y,
     Z,
@@ -80,13 +83,14 @@ pub(crate) enum Op {
     Store(String),
     /// `let`: a local inside a function.
     Declare(String),
-    StoreIndex(String),
+    StoreIndex(String, Option<Binary>),
     Pop(usize),
     Neg,
     Not,
     ToBool,
     Binary(Binary),
     List(usize),
+    Map(usize),
     Index,
     Call(usize),
     Builtin(Builtin, usize),
@@ -358,8 +362,8 @@ impl Thread {
                         shared.vars.insert(name, value);
                     }
                 }
-                Op::StoreIndex(name) => {
-                    let value = self.pop();
+                Op::StoreIndex(name, change) => {
+                    let mut value = self.pop();
                     let index = self.pop();
                     let frame = self.frames.last_mut().expect("frame");
                     let target = match frame.locals.get_mut(&name) {
@@ -369,11 +373,24 @@ impl Thread {
                             .get_mut(&name)
                             .ok_or_else(|| err(line, format!("unknown variable '{name}'")))?,
                     };
-                    let Value::List(items) = target else {
-                        return Err(err(line, format!("'{name}' is not a list")));
-                    };
-                    let at = position_in(&index, items.len(), line)?;
-                    items[at] = value;
+                    match target {
+                        Value::List(items) => {
+                            let at = position_in(&index, items.len(), line)?;
+                            if let Some(op) = change {
+                                value = binary(op, items[at].clone(), value, line)?;
+                            }
+                            items[at] = value;
+                        }
+                        Value::Map(map) => {
+                            let key = index.to_string();
+                            if let Some(op) = change {
+                                let old = map.get(&key).ok_or_else(|| no_key(line, &key))?;
+                                value = binary(op, old.clone(), value, line)?;
+                            }
+                            map.insert(key, value);
+                        }
+                        _ => return Err(err(line, format!("'{name}' is not a list or map"))),
+                    }
                     check_size(target, line)?;
                 }
                 Op::Pop(count) => {
@@ -401,6 +418,16 @@ impl Thread {
                     check_size(&list, line)?;
                     self.stack.push(list);
                 }
+                Op::Map(count) => {
+                    let mut pairs = self.pop_many(count * 2).into_iter();
+                    let mut map = std::collections::BTreeMap::new();
+                    while let (Some(key), Some(value)) = (pairs.next(), pairs.next()) {
+                        map.insert(key.to_string(), value);
+                    }
+                    let map = Value::Map(map);
+                    check_size(&map, line)?;
+                    self.stack.push(map);
+                }
                 Op::Index => {
                     let index = self.pop();
                     let value = match self.pop() {
@@ -412,7 +439,11 @@ impl Thread {
                             let at = position_in(&index, text.chars().count(), line)?;
                             Value::Text(text.chars().skip(at).take(1).collect())
                         }
-                        _ => return Err(err(line, "only lists and text can be indexed")),
+                        Value::Map(mut map) => {
+                            let key = index.to_string();
+                            map.remove(&key).ok_or_else(|| no_key(line, &key))?
+                        }
+                        _ => return Err(err(line, "only lists, maps and text have items")),
                     };
                     self.stack.push(value);
                 }
@@ -465,7 +496,10 @@ impl Thread {
                         Some([Value::List(items), Value::Number(at)]) => {
                             items.get(*at as usize).cloned()
                         }
-                        _ => return Err(err(line, "'for' needs a list")),
+                        Some([Value::Map(map), Value::Number(at)]) => {
+                            map.keys().nth(*at as usize).cloned().map(Value::Text)
+                        }
+                        _ => return Err(err(line, "'for' needs a list or map")),
                     };
                     let Some(item) = next else {
                         frame.pc = exit;
@@ -574,6 +608,10 @@ fn check_size(value: &Value, line: usize) -> Result<(), ScriptError> {
         return Err(err(line, "list or text is too big"));
     }
     Ok(())
+}
+
+fn no_key(line: usize, key: &str) -> ScriptError {
+    err(line, format!("no key '{key}' in this map"))
 }
 
 fn position_in(index: &Value, len: usize, line: usize) -> Result<usize, ScriptError> {
@@ -724,7 +762,8 @@ fn call_builtin(
         Len => match &args[0] {
             Value::List(l) => l.len() as f64,
             Value::Text(t) => t.chars().count() as f64,
-            _ => return Err(err(line, "len() needs a list or text")),
+            Value::Map(m) => m.len() as f64,
+            _ => return Err(err(line, "len() needs a list, map or text")),
         },
         Str => return Ok(Value::Text(args[0].to_string())),
         Num => args[0]
@@ -752,6 +791,37 @@ fn call_builtin(
             let mut items = items.clone();
             items.push(args[1].clone());
             return Ok(Value::List(items));
+        }
+        Has => {
+            return Ok(Value::Bool(match &args[0] {
+                Value::List(items) => items.iter().any(|item| item.same(&args[1])),
+                Value::Map(map) => map.contains_key(&args[1].to_string()),
+                Value::Text(text) => text.contains(&args[1].to_string()),
+                _ => return Err(err(line, "has() needs a list, map or text")),
+            }))
+        }
+        Remove => {
+            return match &args[0] {
+                Value::List(items) => {
+                    let mut items = items.clone();
+                    let at = position_in(&args[1], items.len(), line)?;
+                    items.remove(at);
+                    Ok(Value::List(items))
+                }
+                Value::Map(map) => {
+                    let mut map = map.clone();
+                    map.remove(&args[1].to_string());
+                    Ok(Value::Map(map))
+                }
+                _ => Err(err(line, "remove() needs a list or map")),
+            }
+        }
+        Keys => {
+            let Value::Map(map) = &args[0] else {
+                return Err(err(line, "keys() needs a map"));
+            };
+            let keys = map.keys().cloned().map(Value::Text);
+            return Ok(Value::List(keys.collect()));
         }
         X => f64::from(at(0)?.x),
         Y => f64::from(at(0)?.y),
