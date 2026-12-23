@@ -545,9 +545,9 @@ impl Compiler<'_> {
                 return Err(wrong(min));
             }
             self.emit(line, Op::Builtin(builtin, count));
-        } else if let Some((function, wanted)) = stdlib::lookup(name) {
-            if count != wanted {
-                return Err(wrong(wanted));
+        } else if let Some((function, min, max)) = stdlib::lookup(name) {
+            if count < min || count > max {
+                return Err(wrong(min));
             }
             self.emit(line, Op::Lib(function, count));
         } else {
