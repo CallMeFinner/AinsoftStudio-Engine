@@ -49,55 +49,59 @@ pub(crate) enum Lib {
     Grounded,
     Save,
     Load,
+    HasSave,
+    DeleteSave,
     Debug,
 }
 
 /// The built-in called `name` and how many values it takes.
-pub(crate) fn lookup(name: &str) -> Option<(Lib, usize)> {
+pub(crate) fn lookup(name: &str) -> Option<(Lib, usize, usize)> {
     use Lib::*;
     Some(match name {
-        "clamp" => (Clamp, 3),
-        "lerp" => (Lerp, 3),
-        "sign" => (Sign, 1),
-        "pow" => (Pow, 2),
-        "tan" => (Tan, 1),
-        "atan2" => (Atan2, 2),
-        "randint" => (RandInt, 2),
-        "chance" => (Chance, 1),
-        "pick" => (Pick, 1),
-        "shuffle" => (Shuffle, 1),
-        "sum" => (Sum, 1),
-        "sort" => (Sort, 1),
-        "reverse" => (Reverse, 1),
-        "insert" => (Insert, 3),
-        "index_of" => (IndexOf, 2),
-        "slice" => (Slice, 3),
-        "upper" => (Upper, 1),
-        "lower" => (Lower, 1),
-        "trim" => (Trim, 1),
-        "split" => (Split, 2),
-        "join" => (Join, 2),
-        "replace" => (Replace, 3),
-        "starts_with" => (StartsWith, 2),
-        "ends_with" => (EndsWith, 2),
-        "type" => (Type, 1),
-        "time" => (Time, 0),
-        "exists" => (Exists, 1),
-        "move_to" => (MoveTo, 4),
-        "move_toward" => (MoveToward, 3),
-        "values" => (Values, 1),
-        "count" => (Count, 2),
-        "average" => (Average, 1),
-        "wrap" => (Wrap, 3),
-        "remap" => (Remap, 5),
-        "smooth" => (Smooth, 3),
-        "nearest" => (Nearest, 2),
-        "speed" => (Speed, 1),
-        "set_velocity" => (SetVelocity, 4),
-        "grounded" => (Grounded, 1),
-        "save" => (Save, 2),
-        "load" => (Load, 1),
-        "debug" => (Debug, 1),
+        "clamp" => (Clamp, 3, 3),
+        "lerp" => (Lerp, 3, 3),
+        "sign" => (Sign, 1, 1),
+        "pow" => (Pow, 2, 2),
+        "tan" => (Tan, 1, 1),
+        "atan2" => (Atan2, 2, 2),
+        "randint" => (RandInt, 2, 2),
+        "chance" => (Chance, 1, 1),
+        "pick" => (Pick, 1, 1),
+        "shuffle" => (Shuffle, 1, 1),
+        "sum" => (Sum, 1, 1),
+        "sort" => (Sort, 1, 1),
+        "reverse" => (Reverse, 1, 1),
+        "insert" => (Insert, 3, 3),
+        "index_of" => (IndexOf, 2, 2),
+        "slice" => (Slice, 3, 3),
+        "upper" => (Upper, 1, 1),
+        "lower" => (Lower, 1, 1),
+        "trim" => (Trim, 1, 1),
+        "split" => (Split, 2, 2),
+        "join" => (Join, 2, 2),
+        "replace" => (Replace, 3, 3),
+        "starts_with" => (StartsWith, 2, 2),
+        "ends_with" => (EndsWith, 2, 2),
+        "type" => (Type, 1, 1),
+        "time" => (Time, 0, 0),
+        "exists" => (Exists, 1, 1),
+        "move_to" => (MoveTo, 4, 4),
+        "move_toward" => (MoveToward, 3, 3),
+        "values" => (Values, 1, 1),
+        "count" => (Count, 2, 2),
+        "average" => (Average, 1, 1),
+        "wrap" => (Wrap, 3, 3),
+        "remap" => (Remap, 5, 5),
+        "smooth" => (Smooth, 3, 3),
+        "nearest" => (Nearest, 2, 2),
+        "speed" => (Speed, 1, 1),
+        "set_velocity" => (SetVelocity, 4, 4),
+        "grounded" => (Grounded, 1, 1),
+        "save" => (Save, 2, 2),
+        "load" => (Load, 1, 2),
+        "has_save" => (HasSave, 1, 1),
+        "delete_save" => (DeleteSave, 1, 1),
+        "debug" => (Debug, 1, 1),
         _ => return None,
     })
 }
@@ -342,9 +346,15 @@ pub(super) fn call(
             host.save_data(&text(0), &encode(&args[1]));
             Value::Bool(true)
         }
-        Load => host
-            .load_data(&text(0))
-            .map_or(Value::Text(String::new()), |v| decode(&v)),
+        Load => host.load_data(&text(0)).map_or_else(
+            || args.get(1).cloned().unwrap_or(Value::Text(String::new())),
+            |v| decode(&v),
+        ),
+        HasSave => Value::Bool(host.load_data(&text(0)).is_some()),
+        DeleteSave => {
+            host.delete_data(&text(0));
+            Value::Bool(true)
+        }
         Debug => Value::Text(format!(
             "{}: {}",
             match &args[0] {
@@ -565,6 +575,22 @@ mod tests {
             super::decode("t:hi"),
             crate::value::Value::Text("hi".into())
         );
+    }
+
+    #[test]
+    fn load_default_has_and_delete_save() {
+        let source = concat!(
+            "on start:\n",
+            "    say {load(\"hp\", 100)}\n",
+            "    say {has_save(\"hp\")}\n",
+            "    save(\"hp\", 42)\n",
+            "    say {load(\"hp\", 100)}\n",
+            "    say {has_save(\"hp\")}\n",
+            "    delete_save(\"hp\")\n",
+            "    say {has_save(\"hp\")}\n",
+            "    say {load(\"hp\", 100)}\n",
+        );
+        assert_eq!(said(source), ["100", "false", "42", "true", "false", "100"]);
     }
 
     #[test]
