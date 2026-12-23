@@ -103,15 +103,20 @@ pub(crate) fn infer(
             Lib::Clamp | Lib::Lerp | Lib::Sign | Lib::Pow | Lib::Tan => Type::Number,
             Lib::Atan2 | Lib::RandInt | Lib::Sum | Lib::IndexOf | Lib::Time => Type::Number,
             Lib::Upper | Lib::Lower | Lib::Trim | Lib::Join => Type::Text,
-            Lib::Replace | Lib::Type | Lib::Load | Lib::Debug => Type::Text,
+            Lib::Replace | Lib::Type | Lib::Debug => Type::Text,
             Lib::Split | Lib::Shuffle | Lib::Sort | Lib::Insert => Type::List,
             Lib::Chance | Lib::StartsWith | Lib::EndsWith => Type::Bool,
-            Lib::Exists | Lib::Grounded | Lib::Save | Lib::MoveTo | Lib::MoveToward => Type::Bool,
+            Lib::Exists
+            | Lib::Grounded
+            | Lib::Save
+            | Lib::MoveTo
+            | Lib::MoveToward
+            | Lib::SetVelocity => Type::Bool,
             Lib::Count | Lib::Average | Lib::Wrap | Lib::Remap => Type::Number,
             Lib::Smooth | Lib::Speed => Type::Number,
             Lib::Values => Type::List,
             Lib::Nearest => Type::Text,
-            Lib::Pick | Lib::Slice | Lib::Reverse | Lib::SetVelocity => return None,
+            Lib::Pick | Lib::Slice | Lib::Reverse | Lib::Load => return None,
         },
         _ => return None,
     })
@@ -247,6 +252,19 @@ mod tests {
             "    say {hp}\n",
         );
         assert_eq!(play(source).unwrap(), ["3"]);
+    }
+
+    #[test]
+    fn typed_load_is_checked_at_runtime() {
+        let good = concat!(
+            "on start:\n",
+            "    save(\"hp\", 7)\n",
+            "    let hp: number = load(\"hp\")\n",
+            "    say {hp}\n",
+        );
+        assert_eq!(play(good).unwrap(), ["7"]);
+        let bad = good.replace("7)", "\"full\")");
+        assert!(play(&bad).is_err());
     }
 
     #[test]
