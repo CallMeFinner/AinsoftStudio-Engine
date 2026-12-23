@@ -59,8 +59,8 @@ fn split_args(args: &str) -> String {
         .map(|c| {
             match c {
                 '"' => quoted = !quoted,
-                '(' | '[' if !quoted => depth += 1,
-                ')' | ']' if !quoted => depth -= 1,
+                '(' | '[' | '{' if !quoted => depth += 1,
+                ')' | ']' | '}' if !quoted => depth -= 1,
                 ',' if !quoted && depth == 0 => return ' ',
                 _ => {}
             }
@@ -125,9 +125,9 @@ enum Token {
     Symbol(&'static str),
 }
 
-const SYMBOLS: [&str; 22] = [
+const SYMBOLS: [&str; 25] = [
     "==", "!=", "<=", ">=", "+=", "-=", "*=", "/=", "<", ">", "=", "+", "-", "*", "/", "%", "(",
-    ")", "[", "]", ",", ".",
+    ")", "[", "]", ",", ".", "{", "}", ":",
 ];
 
 fn lex(text: &str, line: usize) -> Result<Vec<Token>, ScriptError> {
@@ -195,6 +195,9 @@ fn builtin(name: &str) -> Option<(Builtin, usize, usize)> {
         "num" => (Num, 1, 1),
         "range" => (Range, 1, 2),
         "append" => (Append, 2, 2),
+        "has" => (Has, 2, 2),
+        "remove" => (Remove, 2, 2),
+        "keys" => (Keys, 1, 1),
         "x" => (X, 1, 1),
         "y" => (Y, 1, 1),
         "z" => (Z, 1, 1),
@@ -412,9 +415,19 @@ impl Compiler<'_> {
             return Ok(());
         }
         self.primary(c)?;
-        while c.eat("[") {
-            self.nested(c)?;
-            c.expect("]")?;
+        loop {
+            if c.eat("[") {
+                self.nested(c)?;
+                c.expect("]")?;
+            } else if c.eat(".") {
+                // `stats.hp` is `stats["hp"]`.
+                let Some(Token::Name(key)) = c.next() else {
+                    return Err(err(c.line, "expected a name after '.'"));
+                };
+                self.emit(c.line, Op::Push(Value::Text(key)));
+            } else {
+                break;
+            }
             self.emit(c.line, Op::Index);
         }
         Ok(())
@@ -456,6 +469,19 @@ impl Compiler<'_> {
             Some(Token::Symbol("[")) => {
                 let count = self.items(c, "]")?;
                 self.emit(line, Op::List(count));
+            }
+            Some(Token::Symbol("{")) => {
+                let mut count = 0;
+                while !c.eat("}") {
+                    if count > 0 {
+                        c.expect(",")?;
+                    }
+                    self.nested(c)?;
+                    c.expect(":")?;
+                    self.nested(c)?;
+                    count += 1;
+                }
+                self.emit(line, Op::Map(count));
             }
             Some(Token::Name(name)) if name == "true" || name == "false" => {
                 self.emit(line, Op::Push(Value::Bool(name == "true")));
@@ -763,14 +789,22 @@ impl Compiler<'_> {
             target = &target[..target.len() - 1];
         }
         let target = target.trim();
-        if let Some((name, index)) = target.strip_suffix(']').and_then(|t| t.split_once('[')) {
-            if compound.is_some() {
-                return Err(err(line, "write 'list[i] = list[i] + 1'"));
-            }
+        // `name[key]` or `name.key` changes one item of a list or map.
+        let item = match target.strip_suffix(']').and_then(|t| t.split_once('[')) {
+            Some((name, key)) => Some((name, Some(key), "")),
+            None => target.split_once('.').map(|(name, key)| (name, None, key)),
+        };
+        if let Some((name, index, field)) = item {
             let name = variable(name, line)?;
-            self.expression(index, line)?;
+            match index {
+                Some(index) => self.expression(index, line)?,
+                None => {
+                    let key = variable(field, line)?;
+                    self.emit(line, Op::Push(Value::Text(key)));
+                }
+            }
             self.expression(value, line)?;
-            self.emit(line, Op::StoreIndex(name));
+            self.emit(line, Op::StoreIndex(name, compound.map(|(_, op)| op)));
             return Ok(true);
         }
         let name = variable(target, line)?;
@@ -837,8 +871,10 @@ impl Compiler<'_> {
             }
             self.code.truncate(start);
         }
-        // Old plain form: quotes dropped, runs of spaces joined.
-        let plain = if single {
+        // Old plain form: quotes dropped, runs of spaces joined. A quoted
+        // line with quotes inside, like "{y("cube")}", drops the outer two.
+        let quoted = text.len() >= 2 && text.starts_with('"') && text.ends_with('"');
+        let plain = if single || quoted {
             text[1..text.len() - 1].to_string()
         } else {
             text.split_whitespace().collect::<Vec<_>>().join(" ")
