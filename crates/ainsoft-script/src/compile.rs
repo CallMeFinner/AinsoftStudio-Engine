@@ -102,8 +102,10 @@ fn expand_shorthand(source: &str) -> String {
         let mut text = trimmed.to_string();
         if lower == "on tap:" && !node.is_empty() {
             text = format!("on tap {node}:");
-        } else if lower.starts_with("every ") && lower.ends_with("s:") {
-            text = format!("every {}:", &trimmed[6..trimmed.len() - 2]);
+        } else if (lower.starts_with("every ") || lower.starts_with("after "))
+            && lower.ends_with("s:")
+        {
+            text = format!("{} {}:", &lower[..5], &trimmed[6..trimmed.len() - 2]);
         } else if lower.starts_with("self.") {
             let inner = trimmed[5..].strip_suffix(')').unwrap_or(&trimmed[5..]);
             if let Some((verb, args)) = inner.split_once('(') {
@@ -210,6 +212,7 @@ fn builtin(name: &str) -> Option<(Builtin, usize, usize)> {
         "ui_button" => (UiButton, 4, 4),
         "ui_bar" => (UiBar, 5, 5),
         "ui_hide" => (UiHide, 1, 1),
+        "send" => (Send, 1, 2),
         _ => return None,
     })
 }
@@ -388,8 +391,19 @@ impl Compiler<'_> {
             if c.eat(symbol) {
                 self.sum(c)?;
                 self.emit(c.line, Op::Binary(op));
-                break;
+                return Ok(());
             }
+        }
+        // `item in list`, `item not in list`.
+        let negated = c.word("not");
+        if c.word("in") {
+            self.sum(c)?;
+            self.emit(c.line, Op::Binary(In));
+            if negated {
+                self.emit(c.line, Op::Not);
+            }
+        } else if negated {
+            return Err(err(c.line, "expected 'in' after 'not'"));
         }
         Ok(())
     }
@@ -556,10 +570,14 @@ impl Compiler<'_> {
                 .split(|c: char| !(c.is_alphanumeric() || c == '_'))
                 .next()
                 .unwrap_or("");
-            let opens = matches!(word, "if" | "while" | "for" | "repeat") && text.ends_with(':');
+            let opens =
+                matches!(word, "if" | "while" | "for" | "repeat" | "match") && text.ends_with(':');
             if !opens {
                 if matches!(word, "else" | "elif") {
                     return Err(err(line, "'else' without a matching 'if'"));
+                }
+                if word == "case" && text.ends_with(':') {
+                    return Err(err(line, "'case' without a matching 'match'"));
                 }
                 self.statement(line, text)?;
                 i += 1;
@@ -573,6 +591,7 @@ impl Compiler<'_> {
             let head = text[word.len()..text.len() - 1].trim();
             i = end;
             match word {
+                "match" => self.cases(line, head, body, depth)?,
                 "if" => i = self.branches(lines, end, indent, line, head, body, depth)?,
                 "while" => {
                     let top = self.code.len();
@@ -632,6 +651,82 @@ impl Compiler<'_> {
             }
         }
         Ok(())
+    }
+
+    /// `match value:` with `case a, b:` branches and an optional `else:`.
+    /// The value stays on the stack until a branch is chosen.
+    fn cases(
+        &mut self,
+        line: usize,
+        head: &str,
+        body: &[SourceLine],
+        depth: usize,
+    ) -> Result<(), ScriptError> {
+        self.expression(head, line)?;
+        let indent = body[0].1;
+        let mut exits = Vec::new();
+        let mut otherwise = None;
+        let mut i = 0;
+        while i < body.len() {
+            let (at, level, text) = &body[i];
+            let (at, end) = (*at, body_end(body, i));
+            let inner = &body[i + 1..end];
+            let lower = text.to_ascii_lowercase();
+            let is_else = lower == "else:";
+            let is_case = lower.starts_with("case ") && lower.ends_with(':');
+            if *level != indent || !(is_else || is_case) {
+                return Err(err(at, "'match' only holds 'case' and 'else:' lines"));
+            }
+            if otherwise.is_some() {
+                return Err(err(at, "'else:' must be the last branch"));
+            }
+            if inner.is_empty() {
+                return Err(err(at, "this branch needs an indented body"));
+            }
+            i = end;
+            if is_else {
+                otherwise = Some(inner);
+                continue;
+            }
+            let count = self.values(text[5..text.len() - 1].trim(), at)?;
+            self.emit(at, Op::Case(count));
+            let skip = self.emit(at, Op::JumpUnless(0));
+            self.emit(at, Op::Pop(1));
+            self.block(inner, depth + 1)?;
+            exits.push(self.emit(at, Op::Jump(0)));
+            self.patch(skip);
+        }
+        self.emit(line, Op::Pop(1));
+        if let Some(inner) = otherwise {
+            self.block(inner, depth + 1)?;
+        }
+        for at in exits {
+            self.patch(at);
+        }
+        Ok(())
+    }
+
+    /// Compiles a comma separated list of expressions; returns how many.
+    fn values(&mut self, text: &str, line: usize) -> Result<usize, ScriptError> {
+        let tokens = lex(text, line)?;
+        let mut cursor = Cursor {
+            tokens: &tokens,
+            at: 0,
+            line,
+            nesting: 0,
+        };
+        let mut count = 0;
+        loop {
+            self.or(&mut cursor)?;
+            count += 1;
+            if !cursor.eat(",") {
+                break;
+            }
+        }
+        if cursor.at < tokens.len() {
+            return Err(err(line, format!("could not read '{text}'")));
+        }
+        Ok(count)
     }
 
     fn loop_body(&mut self, body: &[SourceLine], depth: usize) -> Result<Loop, ScriptError> {
@@ -780,7 +875,11 @@ impl Compiler<'_> {
             self.emit(line, Op::Pop(1));
             return Ok(());
         }
-        if matches!(verb.as_str(), "move" | "spin" | "jump" | "push") {
+        if lower == "stop" {
+            self.emit(line, Op::Stop);
+            return Ok(());
+        }
+        if matches!(verb.as_str(), "move" | "spin" | "jump" | "push" | "glide") {
             return self.object_command(line, first, &verb, tail);
         }
         if self.assignment(line, text)? {
@@ -798,7 +897,7 @@ impl Compiler<'_> {
         let hint = match suggest(&verb) {
             Some(close) => format!("did you mean '{close}'?"),
             None if verb == "fly" => "did you mean 'move'?".to_string(),
-            None => "use move, spin, jump, push, wait, or say".to_string(),
+            None => "use move, spin, jump, push, glide, wait, or say".to_string(),
         };
         Err(err(line, format!("unknown command '{verb}', {hint}")))
     }
@@ -828,6 +927,7 @@ impl Compiler<'_> {
             ('-', Binary::Sub),
             ('*', Binary::Mul),
             ('/', Binary::Div),
+            ('%', Binary::Rem),
         ]
         .into_iter()
         .find(|(symbol, _)| target.ends_with(*symbol));
@@ -886,6 +986,19 @@ impl Compiler<'_> {
         }
         let (way, amount) = tail.split_once(char::is_whitespace).ok_or_else(more)?;
         let way = way.to_ascii_lowercase();
+        if verb == "glide" {
+            let (distance, seconds) = amount.rsplit_once(" over ").ok_or_else(|| {
+                err(
+                    line,
+                    "expected '<object> glide <direction> <amount> over <seconds>'",
+                )
+            })?;
+            let direction = Direction::parse(&way, line)?;
+            self.expression(distance, line)?;
+            self.expression(seconds, line)?;
+            self.emit(line, Op::Glide(object, direction));
+            return Ok(());
+        }
         let op = match verb {
             "move" => Op::Move(object, Direction::parse(&way, line)?),
             "push" => Op::PushObject(object, Direction::parse(&way, line)?),
@@ -933,7 +1046,7 @@ impl Compiler<'_> {
         while let Some(open) = rest.find('{') {
             literal.push_str(&rest[..open]);
             rest = &rest[open..];
-            let Some(close) = rest.find('}') else {
+            let Some(close) = closing_brace(rest) else {
                 break;
             };
             let inner = &rest[1..close];
@@ -962,6 +1075,25 @@ impl Compiler<'_> {
         self.emit(line, Op::Say(parts));
         Ok(())
     }
+}
+
+/// Where the `{` that starts `text` closes, skipping quoted text.
+fn closing_brace(text: &str) -> Option<usize> {
+    let (mut depth, mut quoted) = (0usize, false);
+    for (at, c) in text.char_indices() {
+        match c {
+            '"' => quoted = !quoted,
+            '{' if !quoted => depth += 1,
+            '}' if !quoted => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(at);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// The first word, or quoted name, and what follows it.
@@ -1030,7 +1162,7 @@ fn event(text: &str, lower: &str) -> Option<Event> {
             .trim_matches('"')
             .to_string()
     };
-    if lower == "on start:" || lower.starts_with("every ") {
+    if lower == "on start:" || lower.starts_with("every ") || lower.starts_with("after ") {
         Some(Event::Play)
     } else if lower.starts_with("on tap ") {
         Some(Event::Tap(name(7)))
@@ -1040,6 +1172,8 @@ fn event(text: &str, lower: &str) -> Option<Event> {
         Some(Event::Key(name(7).to_ascii_lowercase()))
     } else if lower.starts_with("on button ") {
         Some(Event::Button(name(10).to_ascii_lowercase()))
+    } else if lower.starts_with("on message ") {
+        Some(Event::Message(name(11).to_ascii_lowercase()))
     } else {
         None
     }
@@ -1092,6 +1226,10 @@ pub fn parse(source: &str) -> Result<Program, ScriptError> {
                 let secs = lower[6..lower.len() - 1].trim();
                 lines.push((line, 0, "repeat forever:".to_string()));
                 lines.push((line, 4, format!("wait {secs}")));
+            }
+            if lower.starts_with("after ") {
+                let secs = lower[6..lower.len() - 1].trim();
+                lines.push((line, 0, format!("wait {secs}")));
             }
             events.push((event, lines));
             continue;
