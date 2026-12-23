@@ -94,15 +94,38 @@ on start:
 
 | Feature | Syntax |
 | --- | --- |
-| Math | `+ - * / %`, brackets, `+= -= *= /=` |
-| Logic | `== != < <= > >=`, `and or not`, `true false` |
-| Branches | `if`, `elif` / `else if`, `else` |
+| Math | `+ - * / %`, brackets, `+= -= *= /= %=` |
+| Logic | `== != < <= > >=`, `and or not`, `in`, `not in`, `true false` |
+| Branches | `if`, `elif` / `else if`, `else`, `match` with `case a, b:` |
+| Timers | `every 2s:`, `after 3s:`, `wait`, `wait until`, `stop` |
+| Messages | `send("name", value)` starts `on message name:`; the value is `data` |
+| Smooth movement | `cube glide up 3 over 2` |
 | Loops | `repeat n`, `repeat forever`, `while`, `for x in list`, `break`, `continue` |
 | Functions | `function f(a, b):`, `return`, `let` for locals |
 | Values | numbers, `"text"`, `true`/`false`, lists `[1, 2]`, `list[0]` |
 | Math built-ins | `abs min max floor ceil round sqrt sin cos random(a, b)` (angles in degrees) |
 | Other built-ins | `len str num range append` |
 | World | `x("name") y("name") z("name") distance("a", "b")` |
+
+More built-ins: `values(map)`, `count(list, item)`, `average(list)`,
+`wrap(v, low, high)`, `remap(v, a, b, c, d)`, `smooth(a, b, t)`,
+`nearest("cube", names)`, `speed("cube")` and
+`set_velocity("cube", x, y, z)`.
+
+```text
+on start:
+    state = "idle"
+    send("open", 3)
+
+on message open:
+    match data:
+        case 1, 2:
+            say small
+        case 3:
+            "cube" glide up data over 1
+        else:
+            say big
+```
 
 `say` fills in `{expressions}`.
 
