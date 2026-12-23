@@ -27,7 +27,7 @@ pub(crate) const SNIPPETS: [(&str, &str); 15] = [
     ("After", "after 3s:\n    say \"go!\"\n"),
 ];
 
-const WORDS: [&str; 71] = [
+const WORDS: [&str; 73] = [
     "grounded(",
     "save(",
     "load(",
@@ -45,6 +45,8 @@ const WORDS: [&str; 71] = [
     "ui_button(",
     "ui_bar(",
     "ui_hide(",
+    "node ",
+    "self.",
     "on start:",
     "on tap",
     "on collide",
