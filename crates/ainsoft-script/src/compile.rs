@@ -324,8 +324,7 @@ impl Compiler<'_> {
         let Some(want) = want else {
             return Ok(());
         };
-        let last = self.code.last().map(|(_, op)| op);
-        if let Some(found) = types::infer(last, &self.types, self.returns) {
+        if let Some(found) = types::infer(&self.code, &self.types, self.returns) {
             if found != want {
                 return Err(want.mismatch(found, what, line));
             }
