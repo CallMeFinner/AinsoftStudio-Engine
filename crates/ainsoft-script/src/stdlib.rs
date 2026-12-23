@@ -37,6 +37,15 @@ pub(crate) enum Lib {
     Exists,
     MoveTo,
     MoveToward,
+    Values,
+    Count,
+    Average,
+    Wrap,
+    Remap,
+    Smooth,
+    Nearest,
+    Speed,
+    SetVelocity,
 }
 
 /// The built-in called `name` and how many values it takes.
@@ -72,6 +81,15 @@ pub(crate) fn lookup(name: &str) -> Option<(Lib, usize)> {
         "exists" => (Exists, 1),
         "move_to" => (MoveTo, 4),
         "move_toward" => (MoveToward, 3),
+        "values" => (Values, 1),
+        "count" => (Count, 2),
+        "average" => (Average, 1),
+        "wrap" => (Wrap, 3),
+        "remap" => (Remap, 5),
+        "smooth" => (Smooth, 3),
+        "nearest" => (Nearest, 2),
+        "speed" => (Speed, 1),
+        "set_velocity" => (SetVelocity, 4),
         _ => return None,
     })
 }
@@ -272,6 +290,82 @@ pub(super) fn call(
                 return Err(no_object(line, &name, &*host));
             }
             Value::Bool(arrived)
+        }
+        Values => {
+            let Value::Map(map) = &args[0] else {
+                return Err(err(line, "values() needs a map"));
+            };
+            Value::List(map.values().cloned().collect())
+        }
+        Count => {
+            let found = match &args[0] {
+                Value::Text(t) if !text(1).is_empty() => t.matches(&text(1)).count(),
+                Value::Text(_) => 0,
+                other => list(other, line)?
+                    .iter()
+                    .filter(|i| i.same(&args[1]))
+                    .count(),
+            };
+            Value::Number(found as f64)
+        }
+        Average => {
+            let items = list(&args[0], line)?;
+            if items.is_empty() {
+                return Err(err(line, "average() needs a list with items"));
+            }
+            let mut total = 0.0;
+            for item in items {
+                total += number(item, line)?;
+            }
+            finite(total / items.len() as f64, line)?
+        }
+        Wrap => {
+            let (v, low, high) = (n(0)?, n(1)?, n(2)?);
+            if high <= low {
+                return Err(err(line, "wrap() needs low < high"));
+            }
+            finite(low + (v - low).rem_euclid(high - low), line)?
+        }
+        Remap => {
+            let (v, a, b, c, d) = (n(0)?, n(1)?, n(2)?, n(3)?, n(4)?);
+            if a == b {
+                return Err(err(line, "remap() needs two different input ends"));
+            }
+            finite(c + (v - a) / (b - a) * (d - c), line)?
+        }
+        Smooth => {
+            // lerp with a gentle start and end; t is kept in 0 to 1.
+            let (a, b, t) = (n(0)?, n(1)?, n(2)?.clamp(0.0, 1.0));
+            finite(a + (b - a) * t * t * (3.0 - 2.0 * t), line)?
+        }
+        Nearest => {
+            let name = text(0);
+            let Some(from) = host.position(&name) else {
+                return Err(no_object(line, &name, &*host));
+            };
+            // Names that are not in the world (hidden, collected) are skipped.
+            let best = list(&args[1], line)?
+                .iter()
+                .map(Value::to_string)
+                .filter(|other| !other.eq_ignore_ascii_case(&name))
+                .filter_map(|other| Some((host.position(&other)?.distance(from), other)))
+                .min_by(|a, b| a.0.total_cmp(&b.0));
+            Value::Text(best.map_or_else(String::new, |(_, other)| other))
+        }
+        Speed => {
+            let name = text(0);
+            let Some(velocity) = host.velocity(&name) else {
+                return Err(no_object(line, &name, &*host));
+            };
+            finite(f64::from(velocity.length()), line)?
+        }
+        SetVelocity => {
+            let name = text(0);
+            let velocity = glam::Vec3::new(n(1)? as f32, n(2)? as f32, n(3)? as f32);
+            if !host.set_velocity(&name, velocity) {
+                return Err(no_object(line, &name, &*host));
+            }
+            Value::Bool(false)
         }
     };
     Ok(value)
