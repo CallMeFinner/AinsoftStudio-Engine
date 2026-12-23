@@ -945,6 +945,27 @@ mod feature_tests {
     }
 
     #[test]
+    fn glide_ease_out_starts_fast_and_lands_exact() {
+        let program =
+            parse("on start:\n    cube glide up 2 over 1 ease out\n    say done\n").unwrap();
+        let mut scene = Scene::starter();
+        let start = scene.nodes()[1].transform.position.y;
+        let mut host = SceneHost {
+            scene: &mut scene,
+            said: Vec::new(),
+        };
+        let mut runner = Runner::new(&program);
+        runner.tick(0.0, &mut host).unwrap();
+        runner.tick(0.5, &mut host).unwrap();
+        // Half the time, three quarters of the distance.
+        assert!((host.position("cube").unwrap().y - start - 1.5).abs() < 0.001);
+        runner.tick(0.6, &mut host).unwrap();
+        assert!((host.position("cube").unwrap().y - start - 2.0).abs() < 0.001);
+        assert_eq!(host.said, ["done"]);
+        assert!(parse("on start:\n    cube glide up 2 over 1 ease wobbly\n").is_err());
+    }
+
+    #[test]
     fn after_waits_once() {
         let program = parse("after 2s:\n    say go\n").unwrap();
         let mut scene = Scene::starter();
