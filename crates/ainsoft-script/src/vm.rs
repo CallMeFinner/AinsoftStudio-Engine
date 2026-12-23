@@ -129,7 +129,7 @@ pub(crate) enum Op {
     JumpObject(String),
     PushObject(String, Direction),
     /// Stack holds the distance and the seconds.
-    Glide(String, Direction),
+    Glide(String, Direction, Ease),
     /// Pops this many values; pushes whether the one below equals any.
     Case(usize),
     /// Ends this block.
@@ -154,11 +154,35 @@ struct Thread {
     glide: Option<Glide>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Ease {
+    Linear,
+    In,
+    Out,
+    InOut,
+}
+
+impl Ease {
+    /// Progress 0..1 reshaped by the easing curve.
+    fn at(self, t: f32) -> f32 {
+        let t = t.clamp(0.0, 1.0);
+        match self {
+            Ease::Linear => t,
+            Ease::In => t * t,
+            Ease::Out => 1.0 - (1.0 - t) * (1.0 - t),
+            Ease::InOut => t * t * (3.0 - 2.0 * t),
+        }
+    }
+}
+
 /// A movement spread over several frames.
 struct Glide {
     object: String,
-    left: glam::Vec3,
+    total: glam::Vec3,
+    moved: f32,
+    elapsed: f32,
     seconds: f32,
+    ease: Ease,
     line: usize,
 }
 
@@ -383,18 +407,19 @@ impl Thread {
     ) -> Result<(), ScriptError> {
         let mut leftover = 0.0;
         if let Some(glide) = &mut self.glide {
-            let step = dt.max(0.0).min(glide.seconds);
-            let done = glide.seconds - step <= 1e-6;
-            let part = if done {
-                glide.left
+            let step = dt.max(0.0).min(glide.seconds - glide.elapsed);
+            glide.elapsed += step;
+            let done = glide.seconds - glide.elapsed <= 1e-6;
+            let progress = if done {
+                1.0
             } else {
-                glide.left * (step / glide.seconds)
+                glide.ease.at(glide.elapsed / glide.seconds)
             };
+            let part = glide.total * (progress - glide.moved);
+            glide.moved = progress;
             if !host.move_object(&glide.object, part) {
                 return Err(no_object(glide.line, &glide.object, host));
             }
-            glide.left -= part;
-            glide.seconds -= step;
             if !done {
                 return Ok(());
             }
@@ -666,7 +691,7 @@ impl Thread {
                     self.frames.clear();
                     self.stack.clear();
                 }
-                Op::Glide(object, direction) => {
+                Op::Glide(object, direction, ease) => {
                     let seconds = self.number(line)? as f32;
                     let left = direction.vector() * self.number(line)? as f32;
                     // An instant glide is a move; this also checks the name.
@@ -681,8 +706,11 @@ impl Thread {
                     if seconds > 0.0 {
                         self.glide = Some(Glide {
                             object,
-                            left,
+                            total: left,
+                            moved: 0.0,
+                            elapsed: 0.0,
                             seconds,
+                            ease,
                             line,
                         });
                         return Ok(());
