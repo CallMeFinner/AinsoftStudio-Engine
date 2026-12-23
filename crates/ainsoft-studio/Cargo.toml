@@ -24,3 +24,6 @@ pollster.workspace = true
 log.workspace = true
 raw-window-handle.workspace = true
 rapier3d.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+ndk = { version = "0.9", features = ["audio", "api-level-28"] }
