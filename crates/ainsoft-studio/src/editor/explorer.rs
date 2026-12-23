@@ -369,6 +369,7 @@ fn name_field(ui: &mut egui::Ui, st: &mut EditorState) {
         if ui.add(field).changed() {
             if let Some(node) = st.scene.node_mut(id) {
                 node.name = name.clone();
+                st.note_rename(id);
             }
         }
     });
