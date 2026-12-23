@@ -137,25 +137,48 @@ fn too_big(line: usize) -> ScriptError {
     err(line, "list or text is too big")
 }
 
-fn encode(v: &Value) -> String {
+fn to_json(v: &Value) -> serde_json::Value {
     match v {
-        Value::Number(n) => format!("n:{n}"),
-        Value::Bool(b) => format!("b:{b}"),
-        Value::Text(t) => format!("t:{t}"),
-        Value::List(l) => format!(
-            "l:{}",
-            l.iter().map(encode).collect::<Vec<_>>().join("\u{1}")
-        ),
-        Value::Map(m) => format!(
-            "m:{}",
-            m.iter()
-                .map(|(k, v)| format!("{k}\u{2}{}", encode(v)))
-                .collect::<Vec<_>>()
-                .join("\u{1}")
-        ),
+        Value::Number(n) => serde_json::json!(n),
+        Value::Bool(b) => serde_json::json!(b),
+        Value::Text(t) => serde_json::json!(t),
+        Value::List(l) => serde_json::Value::Array(l.iter().map(to_json).collect()),
+        Value::Map(m) => {
+            serde_json::Value::Object(m.iter().map(|(k, v)| (k.clone(), to_json(v))).collect())
+        }
     }
 }
+
+fn from_json(v: &serde_json::Value) -> Value {
+    match v {
+        serde_json::Value::Number(n) => Value::Number(n.as_f64().unwrap_or(0.0)),
+        serde_json::Value::Bool(b) => Value::Bool(*b),
+        serde_json::Value::String(t) => Value::Text(t.clone()),
+        serde_json::Value::Array(l) => Value::List(l.iter().map(from_json).collect()),
+        serde_json::Value::Object(m) => {
+            Value::Map(m.iter().map(|(k, v)| (k.clone(), from_json(v))).collect())
+        }
+        serde_json::Value::Null => Value::Text(String::new()),
+    }
+}
+
+/// Saved as JSON (`j:` + JSON) so nested lists/maps and text containing
+/// separators or quotes survive exactly.
+fn encode(v: &Value) -> String {
+    format!("j:{}", to_json(v))
+}
+
 fn decode(s: &str) -> Value {
+    if let Some(json) = s.strip_prefix("j:") {
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(json) {
+            return from_json(&value);
+        }
+    }
+    decode_legacy(s)
+}
+
+/// The old prefix/separator format, kept so saves from older builds load.
+fn decode_legacy(s: &str) -> Value {
     let (kind, rest) = s.split_at(2.min(s.len()));
     match kind {
         "n:" => Value::Number(rest.parse().unwrap_or(0.0)),
@@ -163,13 +186,13 @@ fn decode(s: &str) -> Value {
         "l:" => Value::List(if rest.is_empty() {
             vec![]
         } else {
-            rest.split('\u{1}').map(decode).collect()
+            rest.split('\u{1}').map(decode_legacy).collect()
         }),
         "m:" => Value::Map(
             rest.split('\u{1}')
                 .filter_map(|e| {
                     e.split_once('\u{2}')
-                        .map(|(k, v)| (k.to_string(), decode(v)))
+                        .map(|(k, v)| (k.to_string(), decode_legacy(v)))
                 })
                 .collect(),
         ),
@@ -177,6 +200,7 @@ fn decode(s: &str) -> Value {
         _ => Value::Text(s.to_string()),
     }
 }
+
 pub(super) fn call(
     function: Lib,
     args: &[Value],
@@ -524,6 +548,23 @@ mod tests {
             "    say {load(\"l\")}\n    say {load(\"m\")}\n",
         );
         assert_eq!(said(source), ["8", "hi", "true", "[1, 2]", "{gold: 5}"]);
+    }
+
+    #[test]
+    fn save_load_nested_and_legacy() {
+        let source = concat!(
+            "on start:\n",
+            "    bag = {\"items\": [\"a,b\", {\"gold\": 5}], \"name\": \"x,y:z\"}\n    save(\"bag\", bag)\n",
+            "    bag = load(\"bag\")\n",
+            "    say {bag.name}\n    say {bag.items}\n",
+        );
+        assert_eq!(said(source), ["x,y:z", "[a,b, {gold: 5}]"]);
+        // Saves written by older builds still load.
+        assert_eq!(super::decode("n:7"), crate::value::Value::Number(7.0));
+        assert_eq!(
+            super::decode("t:hi"),
+            crate::value::Value::Text("hi".into())
+        );
     }
 
     #[test]
