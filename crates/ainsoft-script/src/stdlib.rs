@@ -313,7 +313,7 @@ pub(super) fn call(
         }
         Time => finite(clock, line)?,
         Exists => Value::Bool(host.position(&text(0)).is_some()),
-        Grounded => Value::Bool(host.position(&text(0)).is_some_and(|p| p.y <= 0.6)),
+        Grounded => Value::Bool(host.grounded(&text(0))),
         Save => {
             host.save_data(&text(0), &encode(&args[1]));
             Value::Bool(true)
@@ -502,6 +502,16 @@ mod tests {
     fn grounded_reports_floor_contact() {
         let source = "on start:\n    say {grounded(\"cube\")}\n";
         assert_eq!(said(source), ["true"]);
+    }
+
+    #[test]
+    fn grounded_works_in_an_if() {
+        let source = concat!(
+            "on start:\n",
+            "    if grounded(\"cube\"):\n",
+            "        say yes\n",
+        );
+        assert_eq!(said(source), ["yes"]);
     }
 
     #[test]
