@@ -25,8 +25,11 @@ pub(crate) fn play(from: f32, to: f32, seconds: f32) {
     let _ = tone(from, to, seconds);
 }
 
+#[cfg(not(target_os = "android"))]
+pub(crate) fn stop() {}
+
 #[cfg(target_os = "android")]
-pub(crate) use android::play;
+pub(crate) use android::{play, stop};
 
 #[cfg(target_os = "android")]
 mod android {
@@ -87,6 +90,13 @@ mod android {
             voices,
             lost,
         })
+    }
+
+    /// Closes the stream so it does not keep the audio path awake.
+    pub(crate) fn stop() {
+        if let Ok(mut player) = PLAYER.lock() {
+            *player = None;
+        }
     }
 
     pub(crate) fn play(from: f32, to: f32, seconds: f32) {
