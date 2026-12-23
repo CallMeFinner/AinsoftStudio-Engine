@@ -74,18 +74,32 @@ impl Type {
 
 /// The type the last instruction leaves behind, when it is certain.
 pub(crate) fn infer(
-    op: Option<&Op>,
+    code: &[(usize, Op)],
     vars: &HashMap<String, Type>,
     returns: &[Option<Type>],
 ) -> Option<Type> {
     use Binary as B;
     use Builtin as F;
-    Some(match op? {
+    let op = &code.last()?.1;
+    Some(match op {
         Op::Push(value) => Type::of(value),
         Op::Load(name) => return vars.get(name).copied(),
         Op::Call(id) => return returns.get(*id).copied().flatten(),
         Op::Not | Op::ToBool => Type::Bool,
         Op::Neg => Type::Number,
+        Op::Binary(B::Add) => {
+            // Text on either side makes text; two numbers make a number.
+            let operand = |back: usize| match code.get(code.len().checked_sub(back)?) {
+                Some((_, Op::Push(value))) => Some(Type::of(value)),
+                Some((_, Op::Load(name))) => vars.get(name).copied(),
+                _ => None,
+            };
+            match (operand(3), operand(2)) {
+                (Some(Type::Text), Some(_)) | (Some(_), Some(Type::Text)) => Type::Text,
+                (Some(Type::Number), Some(Type::Number)) => Type::Number,
+                _ => return None,
+            }
+        }
         Op::Binary(B::Sub | B::Mul | B::Div | B::Rem) => Type::Number,
         Op::Binary(B::Eq | B::Ne | B::Lt | B::Le | B::Gt | B::Ge | B::In) => Type::Bool,
         Op::List(_) => Type::List,
@@ -97,7 +111,10 @@ pub(crate) fn infer(
             F::Str => Type::Text,
             F::Range | F::Append | F::Keys => Type::List,
             F::Has => Type::Bool,
-            _ => return None,
+            F::Burst | F::UiText | F::UiButton | F::UiBar | F::UiHide | F::Sound | F::Beep => {
+                Type::Bool
+            }
+            F::Remove | F::Send => return None,
         },
         Op::Lib(function, _) => match function {
             Lib::Clamp | Lib::Lerp | Lib::Sign | Lib::Pow | Lib::Tan => Type::Number,
@@ -267,6 +284,17 @@ mod tests {
         assert_eq!(play(good).unwrap(), ["7"]);
         let bad = good.replace("7)", "\"full\")");
         assert!(play(&bad).is_err());
+    }
+
+    #[test]
+    fn strict_builtin_and_add_types() {
+        // Effects give back false, so they are bool, caught before Play.
+        assert!(parse("on start:\n    let hp: number = ui_text(\"a\", \"hi\", 1, 1)\n").is_err());
+        assert!(parse("on start:\n    let s: text = 1 + 2\n").is_err());
+        assert!(parse("on start:\n    let n: number = \"a\" + \"b\"\n").is_err());
+        assert!(parse("on start:\n    let s: text = \"a\" + \"b\"\n").is_ok());
+        // Unknown left side: no false compile error, runtime check decides.
+        assert!(parse("on start:\n    let s: text = hp + 1\n").is_ok());
     }
 
     #[test]
