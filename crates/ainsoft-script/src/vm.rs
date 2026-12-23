@@ -256,6 +256,18 @@ impl Runner {
         }
     }
 
+    /// Live variables for the debugger panel, sorted by name.
+    pub fn variables(&self) -> Vec<(String, String)> {
+        let mut vars: Vec<(String, String)> = self
+            .shared
+            .vars
+            .iter()
+            .map(|(name, value)| (name.clone(), value.to_string()))
+            .collect();
+        vars.sort();
+        vars
+    }
+
     /// True once if a handler could not start because too many were running.
     pub fn take_dropped(&mut self) -> bool {
         std::mem::take(&mut self.dropped)
