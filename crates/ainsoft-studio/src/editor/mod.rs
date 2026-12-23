@@ -403,7 +403,9 @@ impl EditorState {
 
     /// Drops the world; the editor scene was never touched.
     pub(crate) fn stop(&mut self) {
-        self.physics = None;
+        if let Some(world) = self.physics.take() {
+            self.scene.saved_data = world.saved_data;
+        }
         self.script_runner = None;
         self.script_program = None;
         self.run = RunState::Stopped;
