@@ -92,6 +92,7 @@ fn half_extent_y(kind: NodeKind, scale: glam::Vec3, rotation: glam::Quat) -> f32
 
 struct Tracked {
     handle: RigidBodyHandle,
+    collider: ColliderHandle,
     /// Scale is not simulated; it is carried through so `transform`
     /// returns a complete `Transform` the renderer can use as is.
     scale: glam::Vec3,
@@ -274,6 +275,7 @@ impl PhysicsWorld {
                 node.id,
                 Tracked {
                     handle: body,
+                    collider,
                     scale: t.scale,
                 },
             );
@@ -377,6 +379,33 @@ impl ainsoft_script::ScriptHost for PhysicsWorld {
         let id = self.names.get(&name.to_ascii_lowercase())?;
         let body = self.bodies.get(self.tracked.get(id)?.handle)?;
         Some(from_phys_vec(body.position().translation))
+    }
+
+    fn grounded(&self, name: &str) -> bool {
+        let Some(id) = self.names.get(&name.to_ascii_lowercase()) else {
+            return false;
+        };
+        let Some(tracked) = self.tracked.get(id) else {
+            return false;
+        };
+        // Real contact: something touches this object from below, so the
+        // contact normal (pointing from the first collider to the second)
+        // must point down away from this object, or up toward it.
+        self.narrow_phase.contact_pairs().any(|pair| {
+            if !pair.has_any_active_contact() {
+                return false;
+            }
+            let sign = if pair.collider1 == tracked.collider {
+                -1.0
+            } else if pair.collider2 == tracked.collider {
+                1.0
+            } else {
+                return false;
+            };
+            pair.manifolds()
+                .iter()
+                .any(|m| sign * m.data.normal.y > 0.5)
+        })
     }
 
     fn move_object(&mut self, name: &str, delta: glam::Vec3) -> bool {
@@ -522,6 +551,37 @@ mod tests {
         }
         assert_eq!(hits.iter().filter(|n| *n == "Box").count(), 1, "{hits:?}");
         assert_eq!(hits.iter().filter(|n| *n == "Cube").count(), 1, "{hits:?}");
+    }
+
+    #[test]
+    fn grounded_needs_a_real_contact_below() {
+        use ainsoft_script::ScriptHost;
+        // In the air: not grounded, even though it will land later.
+        let (scene, _) = scene_with_cube(Transform::from_position(Vec3::new(0.0, 3.0, 0.0)));
+        let mut world = PhysicsWorld::from_scene(&scene);
+        world.step();
+        assert!(!world.grounded("cube"));
+        // Landed on the ground: grounded.
+        for _ in 0..180 {
+            world.step();
+        }
+        assert!(world.grounded("cube"));
+
+        // Standing on a raised platform: grounded far above y=0.6, which
+        // the old height check got wrong.
+        let (mut scene, _) = scene_with_cube(Transform::from_position(Vec3::new(0.0, 4.0, 0.0)));
+        scene.add_node_kind(
+            "Platform",
+            NodeKind::Cube,
+            None,
+            Transform::from_position(Vec3::new(0.0, 2.0, 0.0)),
+        );
+        let mut world = PhysicsWorld::from_scene(&scene);
+        for _ in 0..180 {
+            world.step();
+        }
+        assert!(world.grounded("cube"));
+        assert!(!world.grounded("missing"));
     }
 
     #[test]
