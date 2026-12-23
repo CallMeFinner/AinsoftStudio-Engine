@@ -47,6 +47,8 @@ pub(crate) enum Lib {
     Speed,
     SetVelocity,
     Grounded,
+    Save,
+    Load,
 }
 
 /// The built-in called `name` and how many values it takes.
@@ -92,6 +94,8 @@ pub(crate) fn lookup(name: &str) -> Option<(Lib, usize)> {
         "speed" => (Speed, 1),
         "set_velocity" => (SetVelocity, 4),
         "grounded" => (Grounded, 1),
+        "save" => (Save, 2),
+        "load" => (Load, 1),
         _ => return None,
     })
 }
@@ -131,6 +135,46 @@ fn too_big(line: usize) -> ScriptError {
     err(line, "list or text is too big")
 }
 
+fn encode(v: &Value) -> String {
+    match v {
+        Value::Number(n) => format!("n:{n}"),
+        Value::Bool(b) => format!("b:{b}"),
+        Value::Text(t) => format!("t:{t}"),
+        Value::List(l) => format!(
+            "l:{}",
+            l.iter().map(encode).collect::<Vec<_>>().join("\u{1}")
+        ),
+        Value::Map(m) => format!(
+            "m:{}",
+            m.iter()
+                .map(|(k, v)| format!("{k}\u{2}{}", encode(v)))
+                .collect::<Vec<_>>()
+                .join("\u{1}")
+        ),
+    }
+}
+fn decode(s: &str) -> Value {
+    let (kind, rest) = s.split_at(2.min(s.len()));
+    match kind {
+        "n:" => Value::Number(rest.parse().unwrap_or(0.0)),
+        "b:" => Value::Bool(rest == "true"),
+        "l:" => Value::List(if rest.is_empty() {
+            vec![]
+        } else {
+            rest.split('\u{1}').map(decode).collect()
+        }),
+        "m:" => Value::Map(
+            rest.split('\u{1}')
+                .filter_map(|e| {
+                    e.split_once('\u{2}')
+                        .map(|(k, v)| (k.to_string(), decode(v)))
+                })
+                .collect(),
+        ),
+        "t:" => Value::Text(rest.to_string()),
+        _ => Value::Text(s.to_string()),
+    }
+}
 pub(super) fn call(
     function: Lib,
     args: &[Value],
@@ -268,6 +312,13 @@ pub(super) fn call(
         Time => finite(clock, line)?,
         Exists => Value::Bool(host.position(&text(0)).is_some()),
         Grounded => Value::Bool(host.position(&text(0)).is_some_and(|p| p.y <= 0.6)),
+        Save => {
+            host.save_data(&text(0), &encode(&args[1]));
+            Value::Bool(true)
+        }
+        Load => host
+            .load_data(&text(0))
+            .map_or(Value::Text(String::new()), |v| decode(&v)),
         MoveTo | MoveToward => {
             let name = text(0);
             let Some(from) = host.position(&name) else {
@@ -416,6 +467,18 @@ mod tests {
     fn grounded_reports_floor_contact() {
         let source = "on start:\n    say {grounded(\"cube\")}\n";
         assert_eq!(said(source), ["true"]);
+    }
+
+    #[test]
+    fn save_and_load_data() {
+        let source = concat!(
+            "on start:\n",
+            "    save(\"n\", 7)\n    save(\"t\", \"hi\")\n    save(\"b\", true)\n",
+            "    save(\"l\", [1, 2])\n    save(\"m\", {\"gold\": 5})\n",
+            "    say {load(\"n\") + 1}\n    say {load(\"t\")}\n    say {load(\"b\")}\n",
+            "    say {load(\"l\")}\n    say {load(\"m\")}\n",
+        );
+        assert_eq!(said(source), ["8", "hi", "true", "[1, 2]", "{gold: 5}"]);
     }
 
     #[test]
