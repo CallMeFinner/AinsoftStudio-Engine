@@ -1,79 +1,32 @@
 //! AE, the engine's own beginner scripting language.
 //!
-//! Phase 1 syntax:
 //! ```text
+//! function boost(power):
+//!     return power * 2
+//!
 //! on start:
-//!     cube move up 2
-//!     cube spin y 90
-//!     wait 1
-//!     cube move down 2
+//!     speeds = [1, 2, 3]
+//!     for s in speeds:
+//!         cube move up boost(s) / 2
+//!         wait 0.5
+//!     say "done at height {y("cube")}"
 //!
 //! on tap cube:
-//!     cube jump 5
-//!     cube push right 3
+//!     taps += 1
+//!     if taps > 3 and y("cube") < 5:
+//!         cube jump 5
 //! ```
-//! Object names match scene node names, case-insensitive.
+//! Object, variable and function names are case-insensitive.
+
+mod compile;
+mod value;
+mod vm;
 
 use ainsoft_core::{glam, Scene};
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Command {
-    pub line: usize,
-    pub kind: CommandKind,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub enum CommandKind {
-    Move {
-        object: String,
-        direction: Direction,
-        amount: f32,
-    },
-    Spin {
-        object: String,
-        axis: Axis,
-        degrees: f32,
-    },
-    Jump {
-        object: String,
-        power: f32,
-    },
-    Push {
-        object: String,
-        direction: Direction,
-        amount: f32,
-    },
-    Wait {
-        seconds: f32,
-    },
-    Say {
-        text: String,
-    },
-    Assign {
-        name: String,
-        value: Expr,
-    },
-    If {
-        name: String,
-        op: String,
-        value: f32,
-        skip: usize,
-    },
-    Skip {
-        skip: usize,
-    },
-    /// End of a `repeat forever:` body: jump back `back` commands.
-    Loop {
-        back: usize,
-    },
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub enum Expr {
-    Number(f32),
-    Add(String, f32),
-    Sub(String, f32),
-}
+pub use compile::parse;
+pub use value::Value;
+pub use vm::Runner;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
@@ -83,10 +36,11 @@ pub enum Event {
     Key(String),
 }
 
+/// One compiled event handler.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Block {
     pub event: Event,
-    pub commands: Vec<Command>,
+    code: vm::Code,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,7 +54,7 @@ pub enum Direction {
 }
 
 impl Direction {
-    fn parse(text: &str, line: usize) -> Result<Self, ScriptError> {
+    pub(crate) fn parse(text: &str, line: usize) -> Result<Self, ScriptError> {
         match text {
             "up" => Ok(Self::Up),
             "down" => Ok(Self::Down),
@@ -137,6 +91,7 @@ pub enum Axis {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Program {
     pub blocks: Vec<Block>,
+    functions: std::sync::Arc<Vec<vm::Function>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -162,7 +117,7 @@ impl ScriptError {
             .lines()
             .nth(self.line.saturating_sub(1))
             .unwrap_or("");
-        let code = strip_comment(raw).trim_end();
+        let code = compile::strip_comment(raw).trim_end();
         let found = self.message.split('\'').nth(1).and_then(|word| {
             let lower = code.to_ascii_lowercase();
             let at = lower.find(&word.to_ascii_lowercase())?;
@@ -180,465 +135,32 @@ impl ScriptError {
 
 /// The command `word` is most likely a typo of: one wrong, missing or
 /// extra letter, or two swapped.
-fn suggest(word: &str) -> Option<&'static str> {
+pub(crate) fn suggest(word: &str) -> Option<&'static str> {
     let word: Vec<char> = word.chars().collect();
-    ["move", "spin", "jump", "push", "wait", "say"]
-        .into_iter()
-        .find(|verb| {
-            let verb: Vec<char> = verb.chars().collect();
-            let same = word.iter().zip(&verb).take_while(|(a, b)| a == b).count();
-            let (a, b) = (&word[same..], &verb[same..]);
-            match (a, b) {
-                ([x, y, rest @ ..], [p, q, tail @ ..]) if x == q && y == p => rest == tail,
-                _ => {
-                    (!a.is_empty() && !b.is_empty() && a[1..] == b[1..])
-                        || (!a.is_empty() && a[1..] == *b)
-                        || (!b.is_empty() && *a == b[1..])
-                }
+    [
+        "move", "spin", "jump", "push", "wait", "say", "while", "for", "repeat", "return", "break",
+    ]
+    .into_iter()
+    .find(|verb| {
+        let verb: Vec<char> = verb.chars().collect();
+        let same = word.iter().zip(&verb).take_while(|(a, b)| a == b).count();
+        let (a, b) = (&word[same..], &verb[same..]);
+        match (a, b) {
+            ([x, y, rest @ ..], [p, q, tail @ ..]) if x == q && y == p => rest == tail,
+            _ => {
+                (!a.is_empty() && !b.is_empty() && a[1..] == b[1..])
+                    || (!a.is_empty() && a[1..] == *b)
+                    || (!b.is_empty() && *a == b[1..])
             }
-        })
+        }
+    })
 }
 
-fn err(line: usize, message: impl Into<String>) -> ScriptError {
+pub(crate) fn err(line: usize, message: impl Into<String>) -> ScriptError {
     ScriptError {
         line,
         message: message.into(),
     }
-}
-
-/// Removes a `#` comment. A `#` inside quotes is text. On a `say` line
-/// only a `#` followed by a space (or ending the line) starts a comment,
-/// so `say Level #1` keeps its number.
-fn strip_comment(raw: &str) -> &str {
-    let is_say = raw
-        .split_whitespace()
-        .next()
-        .is_some_and(|word| word.eq_ignore_ascii_case("say"));
-    let mut quoted = false;
-    for (at, ch) in raw.char_indices() {
-        match ch {
-            '"' => quoted = !quoted,
-            '#' if !quoted => {
-                let next = raw[at + 1..].chars().next();
-                if !is_say || next.is_none_or(char::is_whitespace) {
-                    return &raw[..at];
-                }
-            }
-            _ => {}
-        }
-    }
-    raw
-}
-
-/// Tokenizer: words, quoted names ("Cube 2"), and numbers.
-fn tokenize(text: &str, line: usize) -> Result<Vec<String>, ScriptError> {
-    let mut tokens = Vec::new();
-    let mut chars = text.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch.is_whitespace() {
-            continue;
-        }
-        if ch == '"' {
-            let mut word = String::new();
-            let mut closed = false;
-            for next in chars.by_ref() {
-                if next == '"' {
-                    closed = true;
-                    break;
-                }
-                word.push(next);
-            }
-            if !closed {
-                return Err(err(line, "missing closing quote"));
-            }
-            tokens.push(word);
-        } else {
-            let mut word = String::from(ch);
-            while let Some(&next) = chars.peek() {
-                if next.is_whitespace() {
-                    break;
-                }
-                word.push(next);
-                chars.next();
-            }
-            tokens.push(word);
-        }
-    }
-    Ok(tokens)
-}
-
-type SourceLine = (usize, usize, String); // line, indent, text
-
-/// Width of a line's leading whitespace; a tab counts as four spaces.
-fn indent_width(raw: &str) -> usize {
-    raw.chars()
-        .take_while(|c| c.is_whitespace())
-        .map(|c| if c == '\t' { 4 } else { 1 })
-        .sum()
-}
-
-/// Rewrites the `node <name>:` shorthand into plain event syntax. Lines
-/// keep their relative indentation and their line numbers.
-fn expand_shorthand(source: &str) -> String {
-    let mut node = String::new();
-    // Indent of the first line inside the current `node` section.
-    let mut base: Option<usize> = None;
-    let mut out = Vec::new();
-    for raw in source.lines() {
-        let trimmed = raw.trim();
-        let lower = trimmed.to_ascii_lowercase();
-        if lower.starts_with("node ") && lower.ends_with(':') {
-            node = trimmed[5..trimmed.len() - 1].trim().to_string();
-            base = None;
-            out.push(String::new());
-            continue;
-        }
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            out.push(String::new());
-            continue;
-        }
-        let mut indent = indent_width(raw);
-        if !node.is_empty() {
-            let base = *base.get_or_insert(indent);
-            if indent < base {
-                node.clear();
-            } else {
-                indent -= base;
-            }
-        }
-        let mut text = trimmed.to_string();
-        if lower == "on tap:" && !node.is_empty() {
-            text = format!("on tap {node}:");
-        } else if lower.starts_with("every ") && lower.ends_with("s:") {
-            text = format!("every {}:", &trimmed[6..trimmed.len() - 2]);
-        } else if lower.starts_with("self.") {
-            let inner = trimmed[5..].trim_end_matches(')');
-            if let Some((verb, args)) = inner.split_once('(') {
-                let args = args.replace(',', " ");
-                text = format!("{node} {verb} {args}");
-            }
-        } else if lower.starts_with("ui.set(") {
-            text = format!("say {}", trimmed[7..].trim_end_matches(')'));
-        }
-        out.push(format!("{}{}", " ".repeat(indent), text));
-    }
-    out.join("\n")
-}
-
-pub fn parse(source: &str) -> Result<Program, ScriptError> {
-    let source = expand_shorthand(source);
-
-    let mut pending: Vec<(Event, Vec<SourceLine>)> = Vec::new();
-    let mut current: Option<(Event, Vec<SourceLine>)> = None;
-    let mut functions: std::collections::HashMap<String, Vec<SourceLine>> =
-        std::collections::HashMap::new();
-    let mut function: Option<(String, Vec<SourceLine>)> = None;
-
-    for (index, raw) in source.lines().enumerate() {
-        let line = index + 1;
-        let indent = indent_width(raw);
-        let text = strip_comment(raw).trim().to_string();
-        if text.is_empty() {
-            continue;
-        }
-        let lower = text.to_ascii_lowercase();
-        if function.is_some() {
-            if indent > 0 {
-                function
-                    .as_mut()
-                    .expect("function")
-                    .1
-                    .push((line, indent, text));
-                continue;
-            }
-            let done = function.take().expect("function");
-            functions.insert(done.0, done.1);
-        }
-        if lower.starts_with("function ") && lower.ends_with(':') {
-            let name = lower[9..lower.len() - 1].trim().to_string();
-            function = Some((name, Vec::new()));
-            continue;
-        }
-        if lower == "on start:"
-            || (lower.starts_with("on tap ") && lower.ends_with(':'))
-            || (lower.starts_with("every ") && lower.ends_with(':'))
-            || (lower.starts_with("on collide ") && lower.ends_with(':'))
-            || (lower.starts_with("on key ") && lower.ends_with(':'))
-        {
-            pending.extend(current.take());
-            let event = if lower == "on start:" || lower.starts_with("every ") {
-                Event::Play
-            } else if lower.starts_with("on collide ") {
-                Event::Collide(
-                    text[11..text.len() - 1]
-                        .trim()
-                        .trim_matches('"')
-                        .to_string(),
-                )
-            } else if lower.starts_with("on key ") {
-                Event::Key(text[7..text.len() - 1].trim().to_ascii_lowercase())
-            } else {
-                Event::Tap(text[7..text.len() - 1].trim().trim_matches('"').to_string())
-            };
-            let mut lines = Vec::new();
-            if lower.starts_with("every ") {
-                let secs = lower[6..lower.len() - 1].trim();
-                lines.push((line, 0, "repeat forever:".to_string()));
-                lines.push((line, 4, format!("wait {secs}")));
-            }
-            current = Some((event, lines));
-            continue;
-        }
-        let Some((_, lines)) = current.as_mut() else {
-            return Err(err(line, "start with 'on start:'"));
-        };
-        lines.push((line, indent, text));
-    }
-    if let Some(done) = function.take() {
-        functions.insert(done.0, done.1);
-    }
-    pending.extend(current.take());
-    let mut blocks = Vec::new();
-    for (event, lines) in pending {
-        let commands = parse_commands(&lines, &functions, 0)?;
-        blocks.push(Block { event, commands });
-    }
-    for body in functions.values() {
-        parse_commands(body, &functions, 0)?;
-    }
-    if blocks.is_empty() {
-        return Err(err(1, "start with 'on start:'"));
-    }
-    Ok(Program { blocks })
-}
-
-fn parse_commands(
-    lines: &[SourceLine],
-    functions: &std::collections::HashMap<String, Vec<SourceLine>>,
-    depth: usize,
-) -> Result<Vec<Command>, ScriptError> {
-    if depth > 16 {
-        return Err(err(
-            lines.first().map(|l| l.0).unwrap_or(1),
-            "blocks nested too deep",
-        ));
-    }
-    let mut commands = Vec::new();
-    let mut i = 0;
-    while i < lines.len() {
-        let (line, indent, text) = &lines[i];
-        let line = *line;
-        let lower = text.to_ascii_lowercase();
-        // Collect indented body for repeat / if / else.
-        let body = |from: usize| -> (Vec<SourceLine>, usize) {
-            let mut out = Vec::new();
-            let mut j = from;
-            while j < lines.len() && lines[j].1 > *indent {
-                out.push(lines[j].clone());
-                j += 1;
-            }
-            (out, j)
-        };
-        if lower.starts_with("repeat ") && lower.ends_with(':') {
-            let count_text = lower[7..lower.len() - 1].trim();
-            let forever = count_text == "forever";
-            let count = if forever {
-                1
-            } else {
-                let n = parse_number(count_text, line)?;
-                if n < 0.0 || n.fract() != 0.0 || n > 1000.0 {
-                    return Err(err(line, "repeat count must be a whole number 0 to 1000"));
-                }
-                n as usize
-            };
-            let (body_lines, next) = body(i + 1);
-            if body_lines.is_empty() {
-                return Err(err(line, "'repeat' needs an indented body"));
-            }
-            let inner = parse_commands(&body_lines, functions, depth + 1)?;
-            for _ in 0..count {
-                commands.extend(inner.clone());
-                if commands.len() > 10000 {
-                    return Err(err(line, "script too large (step budget)"));
-                }
-            }
-            if forever {
-                commands.push(Command {
-                    line,
-                    kind: CommandKind::Loop { back: inner.len() },
-                });
-            }
-            i = next;
-            continue;
-        }
-        if lower.starts_with("if ") && lower.ends_with(':') {
-            let cond: Vec<&str> = lower[3..lower.len() - 1].split_whitespace().collect();
-            if cond.len() != 3 || !matches!(cond[1], ">" | "<" | ">=" | "<=" | "==") {
-                return Err(err(line, "expected 'if <name> > <number>:'"));
-            }
-            let (body_lines, next) = body(i + 1);
-            if body_lines.is_empty() {
-                return Err(err(line, "'if' needs an indented body"));
-            }
-            let inner = parse_commands(&body_lines, functions, depth + 1)?;
-            let mut else_inner = Vec::new();
-            let mut after = next;
-            if next < lines.len() && lines[next].1 == *indent {
-                if lines[next].2.eq_ignore_ascii_case("else:") {
-                    let (else_lines, next2) = body(next + 1);
-                    if else_lines.is_empty() {
-                        return Err(err(lines[next].0, "'else' needs an indented body"));
-                    }
-                    else_inner = parse_commands(&else_lines, functions, depth + 1)?;
-                    after = next2;
-                } else if is_else_if(&lines[next].2) {
-                    // Parse the rest of the chain as an `if` of its own:
-                    // this `if`, its body and every later branch.
-                    let mut chain = vec![(lines[next].0, *indent, lines[next].2[5..].to_string())];
-                    let mut j = next + 1;
-                    while j < lines.len() {
-                        let (_, ind, txt) = &lines[j];
-                        let same_chain = *ind > *indent
-                            || (*ind == *indent
-                                && (txt.eq_ignore_ascii_case("else:") || is_else_if(txt)));
-                        if !same_chain {
-                            break;
-                        }
-                        chain.push(lines[j].clone());
-                        j += 1;
-                    }
-                    else_inner = parse_commands(&chain, functions, depth + 1)?;
-                    after = j;
-                }
-            }
-            commands.push(Command {
-                line,
-                kind: CommandKind::If {
-                    name: cond[0].to_string(),
-                    op: cond[1].to_string(),
-                    value: parse_number(cond[2], line)?,
-                    skip: inner.len() + usize::from(!else_inner.is_empty()),
-                },
-            });
-            commands.extend(inner);
-            if !else_inner.is_empty() {
-                commands.push(Command {
-                    line,
-                    kind: CommandKind::Skip {
-                        skip: else_inner.len(),
-                    },
-                });
-                commands.extend(else_inner);
-            }
-            i = after;
-            continue;
-        }
-        if lower == "else:" || is_else_if(&lower) {
-            return Err(err(line, "'else' without a matching 'if'"));
-        }
-        if let Some(body_lines) = functions.get(&lower) {
-            commands.extend(parse_commands(body_lines, functions, depth + 1)?);
-            if commands.len() > 10000 {
-                return Err(err(line, "script too large (step budget)"));
-            }
-            i += 1;
-            continue;
-        }
-        commands.push(parse_simple(line, text)?);
-        i += 1;
-    }
-    Ok(commands)
-}
-
-fn is_else_if(text: &str) -> bool {
-    text.to_ascii_lowercase().starts_with("else if ")
-}
-
-fn parse_simple(line: usize, text: &str) -> Result<Command, ScriptError> {
-    let words = tokenize(text, line)?;
-    let lower_words: Vec<String> = words.iter().map(|w| w.to_ascii_lowercase()).collect();
-    let kind = match lower_words.as_slice() {
-        [name, eq, value] if eq == "+=" => CommandKind::Assign {
-            name: name.clone(),
-            value: Expr::Add(name.clone(), parse_number(value, line)?),
-        },
-        [name, eq, value] if eq == "-=" => CommandKind::Assign {
-            name: name.clone(),
-            value: Expr::Sub(name.clone(), parse_number(value, line)?),
-        },
-        [name, eq, value] if eq == "=" => CommandKind::Assign {
-            name: name.clone(),
-            value: Expr::Number(parse_number(value, line)?),
-        },
-        [name, eq, var, op, value] if eq == "=" && (op == "+" || op == "-") => {
-            let amount = parse_number(value, line)?;
-            CommandKind::Assign {
-                name: name.clone(),
-                value: if op == "+" {
-                    Expr::Add(var.clone(), amount)
-                } else {
-                    Expr::Sub(var.clone(), amount)
-                },
-            }
-        }
-        [w, amount] if w == "wait" => CommandKind::Wait {
-            seconds: parse_number(amount, line)?,
-        },
-        [w, ..] if w == "say" => CommandKind::Say {
-            text: words[1..].join(" "),
-        },
-        [_, verb, amount] if verb == "jump" => CommandKind::Jump {
-            object: words[0].clone(),
-            power: parse_number(amount, line)?,
-        },
-        [_, verb, direction, amount] if verb == "move" => CommandKind::Move {
-            object: words[0].clone(),
-            direction: Direction::parse(direction, line)?,
-            amount: parse_number(amount, line)?,
-        },
-        [_, verb, direction, amount] if verb == "push" => CommandKind::Push {
-            object: words[0].clone(),
-            direction: Direction::parse(direction, line)?,
-            amount: parse_number(amount, line)?,
-        },
-        [_, verb, axis, degrees] if verb == "spin" => {
-            let axis = match axis.as_str() {
-                "x" => Axis::X,
-                "y" => Axis::Y,
-                "z" => Axis::Z,
-                other => return Err(err(line, format!("unknown axis '{other}'"))),
-            };
-            CommandKind::Spin {
-                object: words[0].clone(),
-                axis,
-                degrees: parse_number(degrees, line)?,
-            }
-        }
-        [w] if w == "say" => return Err(err(line, "say needs text")),
-        [_, verb, ..] if matches!(verb.as_str(), "move" | "spin" | "jump" | "push") => {
-            return Err(err(line, format!("'{verb}' needs more words")));
-        }
-        [_, verb, ..] => {
-            let hint = match suggest(verb) {
-                Some(close) => format!("did you mean '{close}'?"),
-                None if verb == "fly" => "did you mean 'move'?".to_string(),
-                None => "use move, spin, jump, push, wait, or say".to_string(),
-            };
-            return Err(err(line, format!("unknown command '{verb}', {hint}")));
-        }
-        _ => return Err(err(line, "expected '<object> move <direction> <amount>'")),
-    };
-    Ok(Command { line, kind })
-}
-
-fn parse_number(text: &str, line: usize) -> Result<f32, ScriptError> {
-    let value: f32 = text
-        .parse()
-        .map_err(|_| err(line, format!("'{text}' is not a number")))?;
-    if !value.is_finite() {
-        return Err(err(line, "number must be finite"));
-    }
-    Ok(value)
 }
 
 /// Host the script acts on. Play implements this over the physics
@@ -651,39 +173,18 @@ pub trait ScriptHost {
     fn jump_object(&mut self, name: &str, power: f32) -> bool;
     /// Adds `velocity` (units/second) to the object's velocity.
     fn push_object(&mut self, name: &str, velocity: glam::Vec3) -> bool;
+    /// Where the object is now, for `x()`, `y()`, `z()` and `distance()`.
+    fn position(&self, name: &str) -> Option<glam::Vec3>;
     fn say(&mut self, text: &str);
 }
 
-pub fn run_block(block: &Block, host: &mut dyn ScriptHost) -> Result<f32, ScriptError> {
-    let mut runner = Runner::from_threads(vec![Thread::new(block.commands.clone(), false)]);
-    drive(&mut runner, host)
-}
-
-/// Runs a runner to the end with instant waits (preview/tests).
-/// `repeat forever` bodies run once, so this always returns.
-fn drive(runner: &mut Runner, host: &mut dyn ScriptHost) -> Result<f32, ScriptError> {
-    runner.preview = true;
-    let mut waited = 0.0;
-    for _ in 0..1_000_000 {
-        if runner.is_done() {
-            break;
-        }
-        // Skip ahead to the next thread that wakes up.
-        let step = runner.next_wake();
-        waited += step;
-        runner.tick(step, host)?;
-    }
-    Ok(waited)
-}
-
-fn no_object(line: usize, object: &str, host: &dyn ScriptHost) -> ScriptError {
-    err(
-        line,
-        format!(
-            "no object '{object}'. Objects: {}",
-            host.object_names().join(", ")
-        ),
-    )
+/// Runs one block to the end with instant waits (preview/tests).
+pub fn run_block(
+    program: &Program,
+    block: &Block,
+    host: &mut dyn ScriptHost,
+) -> Result<f32, ScriptError> {
+    Runner::single(program, block).drive(host)
 }
 
 /// Scene host for tests and editor preview.
@@ -729,6 +230,11 @@ impl ScriptHost for SceneHost<'_> {
     fn push_object(&mut self, name: &str, _velocity: glam::Vec3) -> bool {
         find_id(self.scene, name).is_some()
     }
+    fn position(&self, name: &str) -> Option<glam::Vec3> {
+        let id = find_id(self.scene, name)?;
+        let node = self.scene.nodes().iter().find(|n| n.id == id)?;
+        Some(node.transform.position)
+    }
     fn say(&mut self, text: &str) {
         self.said.push(text.to_string());
     }
@@ -755,262 +261,7 @@ pub fn run(program: &Program, scene: &mut Scene) -> Result<f32, ScriptError> {
     };
     // One runner for every `on start:` block, exactly like Play, so
     // variables carry over the same way in both.
-    drive(&mut Runner::new(program), &mut host)
-}
-
-/// Most event handlers (tap, collide, key) running at once.
-const MAX_EVENT_THREADS: usize = 16;
-
-/// One running block: its own position and wait timer.
-struct Thread {
-    commands: Vec<Command>,
-    index: usize,
-    wait_left: f32,
-    from_event: bool,
-}
-
-impl Thread {
-    fn new(commands: Vec<Command>, from_event: bool) -> Self {
-        Self {
-            commands,
-            index: 0,
-            wait_left: 0.0,
-            from_event,
-        }
-    }
-
-    fn is_done(&self) -> bool {
-        self.index >= self.commands.len() && self.wait_left <= 0.0
-    }
-}
-
-/// Resumable runner for one Play session: `wait` yields across frames
-/// instead of blocking. Every block runs side by side and all of them,
-/// event handlers included, share one set of variables.
-pub struct Runner {
-    threads: Vec<Thread>,
-    vars: std::collections::HashMap<String, f32>,
-    /// Preview mode: `repeat forever` does not loop.
-    preview: bool,
-    /// An event handler was refused since the last `take_dropped`.
-    dropped: bool,
-}
-
-impl Runner {
-    /// Starts every `on start:` and `every` block.
-    pub fn new(program: &Program) -> Self {
-        Self::from_threads(
-            program
-                .blocks
-                .iter()
-                .filter(|block| block.event == Event::Play)
-                .map(|block| Thread::new(block.commands.clone(), false))
-                .collect(),
-        )
-    }
-
-    fn from_threads(threads: Vec<Thread>) -> Self {
-        Self {
-            threads,
-            vars: std::collections::HashMap::new(),
-            preview: false,
-            dropped: false,
-        }
-    }
-
-    /// True once if a handler could not start because too many were running.
-    pub fn take_dropped(&mut self) -> bool {
-        std::mem::take(&mut self.dropped)
-    }
-
-    /// Starts the `on tap/collide/key` blocks matching `event` (names are
-    /// case-insensitive), each as its own thread. False when none started.
-    pub fn spawn(&mut self, program: &Program, event: &Event) -> bool {
-        let matches = |other: &Event| match (other, event) {
-            (Event::Tap(a), Event::Tap(b))
-            | (Event::Collide(a), Event::Collide(b))
-            | (Event::Key(a), Event::Key(b)) => a.eq_ignore_ascii_case(b),
-            _ => false,
-        };
-        let mut running = self.threads.iter().filter(|t| t.from_event).count();
-        let mut started = false;
-        for block in &program.blocks {
-            if !matches(&block.event) || block.commands.is_empty() {
-                continue;
-            }
-            if running >= MAX_EVENT_THREADS {
-                self.dropped = true;
-                break;
-            }
-            self.threads.push(Thread::new(block.commands.clone(), true));
-            running += 1;
-            started = true;
-        }
-        started
-    }
-
-    pub fn is_done(&self) -> bool {
-        self.threads.iter().all(Thread::is_done)
-    }
-
-    /// Seconds until the earliest unfinished thread can run again.
-    fn next_wake(&self) -> f32 {
-        let soonest = self
-            .threads
-            .iter()
-            .filter(|t| !t.is_done())
-            .map(|t| t.wait_left.max(0.0))
-            .fold(f32::MAX, f32::min);
-        if soonest == f32::MAX {
-            0.0
-        } else {
-            soonest
-        }
-    }
-
-    /// Advances every thread by dt seconds. A thread that hits an error
-    /// stops; the others keep running. The first error is returned.
-    pub fn tick(&mut self, dt: f32, host: &mut dyn ScriptHost) -> Result<(), ScriptError> {
-        let preview = self.preview;
-        let vars = &mut self.vars;
-        let mut first_error = None;
-        self.threads
-            .retain_mut(|thread| match thread.tick(dt, preview, vars, host) {
-                Ok(()) => !thread.is_done(),
-                Err(error) => {
-                    first_error.get_or_insert(error);
-                    false
-                }
-            });
-        first_error.map_or(Ok(()), Err)
-    }
-}
-
-impl Thread {
-    /// Runs at most 100 commands.
-    fn tick(
-        &mut self,
-        dt: f32,
-        preview: bool,
-        vars: &mut std::collections::HashMap<String, f32>,
-        host: &mut dyn ScriptHost,
-    ) -> Result<(), ScriptError> {
-        let mut leftover = 0.0;
-        if self.wait_left > 0.0 {
-            self.wait_left -= dt.max(0.0);
-            if self.wait_left > 0.0 {
-                return Ok(());
-            }
-            leftover = -self.wait_left;
-            self.wait_left = 0.0;
-        }
-        let mut budget = 100;
-        while self.index < self.commands.len() && budget > 0 {
-            budget -= 1;
-            let command = self.commands[self.index].clone();
-            self.index += 1;
-            match &command.kind {
-                CommandKind::Assign { name, value } => {
-                    let computed = match value {
-                        Expr::Number(n) => *n,
-                        Expr::Add(var, amount) => {
-                            vars.get(var).copied().ok_or_else(|| {
-                                err(command.line, format!("unknown variable '{var}'"))
-                            })? + amount
-                        }
-                        Expr::Sub(var, amount) => {
-                            vars.get(var).copied().ok_or_else(|| {
-                                err(command.line, format!("unknown variable '{var}'"))
-                            })? - amount
-                        }
-                    };
-                    vars.insert(name.clone(), computed);
-                }
-                CommandKind::If {
-                    name,
-                    op,
-                    value,
-                    skip,
-                } => {
-                    let current = vars
-                        .get(name)
-                        .copied()
-                        .ok_or_else(|| err(command.line, format!("unknown variable '{name}'")))?;
-                    let passed = match op.as_str() {
-                        ">" => current > *value,
-                        "<" => current < *value,
-                        ">=" => current >= *value,
-                        "<=" => current <= *value,
-                        "==" => (current - value).abs() < 0.001,
-                        _ => false,
-                    };
-                    if !passed {
-                        self.index += skip;
-                    }
-                }
-                CommandKind::Skip { skip } => {
-                    self.index += skip;
-                }
-                CommandKind::Loop { back } => {
-                    if !preview {
-                        // index already points past this command.
-                        self.index -= back + 1;
-                        // One pass per 1/60 s of script time, so the speed
-                        // depends on neither screen nor frame rate.
-                        let left = 1.0 / 60.0 - leftover;
-                        if left > 0.0 {
-                            self.wait_left = left;
-                            return Ok(());
-                        }
-                        leftover = -left;
-                    }
-                }
-                CommandKind::Wait { seconds } => {
-                    self.wait_left = (seconds.max(0.0) - leftover).max(0.0);
-                    return Ok(());
-                }
-                CommandKind::Say { text } => host.say(text),
-                CommandKind::Move {
-                    object,
-                    direction,
-                    amount,
-                } => {
-                    if !host.move_object(object, direction.vector() * *amount) {
-                        return Err(no_object(command.line, object, host));
-                    }
-                }
-                CommandKind::Spin {
-                    object,
-                    axis,
-                    degrees,
-                } => {
-                    let rotation = match axis {
-                        Axis::X => glam::Quat::from_rotation_x(degrees.to_radians()),
-                        Axis::Y => glam::Quat::from_rotation_y(degrees.to_radians()),
-                        Axis::Z => glam::Quat::from_rotation_z(degrees.to_radians()),
-                    };
-                    if !host.rotate_object(object, rotation) {
-                        return Err(no_object(command.line, object, host));
-                    }
-                }
-                CommandKind::Jump { object, power } => {
-                    if !host.jump_object(object, *power) {
-                        return Err(no_object(command.line, object, host));
-                    }
-                }
-                CommandKind::Push {
-                    object,
-                    direction,
-                    amount,
-                } => {
-                    if !host.push_object(object, direction.vector() * *amount) {
-                        return Err(no_object(command.line, object, host));
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
+    Runner::new(program).drive(&mut host)
 }
 
 #[cfg(test)]
@@ -1097,7 +348,7 @@ mod tests {
             scene: &mut scene,
             said: Vec::new(),
         };
-        drive(&mut Runner::new(&program), &mut host).unwrap();
+        Runner::new(&program).drive(&mut host).unwrap();
         host.said
     }
 
@@ -1281,12 +532,140 @@ mod regression_tests {
         let program = parse("on tap A:\n    wait 5\n").unwrap();
         let mut runner = Runner::new(&program);
         let tap = Event::Tap("A".into());
-        for _ in 0..MAX_EVENT_THREADS {
+        for _ in 0..vm::MAX_EVENT_THREADS {
             assert!(runner.spawn(&program, &tap));
         }
         assert!(!runner.take_dropped());
         assert!(!runner.spawn(&program, &tap));
         assert!(runner.take_dropped());
         assert!(!runner.take_dropped());
+    }
+}
+
+#[cfg(test)]
+mod language_tests {
+    use super::*;
+
+    fn said(source: &str) -> Vec<String> {
+        let program = parse(source).expect("parses");
+        let mut scene = Scene::starter();
+        let mut host = SceneHost {
+            scene: &mut scene,
+            said: Vec::new(),
+        };
+        Runner::new(&program).drive(&mut host).expect("runs");
+        host.said
+    }
+
+    fn fails(source: &str) -> ScriptError {
+        match parse(source) {
+            Err(error) => error,
+            Ok(program) => run(&program, &mut Scene::starter()).expect_err("should fail"),
+        }
+    }
+
+    fn start(body: &str) -> String {
+        let mut source = "on start:\n".to_string();
+        for line in body.lines() {
+            source.push_str("    ");
+            source.push_str(line);
+            source.push('\n');
+        }
+        source
+    }
+
+    #[test]
+    fn math_follows_precedence() {
+        let out = said(&start(
+            "say {2 + 3 * 4}\nsay {(2 + 3) * 4}\nsay {-7 % 3}\nsay {10 / 4}\nx = 2\nx *= 5\nx /= 4\nsay {x}",
+        ));
+        assert_eq!(out, ["14", "20", "2", "2.5", "2.5"]);
+    }
+
+    #[test]
+    fn logic_short_circuits_and_elif_works() {
+        let out = said(&start(
+            "a = 0\nif a != 0 and 1 / a > 0:\n    say bad\nelif not false or missing > 1:\n    say good",
+        ));
+        assert_eq!(out, ["good"]);
+    }
+
+    #[test]
+    fn loops_break_and_continue() {
+        let out = said(&start(
+            "total = 0\nfor i in range(10):\n    if i == 2:\n        continue\n    if i == 5:\n        break\n    total += i\nwhile total < 20:\n    total += 5\nrepeat total - 21:\n    say r\nsay {total}",
+        ));
+        assert_eq!(out, ["r", "r", "23"]);
+    }
+
+    #[test]
+    fn functions_take_arguments_return_and_recurse() {
+        let source = "function fact(n):\n    if n <= 1:\n        return 1\n    return n * fact(n - 1)\nfunction bump():\n    score += 1\non start:\n    score = 0\n    bump()\n    bump\n    say {fact(5)} and {score}\n";
+        assert_eq!(said(source), ["120 and 2"]);
+    }
+
+    #[test]
+    fn lists_text_and_builtins() {
+        let out = said(&start(
+            "names = [\"a\", \"b\"]\nnames = append(names, \"c\")\nnames[0] = \"Z\"\nsay \"count \" + len(names)\nsay {names}\nsay {max(1, 9, 3) + floor(2.7) + abs(-1)}\nsay Level #1 {names[2]} {not real code}",
+        ));
+        assert_eq!(
+            out,
+            ["count 3", "[Z, b, c]", "12", "Level #1 c {not real code}"]
+        );
+    }
+
+    #[test]
+    fn scripts_can_read_positions() {
+        let out = said(&start("cube move up 2\nsay {y(\"Cube\")}"));
+        assert_eq!(out, ["2.5"]);
+    }
+
+    #[test]
+    fn wait_inside_a_function_resumes() {
+        let source = "function later(t):\n    wait t\n    return t\non start:\n    say {later(1) + later(2)}\n";
+        let program = parse(source).unwrap();
+        let mut scene = Scene::starter();
+        assert_eq!(run(&program, &mut scene).unwrap(), 3.0);
+    }
+
+    #[test]
+    fn runaway_scripts_are_contained() {
+        assert!(said(&start("while true:\n    x = 1")).is_empty());
+        for source in [
+            "function f():\n    f()\non start:\n    f()\n".to_string(),
+            start("a = [1]\nwhile true:\n    a = [a, a]"),
+            start("s = \"ab\"\nwhile true:\n    s += s"),
+            start("x = 1 / 0"),
+            start("x = [1][3]"),
+            start("repeat -1:\n    say a"),
+            start(&format!("x = {}1{}", "(".repeat(5000), ")".repeat(5000))),
+            start(&format!("x = {}1", "-".repeat(5000))),
+            start(&format!("x = 1{}", " + 1".repeat(50000))),
+        ] {
+            fails(&source);
+        }
+    }
+
+    #[test]
+    fn mistakes_are_reported_with_the_line() {
+        assert_eq!(fails(&start("break")).line, 2);
+        assert_eq!(fails(&start("return 1")).line, 2);
+        assert_eq!(fails(&start("x = nope(1)")).line, 2);
+        assert_eq!(fails(&start("say {ghost}")).line, 2);
+        assert_eq!(
+            fails("function f(a):\n    say a\non start:\n    f()\n").line,
+            4
+        );
+        for junk in [
+            "x = é",
+            "for in :",
+            "function (:",
+            "say {",
+            "say }{",
+            "x[ = 1",
+        ] {
+            let _ = parse(&start(junk));
+        }
     }
 }
