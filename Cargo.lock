@@ -71,6 +71,7 @@ name = "ainsoft-script"
 version = "0.1.0"
 dependencies = [
  "ainsoft-core",
+ "serde_json",
 ]
 
 [[package]]
