@@ -87,7 +87,7 @@ pub(crate) fn infer(
         Op::Not | Op::ToBool => Type::Bool,
         Op::Neg => Type::Number,
         Op::Binary(B::Sub | B::Mul | B::Div | B::Rem) => Type::Number,
-        Op::Binary(B::Eq | B::Ne | B::Lt | B::Le | B::Gt | B::Ge) => Type::Bool,
+        Op::Binary(B::Eq | B::Ne | B::Lt | B::Le | B::Gt | B::Ge | B::In) => Type::Bool,
         Op::List(_) => Type::List,
         Op::Map(_) => Type::Map,
         Op::Builtin(function, _) => match function {
@@ -107,7 +107,11 @@ pub(crate) fn infer(
             Lib::Split | Lib::Shuffle | Lib::Sort | Lib::Insert => Type::List,
             Lib::Chance | Lib::StartsWith | Lib::EndsWith => Type::Bool,
             Lib::Exists | Lib::MoveTo | Lib::MoveToward => Type::Bool,
-            Lib::Pick | Lib::Slice | Lib::Reverse => return None,
+            Lib::Count | Lib::Average | Lib::Wrap | Lib::Remap => Type::Number,
+            Lib::Smooth | Lib::Speed => Type::Number,
+            Lib::Values => Type::List,
+            Lib::Nearest => Type::Text,
+            Lib::Pick | Lib::Slice | Lib::Reverse | Lib::SetVelocity => return None,
         },
         _ => return None,
     })
