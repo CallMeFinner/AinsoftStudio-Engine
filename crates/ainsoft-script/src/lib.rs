@@ -36,6 +36,8 @@ pub enum Event {
     Key(String),
     /// A tap on a button made with `ui_button()`.
     Button(String),
+    /// A script message sent with `send()`.
+    Message(String),
 }
 
 /// Something to show on screen. Positions are percent of the viewport.
@@ -175,7 +177,8 @@ impl ScriptError {
 pub(crate) fn suggest(word: &str) -> Option<&'static str> {
     let word: Vec<char> = word.chars().collect();
     [
-        "move", "spin", "jump", "push", "wait", "say", "while", "for", "repeat", "return", "break",
+        "move", "spin", "jump", "push", "glide", "wait", "say", "while", "for", "repeat", "return",
+        "break", "match", "stop",
     ]
     .into_iter()
     .find(|verb| {
@@ -213,6 +216,14 @@ pub trait ScriptHost {
     /// Where the object is now, for `x()`, `y()`, `z()` and `distance()`.
     fn position(&self, name: &str) -> Option<glam::Vec3>;
     fn say(&mut self, text: &str);
+    /// Current velocity, for `speed()`. Hosts without physics report rest.
+    fn velocity(&self, name: &str) -> Option<glam::Vec3> {
+        self.position(name).map(|_| glam::Vec3::ZERO)
+    }
+    /// Replaces the velocity, for `set_velocity()`. False = no object.
+    fn set_velocity(&mut self, name: &str, _velocity: glam::Vec3) -> bool {
+        self.position(name).is_some()
+    }
     /// Particles and UI. Hosts without a screen ignore them.
     fn effect(&mut self, _effect: Effect) {}
 }
@@ -832,5 +843,105 @@ mod map_tests {
         let error = run("    a = {}\n    say \"{a.hp}\"\n").unwrap_err();
         assert_eq!(error.line, 3);
         assert!(error.message.contains("hp"));
+    }
+}
+
+#[cfg(test)]
+mod feature_tests {
+    use super::*;
+
+    fn said(source: &str) -> Vec<String> {
+        let program = parse(source).expect("parses");
+        let mut scene = Scene::starter();
+        let mut host = SceneHost {
+            scene: &mut scene,
+            said: Vec::new(),
+        };
+        Runner::new(&program).drive(&mut host).expect("runs");
+        host.said
+    }
+
+    #[test]
+    fn match_picks_one_branch_and_works_in_loops() {
+        let source = concat!(
+            "on start:\n",
+            "    for n in range(6):\n",
+            "        match n:\n",
+            "            case 0:\n",
+            "                continue\n",
+            "            case 1, 2:\n",
+            "                say low\n",
+            "            case 4:\n",
+            "                break\n",
+            "            else:\n",
+            "                say other\n",
+            "    say end\n",
+        );
+        assert_eq!(said(source), ["low", "low", "other", "end"]);
+        let bad = "on start:\n    match 1:\n        say a\n";
+        assert_eq!(parse(bad).unwrap_err().line, 3);
+        assert!(parse("on start:\n    case 1:\n        say a\n").is_err());
+    }
+
+    #[test]
+    fn in_stop_and_remainder_assignment() {
+        let source = concat!(
+            "on start:\n",
+            "    bag = [\"gem\"]\n",
+            "    n = 7\n",
+            "    n %= 4\n",
+            "    if \"gem\" in bag and \"key\" not in bag:\n",
+            "        say {n}\n",
+            "    stop\n",
+            "    say never\n",
+        );
+        assert_eq!(said(source), ["3"]);
+    }
+
+    #[test]
+    fn messages_carry_data_and_cannot_loop_forever_in_preview() {
+        let source = "on start:\n    send(\"Hit\", 5)\non message hit:\n    say {data}\n";
+        assert_eq!(said(source), ["5"]);
+        let ping = "on start:\n    send(\"a\")\non message a:\n    send(\"a\")\n    say x\n";
+        assert_eq!(said(ping).len(), 1000);
+    }
+
+    #[test]
+    fn glide_moves_a_little_each_frame() {
+        let program = parse("on start:\n    cube glide up 2 over 1\n    say done\n").unwrap();
+        let mut scene = Scene::starter();
+        let start = scene.nodes()[1].transform.position.y;
+        let mut host = SceneHost {
+            scene: &mut scene,
+            said: Vec::new(),
+        };
+        let mut runner = Runner::new(&program);
+        runner.tick(0.0, &mut host).unwrap();
+        runner.tick(0.5, &mut host).unwrap();
+        assert!((host.position("cube").unwrap().y - start - 1.0).abs() < 0.001);
+        assert!(host.said.is_empty());
+        runner.tick(0.6, &mut host).unwrap();
+        assert!((host.position("cube").unwrap().y - start - 2.0).abs() < 0.001);
+        assert_eq!(host.said, ["done"]);
+        let mut preview = Scene::starter();
+        assert_eq!(run(&program, &mut preview).unwrap(), 1.0);
+    }
+
+    #[test]
+    fn after_waits_once() {
+        let program = parse("after 2s:\n    say go\n").unwrap();
+        let mut scene = Scene::starter();
+        assert_eq!(run(&program, &mut scene).unwrap(), 2.0);
+    }
+
+    #[test]
+    fn new_builtins() {
+        let source = concat!(
+            "on start:\n",
+            "    say {wrap(-1, 0, 10)} {remap(5, 0, 10, 0, 100)} {average([2, 4])}\n",
+            "    say {count([1, 2, 1], 1)} {values({\"a\": 1})} {smooth(0, 10, 0.5)}\n",
+            "    say {speed(\"cube\")} [{nearest(\"cube\", [\"cube\", \"ghost\"])}]\n",
+        );
+        assert_eq!(said(source), ["9 50 3", "2 [1] 5", "0 []"]);
     }
 }
