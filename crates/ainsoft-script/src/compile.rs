@@ -199,6 +199,13 @@ fn builtin(name: &str) -> Option<(Builtin, usize, usize)> {
         "y" => (Y, 1, 1),
         "z" => (Z, 1, 1),
         "distance" => (Distance, 2, 2),
+        "burst" => (Burst, 3, 3),
+        "sound" => (Sound, 1, 1),
+        "beep" => (Beep, 2, 2),
+        "ui_text" => (UiText, 4, 4),
+        "ui_button" => (UiButton, 4, 4),
+        "ui_bar" => (UiBar, 5, 5),
+        "ui_hide" => (UiHide, 1, 1),
         _ => return None,
     })
 }
@@ -947,6 +954,8 @@ fn event(text: &str, lower: &str) -> Option<Event> {
         Some(Event::Collide(name(11)))
     } else if lower.starts_with("on key ") {
         Some(Event::Key(name(7).to_ascii_lowercase()))
+    } else if lower.starts_with("on button ") {
+        Some(Event::Button(name(10).to_ascii_lowercase()))
     } else {
         None
     }
