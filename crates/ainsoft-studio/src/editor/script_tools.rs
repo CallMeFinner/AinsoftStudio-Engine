@@ -3,7 +3,7 @@
 
 const INDENT: &str = "    ";
 
-pub(crate) const SNIPPETS: [(&str, &str); 11] = [
+pub(crate) const SNIPPETS: [(&str, &str); 15] = [
     ("Map", "on start:\n    bag = {\"gold\": 0}\n    bag.gold += 5\n    say \"gold: {bag.gold}\"\n"),
     ("Sound", "on tap cube:\n    sound(\"coin\")\n"),
     ("Button", "on button jump:\n    cube jump 5\n    burst(\"cube\", \"gold\", 30)\n"),
@@ -21,9 +21,13 @@ pub(crate) const SNIPPETS: [(&str, &str); 11] = [
         "while y(\"cube\") < 5:\n    cube move up 0.5\n    wait 0.1\n",
     ),
     ("Function", "function hop(power):\n    cube jump power\n"),
+    ("Message", "on tap cube:\n    send(\"hit\", 5)\n\non message hit:\n    say \"hit for {data}\"\n"),
+    ("Match", "on key space:\n    match round(y(\"cube\")):\n        case 0, 1:\n            cube jump 5\n        else:\n            say \"in the air\"\n"),
+    ("Glide", "on tap cube:\n    cube glide up 2 over 1\n    cube glide down 2 over 1\n"),
+    ("After", "after 3s:\n    say \"go!\"\n"),
 ];
 
-const WORDS: [&str; 44] = [
+const WORDS: [&str; 62] = [
     "has(",
     "remove(",
     "keys(",
@@ -68,6 +72,24 @@ const WORDS: [&str; 44] = [
     "distance(",
     "append(",
     "len(",
+    "on message",
+    "after",
+    "send(",
+    "glide",
+    "over",
+    "match",
+    "case",
+    "stop",
+    "in",
+    "values(",
+    "count(",
+    "average(",
+    "wrap(",
+    "remap(",
+    "smooth(",
+    "nearest(",
+    "speed(",
+    "set_velocity(",
 ];
 
 fn byte(text: &str, chars: usize) -> usize {
