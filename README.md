@@ -74,6 +74,38 @@ by side, and all blocks share variables. `jump`
 sets upward velocity and `push` adds velocity in a direction; both
 act on the physics body, so static objects stay put.
 
+AE also has the usual programming tools:
+
+```text
+function boost(power):
+    return power * 2
+
+on start:
+    let names = ["a", "b"]
+    for i in range(3):
+        cube move up boost(i) / 4
+        wait 0.5
+    while y("cube") < 5:
+        cube move up 0.5
+        wait 0.1
+    say "height " + y("cube")
+    say {len(names)} names
+```
+
+| Feature | Syntax |
+| --- | --- |
+| Math | `+ - * / %`, brackets, `+= -= *= /=` |
+| Logic | `== != < <= > >=`, `and or not`, `true false` |
+| Branches | `if`, `elif` / `else if`, `else` |
+| Loops | `repeat n`, `repeat forever`, `while`, `for x in list`, `break`, `continue` |
+| Functions | `function f(a, b):`, `return`, `let` for locals |
+| Values | numbers, `"text"`, `true`/`false`, lists `[1, 2]`, `list[0]` |
+| Math built-ins | `abs min max floor ceil round sqrt sin cos random(a, b)` (angles in degrees) |
+| Other built-ins | `len str num range append` |
+| World | `x("name") y("name") z("name") distance("a", "b")` |
+
+`say` fills in `{expressions}`.
+
 ## Building
 
 Build instructions are in [docs/BUILDING.md](docs/BUILDING.md).
