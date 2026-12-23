@@ -12,10 +12,12 @@
 #[cfg(target_os = "android")]
 mod android_log;
 mod app;
+mod audio;
 mod checker;
 mod editor;
 mod frame_rate;
 mod gpu;
+mod hud;
 mod physics;
 
 use winit::event_loop::{ControlFlow, EventLoop};
