@@ -128,6 +128,7 @@ pub struct PhysicsWorld {
     touching: HashSet<(ColliderHandle, ColliderHandle)>,
     /// Names of objects that started touching another object.
     collisions: Vec<String>,
+    pub saved_data: HashMap<String, String>,
 }
 
 impl PhysicsWorld {
@@ -162,6 +163,7 @@ impl PhysicsWorld {
             collider_names: HashMap::new(),
             touching: HashSet::new(),
             collisions: Vec::new(),
+            saved_data: scene.saved_data.clone(),
         };
 
         let ground_top: Option<f32> = scene
@@ -475,6 +477,12 @@ impl ainsoft_script::ScriptHost for PhysicsWorld {
         if self.said.len() > 20 {
             self.said.remove(0);
         }
+    }
+    fn save_data(&mut self, key: &str, value: &str) {
+        self.saved_data.insert(key.to_string(), value.to_string());
+    }
+    fn load_data(&self, key: &str) -> Option<String> {
+        self.saved_data.get(key).cloned()
     }
 }
 
