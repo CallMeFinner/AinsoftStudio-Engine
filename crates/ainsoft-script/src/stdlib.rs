@@ -46,6 +46,7 @@ pub(crate) enum Lib {
     Nearest,
     Speed,
     SetVelocity,
+    Grounded,
 }
 
 /// The built-in called `name` and how many values it takes.
@@ -90,6 +91,7 @@ pub(crate) fn lookup(name: &str) -> Option<(Lib, usize)> {
         "nearest" => (Nearest, 2),
         "speed" => (Speed, 1),
         "set_velocity" => (SetVelocity, 4),
+        "grounded" => (Grounded, 1),
         _ => return None,
     })
 }
@@ -265,6 +267,7 @@ pub(super) fn call(
         }
         Time => finite(clock, line)?,
         Exists => Value::Bool(host.position(&text(0)).is_some()),
+        Grounded => Value::Bool(host.position(&text(0)).is_some_and(|p| p.y <= 0.6)),
         MoveTo | MoveToward => {
             let name = text(0);
             let Some(from) = host.position(&name) else {
@@ -407,6 +410,12 @@ mod tests {
     fn move_to_places_an_object() {
         let source = "on start:\n    move_to(\"cube\", 1, 2, 3)\n    say {y(\"cube\")}\n";
         assert_eq!(said(source), ["2"]);
+    }
+
+    #[test]
+    fn grounded_reports_floor_contact() {
+        let source = "on start:\n    say {grounded(\"cube\")}\n";
+        assert_eq!(said(source), ["true"]);
     }
 
     #[test]
