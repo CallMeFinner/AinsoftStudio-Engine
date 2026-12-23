@@ -450,6 +450,21 @@ impl ainsoft_script::ScriptHost for PhysicsWorld {
         true
     }
 
+    fn velocity(&self, name: &str) -> Option<glam::Vec3> {
+        let id = self.names.get(&name.to_ascii_lowercase())?;
+        let body = self.bodies.get(self.tracked.get(id)?.handle)?;
+        Some(from_phys_vec(body.linvel()))
+    }
+
+    fn set_velocity(&mut self, name: &str, velocity: glam::Vec3) -> bool {
+        let Some(body) = self.body_mut(name) else {
+            return false;
+        };
+        // Same limit as `jump` and `push`.
+        body.set_linvel(to_phys_vec(velocity.clamp_length_max(50.0)), true);
+        true
+    }
+
     fn effect(&mut self, effect: ainsoft_script::Effect) {
         self.hud.apply(effect);
     }
