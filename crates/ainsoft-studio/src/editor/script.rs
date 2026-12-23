@@ -337,9 +337,9 @@ fn word_color(word: &str, rest: &str) -> Color32 {
     match word {
         "node" | "on" | "every" | "if" | "elif" | "else" | "repeat" | "forever" | "while"
         | "for" | "in" | "break" | "continue" | "return" | "let" | "function" | "and" | "or"
-        | "not" => Color32::from_rgb(192, 132, 252),
-        "start" | "tap" | "collide" | "key" => theme::ACCENT,
-        "self" | "ui" | "say" | "jump" | "push" | "move" | "spin" | "wait" => {
+        | "not" | "after" | "match" | "case" | "stop" => Color32::from_rgb(192, 132, 252),
+        "start" | "tap" | "collide" | "key" | "button" | "message" => theme::ACCENT,
+        "self" | "ui" | "say" | "jump" | "push" | "move" | "spin" | "wait" | "glide" | "over" => {
             Color32::from_rgb(96, 165, 250)
         }
         "up" | "down" | "left" | "right" | "forward" | "back" => Color32::from_rgb(94, 234, 212),
