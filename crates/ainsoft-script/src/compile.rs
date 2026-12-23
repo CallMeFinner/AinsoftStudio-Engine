@@ -110,7 +110,20 @@ fn expand_shorthand(source: &str) -> String {
             let inner = trimmed[5..].strip_suffix(')').unwrap_or(&trimmed[5..]);
             if let Some((verb, args)) = inner.split_once('(') {
                 let args = split_args(args);
-                text = format!("{node} {verb} {args}");
+                let parts: Vec<&str> = args.split_whitespace().collect();
+                text = if verb == "glide" && parts.len() >= 3 {
+                    let ease = if parts.len() > 3 {
+                        format!(" ease {}", parts[3])
+                    } else {
+                        String::new()
+                    };
+                    format!(
+                        "{node} glide {} {} over {}{ease}",
+                        parts[0], parts[1], parts[2]
+                    )
+                } else {
+                    format!("{node} {verb} {args}")
+                };
             }
         } else if lower.starts_with("ui.set(") {
             text = format!("say {}", trimmed[7..].trim_end_matches(')'));
