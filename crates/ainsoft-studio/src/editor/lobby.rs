@@ -4,7 +4,7 @@
 
 use egui::{pos2, vec2, Align2, Color32, CornerRadius, FontId, Rect, RichText, Sense, Stroke};
 
-use super::{theme, EditorState};
+use super::{theme, worlds::MAIN_WORLD, EditorState};
 
 const BG: Color32 = Color32::from_rgb(0x04, 0x08, 0x13);
 const PANEL: Color32 = Color32::from_rgb(0x07, 0x0e, 0x1c);
@@ -185,7 +185,7 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
                 ui.label(RichText::new("Ainsoft Studio").size(23.0).strong());
                 ui.add_space(36.0);
                 for (i, label) in ["Home", "Worlds", "Templates"].iter().enumerate() {
-                    let active = st.lobby_filter == i as u8;
+                    let active = !st.lobby_settings && st.lobby_filter == i as u8;
                     let text = RichText::new(*label).size(17.0).color(if active {
                         theme::TEXT
                     } else {
@@ -416,10 +416,7 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
                 .project_files
                 .iter()
                 .filter(|f| f.ends_with(".world"))
-                .filter(|f| {
-                    f.to_ascii_lowercase()
-                        .contains(&st.lobby_search.to_ascii_lowercase())
-                })
+                .filter(|f| matches_search(f, &st.lobby_search))
                 .cloned()
                 .collect();
             // Templates and Samples are not the user's worlds.
@@ -501,8 +498,8 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
                 .show(ui, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = vec2(gap, gap);
-                        for (i, name) in worlds.iter().enumerate() {
-                            world_card(ui, st, card, i, name);
+                        for name in &worlds {
+                            world_card(ui, st, card, name);
                         }
                         blank_card(ui, st, card);
                     });
@@ -525,7 +522,26 @@ fn edited_label(st: &EditorState, name: &str) -> String {
     }
 }
 
-fn world_card(ui: &mut egui::Ui, st: &mut EditorState, size: egui::Vec2, index: usize, name: &str) {
+/// Case-insensitive match on the name without its `.world` ending, which
+/// every world shares.
+fn matches_search(name: &str, query: &str) -> bool {
+    let query = query.trim().to_lowercase();
+    let query = query.strip_suffix(".world").unwrap_or(&query);
+    let stem = name.strip_suffix(".world").unwrap_or(name);
+    stem.to_lowercase().contains(query)
+}
+
+/// Thumbnail variation tied to the name, so a card keeps its picture when
+/// the list is sorted or searched.
+fn preview_seed(name: &str) -> usize {
+    if name == MAIN_WORLD {
+        0
+    } else {
+        1 + name.bytes().map(usize::from).sum::<usize>() % 4
+    }
+}
+
+fn world_card(ui: &mut egui::Ui, st: &mut EditorState, size: egui::Vec2, name: &str) {
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     if !ui.is_rect_visible(rect) {
         return;
@@ -540,7 +556,7 @@ fn world_card(ui: &mut egui::Ui, st: &mut EditorState, size: egui::Vec2, index: 
         pos2(rect.left() + 12.0, rect.top() + 12.0),
         vec2(size.x - 24.0, 210.0),
     );
-    preview(ui, img, index);
+    preview(ui, img, preview_seed(name));
     ui.painter().text(
         pos2(rect.left() + 16.0, img.bottom() + 34.0),
         Align2::LEFT_CENTER,
@@ -588,5 +604,24 @@ fn blank_card(ui: &mut egui::Ui, st: &mut EditorState, size: egui::Vec2) {
     );
     if resp.clicked() {
         st.create_world();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn search_ignores_the_shared_extension() {
+        assert!(matches_search("Main.world", ""));
+        assert!(matches_search("Folder1/Cave.world", " cave "));
+        assert!(matches_search("Cave.world", "Cave.world"));
+        assert!(!matches_search("Cave.world", "wor"));
+    }
+
+    #[test]
+    fn main_world_keeps_the_starter_thumbnail() {
+        assert_eq!(preview_seed(MAIN_WORLD), 0);
+        assert!((1..=4).contains(&preview_seed("World2.world")));
     }
 }
