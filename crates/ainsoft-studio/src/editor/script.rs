@@ -228,7 +228,10 @@ fn highlight(text: &str) -> egui::text::LayoutJob {
             };
             let color = match word {
                 "node" | "on" | "every" | "if" | "else" | "repeat" | "when" | "start" | "tap"
-                | "collide" | "key" => theme::ACCENT,
+                | "collide" | "key" | "elif" | "while" | "for" | "in" | "break" | "continue"
+                | "return" | "let" | "function" | "and" | "or" | "not" | "true" | "false" => {
+                    theme::ACCENT
+                }
                 "self" | "ui" | "say" | "jump" | "push" | "move" | "spin" | "wait" => {
                     Color32::from_rgb(96, 165, 250)
                 }
