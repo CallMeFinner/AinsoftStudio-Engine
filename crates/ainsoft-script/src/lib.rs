@@ -792,6 +792,8 @@ pub struct Runner {
     vars: std::collections::HashMap<String, f32>,
     /// Preview mode: `repeat forever` does not loop.
     preview: bool,
+    /// An event handler was refused since the last `take_dropped`.
+    dropped: bool,
 }
 
 impl Runner {
@@ -812,12 +814,17 @@ impl Runner {
             threads,
             vars: std::collections::HashMap::new(),
             preview: false,
+            dropped: false,
         }
     }
 
+    /// True once if a handler could not start because too many were running.
+    pub fn take_dropped(&mut self) -> bool {
+        std::mem::take(&mut self.dropped)
+    }
+
     /// Starts the `on tap/collide/key` blocks matching `event` (names are
-    /// case-insensitive). False when the script has none, or when too many
-    /// handlers are already running.
+    /// case-insensitive), each as its own thread. False when none started.
     pub fn spawn(&mut self, program: &Program, event: &Event) -> bool {
         let matches = |other: &Event| match (other, event) {
             (Event::Tap(a), Event::Tap(b))
@@ -825,18 +832,21 @@ impl Runner {
             | (Event::Key(a), Event::Key(b)) => a.eq_ignore_ascii_case(b),
             _ => false,
         };
-        let commands: Vec<Command> = program
-            .blocks
-            .iter()
-            .filter(|block| matches(&block.event))
-            .flat_map(|block| block.commands.clone())
-            .collect();
-        let running = self.threads.iter().filter(|t| t.from_event).count();
-        if commands.is_empty() || running >= MAX_EVENT_THREADS {
-            return false;
+        let mut running = self.threads.iter().filter(|t| t.from_event).count();
+        let mut started = false;
+        for block in &program.blocks {
+            if !matches(&block.event) || block.commands.is_empty() {
+                continue;
+            }
+            if running >= MAX_EVENT_THREADS {
+                self.dropped = true;
+                break;
+            }
+            self.threads.push(Thread::new(block.commands.clone(), true));
+            running += 1;
+            started = true;
         }
-        self.threads.push(Thread::new(commands, true));
-        true
+        started
     }
 
     pub fn is_done(&self) -> bool {
@@ -1249,5 +1259,34 @@ mod regression_tests {
         let error = parse("node cube:\n  on tap:\n    self.fly(up, 2)\n").expect_err("bad verb");
         assert_eq!(error.line, 3);
         assert!(parse("node cube:\n  on tap:\n    self.jump(5)\non start:\n    say a\n").is_ok());
+    }
+
+    #[test]
+    fn same_event_blocks_run_side_by_side() {
+        let program =
+            parse("on tap A:\n    wait 5\n    say slow\non tap A:\n    say fast\n").unwrap();
+        let mut scene = Scene::new("t");
+        let mut host = SceneHost {
+            scene: &mut scene,
+            said: Vec::new(),
+        };
+        let mut runner = Runner::new(&program);
+        assert!(runner.spawn(&program, &Event::Tap("a".into())));
+        runner.tick(0.1, &mut host).unwrap();
+        assert_eq!(host.said, ["fast"]);
+    }
+
+    #[test]
+    fn refused_handlers_are_reported_once() {
+        let program = parse("on tap A:\n    wait 5\n").unwrap();
+        let mut runner = Runner::new(&program);
+        let tap = Event::Tap("A".into());
+        for _ in 0..MAX_EVENT_THREADS {
+            assert!(runner.spawn(&program, &tap));
+        }
+        assert!(!runner.take_dropped());
+        assert!(!runner.spawn(&program, &tap));
+        assert!(runner.take_dropped());
+        assert!(!runner.take_dropped());
     }
 }
