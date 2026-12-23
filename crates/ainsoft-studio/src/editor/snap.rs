@@ -151,6 +151,11 @@ impl EditorState {
         if axis > 2 || !amount.is_finite() {
             return 0.0;
         }
+        // Degrees left over from Rotate must not become a Move step.
+        if self.snap_tool != self.tool {
+            self.snap_tool = self.tool;
+            self.snap_rem = 0.0;
+        }
         match self.tool {
             Tool::Rotate if self.snap_angle => {
                 self.snap_rem += amount;
