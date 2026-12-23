@@ -174,6 +174,10 @@ impl App {
         self.editor.gizmo_held = self.gizmo_drag.is_some();
         let editor = &mut self.editor;
         let full_output = self.egui_ctx.run_pass(raw_input, |ctx| {
+            let size = editor.viewport_rect.size();
+            if size.x > 0.0 && size.y > 0.0 {
+                editor.view_proj = self.camera.view_projection(size.x / size.y);
+            }
             editor::show(ctx, editor, &frame_info);
             if editor.show_diagnostics {
                 checker::show(ctx, &info);
