@@ -468,6 +468,13 @@ impl EditorState {
         self.report_dropped_handlers();
     }
 
+    pub(crate) fn debug_variables(&self) -> Vec<(String, String)> {
+        self.script_runner
+            .as_ref()
+            .map(|runner| runner.variables())
+            .unwrap_or_default()
+    }
+
     fn report_dropped_handlers(&mut self) {
         let dropped = self
             .script_runner
