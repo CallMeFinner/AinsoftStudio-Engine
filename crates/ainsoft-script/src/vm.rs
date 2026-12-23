@@ -1,0 +1,687 @@
+//! A small stack machine. Each running block keeps its own call stack,
+//! so `wait` can pause anywhere, even inside a function.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use ainsoft_core::glam;
+
+use crate::value::{Value, MAX_SIZE};
+use crate::{err, Axis, Block, Direction, Event, Program, ScriptError, ScriptHost};
+
+/// Most event handlers (tap, collide, key) running at once.
+pub(crate) const MAX_EVENT_THREADS: usize = 16;
+/// Instructions one block may run per frame before it yields.
+const FRAME_BUDGET: u32 = 10_000;
+/// Instructions one block may run in a preview, so it always ends.
+const PREVIEW_BUDGET: u32 = 100_000;
+const MAX_CALL_DEPTH: usize = 64;
+/// Most values waiting on one block's stack.
+const MAX_STACK: usize = 1_000;
+
+pub(crate) type Code = Arc<Vec<(usize, Op)>>; // line, operation
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Function {
+    pub params: Vec<String>,
+    pub code: Code,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Binary {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Builtin {
+    Abs,
+    Floor,
+    Ceil,
+    Round,
+    Sqrt,
+    Sin,
+    Cos,
+    Min,
+    Max,
+    Random,
+    Len,
+    Str,
+    Num,
+    Range,
+    Append,
+    X,
+    Y,
+    Z,
+    Distance,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Op {
+    Push(Value),
+    Load(String),
+    /// Writes a local if one has this name, else the shared variable.
+    Store(String),
+    /// `let`: a local inside a function.
+    Declare(String),
+    StoreIndex(String),
+    Pop(usize),
+    Neg,
+    Not,
+    ToBool,
+    Binary(Binary),
+    List(usize),
+    Index,
+    Call(usize),
+    Builtin(Builtin, usize),
+    Return,
+    Jump(usize),
+    JumpUnless(usize),
+    /// `and` / `or`: jump and keep the value, else drop it.
+    ShortCircuit {
+        when: bool,
+        to: usize,
+    },
+    /// Stack holds the count left.
+    RepeatNext(usize),
+    /// Stack holds a list and the next position.
+    ForNext(String, usize),
+    /// End of a `repeat forever` pass; a jump back follows.
+    Yield,
+    Wait,
+    Say(usize),
+    Move(String, Direction),
+    Spin(String, Axis),
+    JumpObject(String),
+    PushObject(String, Direction),
+}
+
+struct Frame {
+    code: Code,
+    pc: usize,
+    locals: HashMap<String, Value>,
+    /// Stack height when the frame started.
+    base: usize,
+    function: bool,
+}
+
+struct Thread {
+    frames: Vec<Frame>,
+    stack: Vec<Value>,
+    wait_left: f32,
+    from_event: bool,
+    ran: u32,
+}
+
+/// State every block of one Play session shares.
+struct Shared {
+    functions: Arc<Vec<Function>>,
+    vars: HashMap<String, Value>,
+    /// Preview mode: `repeat forever` does not loop.
+    preview: bool,
+    seed: u64,
+}
+
+/// Resumable runner for one Play session: `wait` yields across frames
+/// instead of blocking. Every block runs side by side and all of them,
+/// event handlers included, share one set of variables.
+pub struct Runner {
+    threads: Vec<Thread>,
+    shared: Shared,
+    /// An event handler was refused since the last `take_dropped`.
+    dropped: bool,
+}
+
+impl Runner {
+    /// Starts every `on start:` and `every` block.
+    pub fn new(program: &Program) -> Self {
+        let mut runner = Self::empty(program);
+        runner.threads = program
+            .blocks
+            .iter()
+            .filter(|block| block.event == Event::Play)
+            .map(|block| Thread::new(block.code.clone(), false))
+            .collect();
+        runner
+    }
+
+    pub(crate) fn single(program: &Program, block: &Block) -> Self {
+        let mut runner = Self::empty(program);
+        runner.threads = vec![Thread::new(block.code.clone(), false)];
+        runner
+    }
+
+    fn empty(program: &Program) -> Self {
+        let seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(1, |d| d.as_nanos() as u64);
+        Self {
+            threads: Vec::new(),
+            shared: Shared {
+                functions: program.functions.clone(),
+                vars: HashMap::new(),
+                preview: false,
+                seed: seed | 1,
+            },
+            dropped: false,
+        }
+    }
+
+    /// True once if a handler could not start because too many were running.
+    pub fn take_dropped(&mut self) -> bool {
+        std::mem::take(&mut self.dropped)
+    }
+
+    /// Starts the `on tap/collide/key` blocks matching `event` (names are
+    /// case-insensitive), each as its own thread. False when none started.
+    pub fn spawn(&mut self, program: &Program, event: &Event) -> bool {
+        let matches = |other: &Event| match (other, event) {
+            (Event::Tap(a), Event::Tap(b))
+            | (Event::Collide(a), Event::Collide(b))
+            | (Event::Key(a), Event::Key(b)) => a.eq_ignore_ascii_case(b),
+            _ => false,
+        };
+        let mut running = self.threads.iter().filter(|t| t.from_event).count();
+        let mut started = false;
+        for block in &program.blocks {
+            if !matches(&block.event) || block.code.is_empty() {
+                continue;
+            }
+            if running >= MAX_EVENT_THREADS {
+                self.dropped = true;
+                break;
+            }
+            self.threads.push(Thread::new(block.code.clone(), true));
+            running += 1;
+            started = true;
+        }
+        started
+    }
+
+    pub fn is_done(&self) -> bool {
+        self.threads.iter().all(Thread::is_done)
+    }
+
+    /// Advances every thread by dt seconds. A thread that hits an error
+    /// stops; the others keep running. The first error is returned.
+    pub fn tick(&mut self, dt: f32, host: &mut dyn ScriptHost) -> Result<(), ScriptError> {
+        let shared = &mut self.shared;
+        let mut first_error = None;
+        self.threads
+            .retain_mut(|thread| match thread.tick(dt, shared, host) {
+                Ok(()) => !thread.is_done(),
+                Err(error) => {
+                    first_error.get_or_insert(error);
+                    false
+                }
+            });
+        first_error.map_or(Ok(()), Err)
+    }
+
+    /// Runs to the end with instant waits and returns the time waited.
+    pub(crate) fn drive(&mut self, host: &mut dyn ScriptHost) -> Result<f32, ScriptError> {
+        self.shared.preview = true;
+        let mut waited = 0.0;
+        for _ in 0..1_000_000 {
+            if self.is_done() {
+                break;
+            }
+            // Skip ahead to the next thread that wakes up.
+            let step = self
+                .threads
+                .iter()
+                .filter(|t| !t.is_done())
+                .map(|t| t.wait_left.max(0.0))
+                .fold(f32::MAX, f32::min);
+            waited += step;
+            self.tick(step, host)?;
+        }
+        Ok(waited)
+    }
+}
+
+impl Thread {
+    fn new(code: Code, from_event: bool) -> Self {
+        Self {
+            frames: vec![Frame {
+                code,
+                pc: 0,
+                locals: HashMap::new(),
+                base: 0,
+                function: false,
+            }],
+            stack: Vec::new(),
+            wait_left: 0.0,
+            from_event,
+            ran: 0,
+        }
+    }
+
+    fn is_done(&self) -> bool {
+        self.frames.is_empty() && self.wait_left <= 0.0
+    }
+
+    fn pop(&mut self) -> Value {
+        // The compiler balances the stack; the fallback is never used.
+        self.stack.pop().unwrap_or(Value::Bool(false))
+    }
+
+    fn pop_many(&mut self, count: usize) -> Vec<Value> {
+        let at = self.stack.len().saturating_sub(count);
+        self.stack.split_off(at)
+    }
+
+    fn number(&mut self, line: usize) -> Result<f64, ScriptError> {
+        number(&self.pop(), line)
+    }
+
+    fn tick(
+        &mut self,
+        dt: f32,
+        shared: &mut Shared,
+        host: &mut dyn ScriptHost,
+    ) -> Result<(), ScriptError> {
+        let mut leftover = 0.0;
+        if self.wait_left > 0.0 {
+            self.wait_left -= dt.max(0.0);
+            if self.wait_left > 0.0 {
+                return Ok(());
+            }
+            leftover = -self.wait_left;
+            self.wait_left = 0.0;
+        }
+        let mut budget = FRAME_BUDGET;
+        while let Some(frame) = self.frames.last_mut() {
+            let Some((line, op)) = frame.code.get(frame.pc).cloned() else {
+                // Fell off the end: a function then returns `false`.
+                let done = self.frames.pop().expect("frame");
+                self.stack.truncate(done.base);
+                if done.function {
+                    self.stack.push(Value::Bool(false));
+                }
+                continue;
+            };
+            if shared.preview && self.ran >= PREVIEW_BUDGET {
+                self.frames.clear();
+                break;
+            }
+            if budget == 0 {
+                break;
+            }
+            budget -= 1;
+            self.ran = self.ran.saturating_add(1);
+            frame.pc += 1;
+            match op {
+                Op::Push(value) => self.stack.push(value),
+                Op::Load(name) => {
+                    let value = frame
+                        .locals
+                        .get(&name)
+                        .or_else(|| shared.vars.get(&name))
+                        .cloned()
+                        .ok_or_else(|| err(line, format!("unknown variable '{name}'")))?;
+                    self.stack.push(value);
+                }
+                Op::Store(name) => {
+                    let value = self.pop();
+                    let frame = self.frames.last_mut().expect("frame");
+                    match frame.locals.get_mut(&name) {
+                        Some(local) => *local = value,
+                        None => {
+                            shared.vars.insert(name, value);
+                        }
+                    }
+                }
+                Op::Declare(name) => {
+                    let value = self.pop();
+                    let frame = self.frames.last_mut().expect("frame");
+                    if frame.function {
+                        frame.locals.insert(name, value);
+                    } else {
+                        shared.vars.insert(name, value);
+                    }
+                }
+                Op::StoreIndex(name) => {
+                    let value = self.pop();
+                    let index = self.pop();
+                    let frame = self.frames.last_mut().expect("frame");
+                    let target = match frame.locals.get_mut(&name) {
+                        Some(local) => local,
+                        None => shared
+                            .vars
+                            .get_mut(&name)
+                            .ok_or_else(|| err(line, format!("unknown variable '{name}'")))?,
+                    };
+                    let Value::List(items) = target else {
+                        return Err(err(line, format!("'{name}' is not a list")));
+                    };
+                    let at = position_in(&index, items.len(), line)?;
+                    items[at] = value;
+                    check_size(target, line)?;
+                }
+                Op::Pop(count) => {
+                    self.pop_many(count);
+                }
+                Op::Neg => {
+                    let n = self.number(line)?;
+                    self.stack.push(Value::Number(-n));
+                }
+                Op::Not => {
+                    let value = self.pop();
+                    self.stack.push(Value::Bool(!value.truthy()));
+                }
+                Op::ToBool => {
+                    let value = self.pop();
+                    self.stack.push(Value::Bool(value.truthy()));
+                }
+                Op::Binary(op) => {
+                    let b = self.pop();
+                    let a = self.pop();
+                    self.stack.push(binary(op, a, b, line)?);
+                }
+                Op::List(count) => {
+                    let list = Value::List(self.pop_many(count));
+                    check_size(&list, line)?;
+                    self.stack.push(list);
+                }
+                Op::Index => {
+                    let index = self.pop();
+                    let value = match self.pop() {
+                        Value::List(mut items) => {
+                            let at = position_in(&index, items.len(), line)?;
+                            items.swap_remove(at)
+                        }
+                        Value::Text(text) => {
+                            let at = position_in(&index, text.chars().count(), line)?;
+                            Value::Text(text.chars().skip(at).take(1).collect())
+                        }
+                        _ => return Err(err(line, "only lists and text can be indexed")),
+                    };
+                    self.stack.push(value);
+                }
+                Op::Call(id) => {
+                    if self.frames.len() > MAX_CALL_DEPTH {
+                        return Err(err(line, "functions call each other too deeply"));
+                    }
+                    let function = &shared.functions[id];
+                    let args = self.pop_many(function.params.len());
+                    self.frames.push(Frame {
+                        code: function.code.clone(),
+                        pc: 0,
+                        locals: function.params.iter().cloned().zip(args).collect(),
+                        base: self.stack.len(),
+                        function: true,
+                    });
+                }
+                Op::Builtin(builtin, count) => {
+                    let args = self.pop_many(count);
+                    let value = call_builtin(builtin, &args, &mut shared.seed, host, line)?;
+                    check_size(&value, line)?;
+                    self.stack.push(value);
+                }
+                Op::Return => {
+                    let value = self.pop();
+                    let done = self.frames.pop().expect("frame");
+                    self.stack.truncate(done.base);
+                    self.stack.push(value);
+                }
+                Op::Jump(to) => frame.pc = to,
+                Op::JumpUnless(to) => {
+                    if !self.pop().truthy() {
+                        self.frames.last_mut().expect("frame").pc = to;
+                    }
+                }
+                Op::ShortCircuit { when, to } => {
+                    if self.stack.last().is_some_and(|v| v.truthy() == when) {
+                        frame.pc = to;
+                    } else {
+                        self.pop();
+                    }
+                }
+                Op::RepeatNext(exit) => match self.stack.last_mut() {
+                    Some(Value::Number(left)) if *left >= 1.0 => *left -= 1.0,
+                    _ => frame.pc = exit,
+                },
+                Op::ForNext(name, exit) => {
+                    let top = self.stack.len();
+                    let next = match self.stack.get(top.wrapping_sub(2)..) {
+                        Some([Value::List(items), Value::Number(at)]) => {
+                            items.get(*at as usize).cloned()
+                        }
+                        _ => return Err(err(line, "'for' needs a list")),
+                    };
+                    let Some(item) = next else {
+                        frame.pc = exit;
+                        continue;
+                    };
+                    if let Some(Value::Number(at)) = self.stack.last_mut() {
+                        *at += 1.0;
+                    }
+                    if frame.function {
+                        frame.locals.insert(name, item);
+                    } else {
+                        shared.vars.insert(name, item);
+                    }
+                }
+                Op::Yield => {
+                    if shared.preview {
+                        // Skip the jump back.
+                        frame.pc += 1;
+                    } else {
+                        // One pass per 1/60 s of script time, so the speed
+                        // depends on neither screen nor frame rate.
+                        let left = 1.0 / 60.0 - leftover;
+                        if left > 0.0 {
+                            // Run the jump back after waking up.
+                            self.wait_left = left;
+                            return Ok(());
+                        }
+                        leftover = -left;
+                    }
+                }
+                Op::Wait => {
+                    let seconds = self.number(line)? as f32;
+                    self.wait_left = (seconds.max(0.0) - leftover).max(0.0);
+                    return Ok(());
+                }
+                Op::Say(count) => {
+                    let text: String = self.pop_many(count).iter().map(Value::to_string).collect();
+                    host.say(&text);
+                }
+                Op::Move(object, direction) => {
+                    let amount = self.number(line)? as f32;
+                    if !host.move_object(&object, direction.vector() * amount) {
+                        return Err(no_object(line, &object, host));
+                    }
+                }
+                Op::Spin(object, axis) => {
+                    let angle = (self.number(line)? as f32).to_radians();
+                    let rotation = match axis {
+                        Axis::X => glam::Quat::from_rotation_x(angle),
+                        Axis::Y => glam::Quat::from_rotation_y(angle),
+                        Axis::Z => glam::Quat::from_rotation_z(angle),
+                    };
+                    if !host.rotate_object(&object, rotation) {
+                        return Err(no_object(line, &object, host));
+                    }
+                }
+                Op::JumpObject(object) => {
+                    let power = self.number(line)? as f32;
+                    if !host.jump_object(&object, power) {
+                        return Err(no_object(line, &object, host));
+                    }
+                }
+                Op::PushObject(object, direction) => {
+                    let amount = self.number(line)? as f32;
+                    if !host.push_object(&object, direction.vector() * amount) {
+                        return Err(no_object(line, &object, host));
+                    }
+                }
+            }
+            if self.stack.len() > MAX_STACK {
+                return Err(err(line, "too many values at once"));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn no_object(line: usize, object: &str, host: &dyn ScriptHost) -> ScriptError {
+    err(
+        line,
+        format!(
+            "no object '{object}'. Objects: {}",
+            host.object_names().join(", ")
+        ),
+    )
+}
+
+fn number(value: &Value, line: usize) -> Result<f64, ScriptError> {
+    match value {
+        Value::Number(n) => Ok(*n),
+        other => Err(err(line, format!("'{other}' is not a number"))),
+    }
+}
+
+fn finite(n: f64, line: usize) -> Result<Value, ScriptError> {
+    // Hosts work in f32, so stay inside its range.
+    if (n as f32).is_finite() {
+        Ok(Value::Number(n))
+    } else {
+        Err(err(line, "math error (divided by zero or number too big)"))
+    }
+}
+
+fn check_size(value: &Value, line: usize) -> Result<(), ScriptError> {
+    if value.size() > MAX_SIZE {
+        return Err(err(line, "list or text is too big"));
+    }
+    Ok(())
+}
+
+fn position_in(index: &Value, len: usize, line: usize) -> Result<usize, ScriptError> {
+    let n = number(index, line)?;
+    if n < 0.0 || n.fract() != 0.0 || n >= len as f64 {
+        return Err(err(line, format!("no item {index} (size is {len})")));
+    }
+    Ok(n as usize)
+}
+
+fn binary(op: Binary, a: Value, b: Value, line: usize) -> Result<Value, ScriptError> {
+    use Binary::*;
+    match op {
+        Eq => return Ok(Value::Bool(a.same(&b))),
+        Ne => return Ok(Value::Bool(!a.same(&b))),
+        Add if matches!(a, Value::Text(_)) || matches!(b, Value::Text(_)) => {
+            let text = Value::Text(format!("{a}{b}"));
+            check_size(&text, line)?;
+            return Ok(text);
+        }
+        _ => {}
+    }
+    let (a, b) = (number(&a, line)?, number(&b, line)?);
+    match op {
+        Add => finite(a + b, line),
+        Sub => finite(a - b, line),
+        Mul => finite(a * b, line),
+        Div => finite(a / b, line),
+        Rem => finite(a.rem_euclid(b), line),
+        Lt => Ok(Value::Bool(a < b)),
+        Le => Ok(Value::Bool(a <= b)),
+        Gt => Ok(Value::Bool(a > b)),
+        Ge => Ok(Value::Bool(a >= b)),
+        Eq | Ne => unreachable!(),
+    }
+}
+
+fn call_builtin(
+    builtin: Builtin,
+    args: &[Value],
+    seed: &mut u64,
+    host: &dyn ScriptHost,
+    line: usize,
+) -> Result<Value, ScriptError> {
+    use Builtin::*;
+    let n = |i: usize| number(&args[i], line);
+    let at = |i: usize| {
+        let name = args[i].to_string();
+        host.position(&name)
+            .ok_or_else(|| no_object(line, &name, host))
+    };
+    let value = match builtin {
+        Abs => n(0)?.abs(),
+        Floor => n(0)?.floor(),
+        Ceil => n(0)?.ceil(),
+        Round => n(0)?.round(),
+        Sqrt => n(0)?.sqrt(),
+        Sin => n(0)?.to_radians().sin(),
+        Cos => n(0)?.to_radians().cos(),
+        Min | Max => {
+            let mut best = n(0)?;
+            for i in 1..args.len() {
+                let next = n(i)?;
+                best = if builtin == Min {
+                    best.min(next)
+                } else {
+                    best.max(next)
+                };
+            }
+            best
+        }
+        Random => {
+            // xorshift64: plenty for games.
+            *seed ^= *seed << 13;
+            *seed ^= *seed >> 7;
+            *seed ^= *seed << 17;
+            let unit = (*seed >> 11) as f64 / (1u64 << 53) as f64;
+            let (low, high) = (n(0)?, n(1)?);
+            low + unit * (high - low)
+        }
+        Len => match &args[0] {
+            Value::List(l) => l.len() as f64,
+            Value::Text(t) => t.chars().count() as f64,
+            _ => return Err(err(line, "len() needs a list or text")),
+        },
+        Str => return Ok(Value::Text(args[0].to_string())),
+        Num => args[0]
+            .to_string()
+            .trim()
+            .parse()
+            .map_err(|_| err(line, format!("'{}' is not a number", args[0])))?,
+        Range => {
+            let (from, to) = if args.len() == 1 {
+                (0.0, n(0)?)
+            } else {
+                (n(0)?, n(1)?)
+            };
+            let count = (to - from).ceil().max(0.0);
+            if count >= MAX_SIZE as f64 {
+                return Err(err(line, "range is too big"));
+            }
+            let items = (0..count as usize).map(|i| Value::Number(from + i as f64));
+            return Ok(Value::List(items.collect()));
+        }
+        Append => {
+            let Value::List(items) = &args[0] else {
+                return Err(err(line, "append() needs a list"));
+            };
+            let mut items = items.clone();
+            items.push(args[1].clone());
+            return Ok(Value::List(items));
+        }
+        X => f64::from(at(0)?.x),
+        Y => f64::from(at(0)?.y),
+        Z => f64::from(at(0)?.z),
+        Distance => f64::from(at(0)?.distance(at(1)?)),
+    };
+    finite(value, line)
+}
