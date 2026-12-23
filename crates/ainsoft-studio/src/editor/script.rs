@@ -2,160 +2,9 @@
 
 use egui::{vec2, Color32, FontId, RichText, ScrollArea, TextEdit};
 
-use super::{script_tools as tools, theme, EditorState};
+use super::{theme, EditorState};
 
 const RED: Color32 = Color32::from_rgb(240, 82, 107);
-const SYMBOLS: [&str; 10] = [":", "\"", "(", ")", "=", "+", "-", "<", ">", "#"];
-
-/// A toolbar press, applied to the text at the cursor.
-enum Edit {
-    Insert(usize, String),
-    Block(&'static str),
-    Indent(bool),
-    Comment,
-}
-
-fn key(ui: &mut egui::Ui, label: &str) -> bool {
-    ui.add(egui::Button::new(label).min_size(vec2(36.0, 32.0)))
-        .clicked()
-}
-
-/// The code editor with its toolbar, key row and live error line.
-fn editor(ui: &mut egui::Ui, st: &mut EditorState, height: f32) {
-    let id = egui::Id::unique("ae_code");
-    let size_id = egui::Id::unique("ae_font_size");
-    let mut size: f32 = ui.data_mut(|d| d.get_temp(size_id)).unwrap_or(15.0);
-    let editing = st.is_editing();
-    let state = egui::text_edit::TextEditState::load(ui.ctx(), id);
-    let cursor = state
-        .and_then(|s| s.cursor.char_range())
-        .map_or(st.scene.script.chars().count(), |r| r.primary.index.0)
-        .min(st.scene.script.chars().count());
-    let objects: Vec<String> = st.scene.nodes().iter().map(|n| n.name.clone()).collect();
-    let word = tools::prefix(&st.scene.script, cursor).to_string();
-    let mut edit = None;
-
-    ui.add_enabled_ui(editing, |ui| {
-        ui.horizontal(|ui| {
-            ui.menu_button("+ Snippet", |ui| {
-                for (name, code) in tools::SNIPPETS {
-                    if ui.button(name).clicked() {
-                        edit = Some(Edit::Block(code));
-                        ui.close();
-                    }
-                }
-            });
-            if key(ui, "Comment") {
-                edit = Some(Edit::Comment);
-            }
-            if key(ui, "A-") {
-                size = (size - 1.0).max(12.0);
-            }
-            if key(ui, "A+") {
-                size = (size + 1.0).min(24.0);
-            }
-        });
-        ScrollArea::horizontal().id_salt("keys").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                // Suggestions come first so they are always in reach.
-                for found in tools::completions(&word, &objects) {
-                    let button = egui::Button::new(RichText::new(&found).color(theme::ACCENT));
-                    if ui.add(button.min_size(vec2(36.0, 32.0))).clicked() {
-                        edit = Some(Edit::Insert(word.chars().count(), found));
-                    }
-                }
-                if key(ui, "Tab") {
-                    edit = Some(Edit::Indent(false));
-                }
-                if key(ui, "Untab") {
-                    edit = Some(Edit::Indent(true));
-                }
-                for symbol in SYMBOLS {
-                    if key(ui, symbol) {
-                        edit = Some(Edit::Insert(0, symbol.to_string()));
-                    }
-                }
-            });
-        });
-    });
-    ui.data_mut(|d| d.insert_temp(size_id, size));
-
-    if let Some(edit) = edit {
-        let text = &mut st.scene.script;
-        let at = match edit {
-            Edit::Insert(back, add) => tools::insert(text, cursor, back, &add),
-            Edit::Block(code) => tools::insert_block(text, cursor, code),
-            Edit::Indent(out) => tools::indent_line(text, cursor, out),
-            Edit::Comment => tools::toggle_comment(text, cursor),
-        };
-        set_cursor(ui.ctx(), id, at);
-    }
-    ui.separator();
-
-    let problem = ainsoft_script::parse(&st.scene.script).err();
-    let bad_line = problem.as_ref().map(|e| e.line);
-    let font = FontId::monospace(size);
-    ScrollArea::both()
-        .id_salt("code")
-        .max_height(height)
-        .min_scrolled_height(height)
-        .auto_shrink(false)
-        .show(ui, |ui| {
-            ui.horizontal_top(|ui| {
-                let lines = st.scene.script.split('\n').count();
-                let mut numbers = egui::text::LayoutJob::default();
-                for n in 1..=lines {
-                    let color = if Some(n) == bad_line {
-                        RED
-                    } else {
-                        theme::MUTED
-                    };
-                    let end = if n < lines { "\n" } else { "" };
-                    numbers.append(
-                        &format!("{n:>3}{end}"),
-                        0.0,
-                        egui::TextFormat::simple(font.clone(), color),
-                    );
-                }
-                ui.label(numbers);
-                let before = st.scene.script.len();
-                // No wrapping, so line numbers stay beside their lines.
-                let output = TextEdit::multiline(&mut st.scene.script)
-                    .id(id)
-                    .font(font.clone())
-                    .frame(egui::Frame::NONE)
-                    .layouter(&mut |ui, text, _| {
-                        let job = highlight(text.as_str(), size, bad_line);
-                        ui.fonts_mut(|f| f.layout_job(job))
-                    })
-                    .desired_width(f32::INFINITY)
-                    .interactive(editing)
-                    .show(ui);
-                if st.scene.script.len() == before + 1 {
-                    if let Some(range) = output.cursor_range {
-                        let at = range.primary.index.0;
-                        let next = tools::auto_indent(&mut st.scene.script, at);
-                        if next != at {
-                            set_cursor(ui.ctx(), id, next);
-                        }
-                    }
-                }
-            });
-        });
-    if let Some(error) = problem {
-        ui.label(RichText::new(error.to_string()).color(RED).size(13.0));
-    }
-}
-
-fn set_cursor(ctx: &egui::Context, id: egui::Id, at: usize) {
-    let mut state = egui::text_edit::TextEditState::load(ctx, id).unwrap_or_default();
-    let cursor = egui::text::CCursor::new(at);
-    state
-        .cursor
-        .set_char_range(Some(egui::text::CCursorRange::one(cursor)));
-    state.store(ctx, id);
-    ctx.memory_mut(|m| m.request_focus(id));
-}
 
 #[derive(Clone, Default)]
 struct Console {
@@ -197,8 +46,8 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
                 c.push(now, st.script_error, c.seen.clone());
             }
 
-            let console_height = if st.show_console { 230.0 } else { 0.0 };
-            let height = (ui.available_height() - console_height - 190.0).max(120.0);
+            let console_height = if st.show_console { 174.0 } else { 0.0 };
+            let height = (ui.available_height() - console_height - 165.0).max(120.0);
             card().show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("</>").color(theme::ACCENT).strong());
@@ -214,6 +63,7 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
                         }
                     });
                 });
+                ui.separator();
                 editor(ui, st, height);
             });
 
@@ -259,8 +109,8 @@ fn console(ui: &mut egui::Ui, st: &mut EditorState, c: &mut Console, now: f64) {
     ui.separator();
     ScrollArea::vertical()
         .id_salt("log")
-        .max_height(120.0)
-        .min_scrolled_height(120.0)
+        .max_height(64.0)
+        .min_scrolled_height(64.0)
         .auto_shrink(false)
         .stick_to_bottom(true)
         .show(ui, |ui| {
@@ -328,52 +178,219 @@ fn run_check(st: &mut EditorState, c: &mut Console, now: f64) {
     c.push(now, st.script_error, c.seen.clone());
 }
 
-/// Simple AE syntax colors.
-fn highlight(text: &str, size: f32, bad_line: Option<usize>) -> egui::text::LayoutJob {
-    let mut job = egui::text::LayoutJob::default();
-    let font = FontId::monospace(size);
-    for (index, line) in text.split_inclusive('\n').enumerate() {
-        let first = job.sections.len();
-        if line.trim_start().starts_with('#') {
-            job.append(
-                line,
-                0.0,
-                egui::TextFormat::simple(font.clone(), theme::MUTED),
-            );
-        }
-        let mut rest = if line.trim_start().starts_with('#') {
-            ""
-        } else {
-            line
+const GUTTER: f32 = 52.0;
+const CODE_SIZE: f32 = 16.0;
+
+/// The code view: gutter, current and error line bars, indent guides and a
+/// status line. Everything is painted from the text's own rows, so it all
+/// stays aligned.
+fn editor(ui: &mut egui::Ui, st: &mut EditorState, height: f32) {
+    let id = egui::Id::unique("ae_code");
+    let editing = st.is_editing();
+    let problem = ainsoft_script::parse(&st.scene.script).err();
+    let bad_line = problem.as_ref().map(|e| e.line);
+    let font = FontId::monospace(CODE_SIZE);
+    let mut position = (1, 1);
+    ScrollArea::both()
+        .id_salt("code")
+        .max_height(height)
+        .min_scrolled_height(height)
+        .auto_shrink(false)
+        .show(ui, |ui| {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                // Painted first, so the bars sit behind the text.
+                let behind = ui.painter().add(egui::Shape::Noop);
+                let (gutter, _) =
+                    ui.allocate_exact_size(vec2(GUTTER, height), egui::Sense::hover());
+                ui.add_space(10.0);
+                let before = st.scene.script.len();
+                // No wrapping: one row is one line.
+                let output = TextEdit::multiline(&mut st.scene.script)
+                    .id(id)
+                    .font(font.clone())
+                    .frame(egui::Frame::NONE)
+                    .layouter(&mut |ui, text, _| {
+                        let job = highlight(text.as_str());
+                        ui.fonts_mut(|f| f.layout_job(job))
+                    })
+                    .desired_width(f32::INFINITY)
+                    .interactive(editing)
+                    .show(ui);
+                let focused = output.response.has_focus();
+                let cursor = output.cursor_range.map(|r| r.primary.index.0);
+                if let Some(at) = cursor {
+                    let head: String = st.scene.script.chars().take(at).collect();
+                    let line = head.matches('\n').count() + 1;
+                    let column = head.chars().rev().take_while(|c| *c != '\n').count() + 1;
+                    position = (line, column);
+                }
+
+                let clip = ui.clip_rect();
+                let painter = ui.painter();
+                let top = output.galley_pos.y;
+                let left = output.galley_pos.x;
+                let char_width = painter
+                    .layout_no_wrap(" ".into(), font.clone(), theme::TEXT)
+                    .size()
+                    .x;
+                let mut shapes = vec![egui::Shape::rect_filled(
+                    egui::Rect::from_x_y_ranges(gutter.x_range(), clip.y_range()),
+                    6.0,
+                    theme::BG,
+                )];
+                for (index, (row, text)) in output
+                    .galley
+                    .rows
+                    .iter()
+                    .zip(st.scene.script.split('\n'))
+                    .enumerate()
+                {
+                    let number = index + 1;
+                    let y = row.rect().translate(vec2(0.0, top)).y_range();
+                    let band = egui::Rect::from_x_y_ranges(gutter.left()..=clip.right(), y);
+                    let current = focused && number == position.0;
+                    let color = if Some(number) == bad_line {
+                        shapes.push(egui::Shape::rect_filled(band, 4.0, RED.gamma_multiply(0.2)));
+                        let mark =
+                            egui::Rect::from_x_y_ranges(gutter.left()..=gutter.left() + 3.0, y);
+                        shapes.push(egui::Shape::rect_filled(mark, 1.0, RED));
+                        RED
+                    } else if current {
+                        let tint = theme::ACCENT.gamma_multiply(0.14);
+                        shapes.push(egui::Shape::rect_filled(band, 4.0, tint));
+                        theme::TEXT
+                    } else {
+                        theme::MUTED
+                    };
+                    painter.text(
+                        egui::pos2(gutter.right() - 10.0, y.center()),
+                        egui::Align2::RIGHT_CENTER,
+                        number,
+                        FontId::monospace(13.0),
+                        color,
+                    );
+                    // One guide for each indent step.
+                    let indent = text.chars().take_while(|c| *c == ' ').count();
+                    for step in 0..indent / 4 {
+                        let x = left + (step * 4) as f32 * char_width + 2.0;
+                        shapes.push(egui::Shape::vline(
+                            x,
+                            y,
+                            egui::Stroke::new(1.0, theme::LINE),
+                        ));
+                    }
+                }
+                painter.set(behind, egui::Shape::Vec(shapes));
+
+                if st.scene.script.len() == before + 1 {
+                    if let Some(at) = cursor {
+                        let next = auto_indent(&mut st.scene.script, at);
+                        if next != at {
+                            let mut state = output.state;
+                            let end = egui::text::CCursor::new(next);
+                            state
+                                .cursor
+                                .set_char_range(Some(egui::text::CCursorRange::one(end)));
+                            state.store(ui.ctx(), id);
+                        }
+                    }
+                }
+            });
+        });
+    ui.separator();
+    ui.horizontal(|ui| {
+        match &problem {
+            Some(error) => ui.label(RichText::new(error.to_string()).size(13.0).color(RED)),
+            None => ui.label(RichText::new("No problems").size(13.0).color(theme::GREEN)),
         };
-        while !rest.is_empty() {
-            let (word, tail) = match rest.find(|c: char| !(c.is_alphanumeric() || c == '_')) {
-                Some(0) => rest.split_at(rest.chars().next().map_or(1, |c| c.len_utf8())),
-                Some(i) => rest.split_at(i),
-                None => (rest, ""),
-            };
-            let color = match word {
-                "node" | "on" | "every" | "if" | "else" | "repeat" | "when" | "start" | "tap"
-                | "collide" | "key" | "elif" | "while" | "for" | "in" | "break" | "continue"
-                | "return" | "let" | "function" | "and" | "or" | "not" | "true" | "false" => {
-                    theme::ACCENT
-                }
-                "self" | "ui" | "say" | "jump" | "push" | "move" | "spin" | "wait" => {
-                    Color32::from_rgb(96, 165, 250)
-                }
-                w if w.chars().all(|c| c.is_ascii_digit() || c == '.') => {
-                    Color32::from_rgb(74, 222, 128)
-                }
-                _ => theme::TEXT,
-            };
-            job.append(word, 0.0, egui::TextFormat::simple(font.clone(), color));
-            rest = tail;
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let text = format!("Ln {}, Col {}", position.0, position.1);
+            ui.label(RichText::new(text).size(12.0).color(theme::MUTED));
+        });
+    });
+}
+
+/// Called after Enter: keeps the previous line's indent, one step deeper
+/// after a `:`. Positions count characters.
+fn auto_indent(text: &mut String, cursor: usize) -> usize {
+    let at = text
+        .char_indices()
+        .nth(cursor)
+        .map_or(text.len(), |(i, _)| i);
+    let Some(head) = text[..at].strip_suffix('\n') else {
+        return cursor;
+    };
+    let previous = head.rsplit('\n').next().unwrap_or("");
+    let mut indent: String = previous
+        .chars()
+        .take_while(|c| *c == ' ' || *c == '\t')
+        .collect();
+    if previous.trim_end().ends_with(':') {
+        indent.push_str("    ");
+    }
+    text.insert_str(at, &indent);
+    cursor + indent.chars().count()
+}
+
+fn word_color(word: &str, rest: &str) -> Color32 {
+    match word {
+        "node" | "on" | "every" | "if" | "elif" | "else" | "repeat" | "forever" | "while"
+        | "for" | "in" | "break" | "continue" | "return" | "let" | "function" | "and" | "or"
+        | "not" => Color32::from_rgb(192, 132, 252),
+        "start" | "tap" | "collide" | "key" => theme::ACCENT,
+        "self" | "ui" | "say" | "jump" | "push" | "move" | "spin" | "wait" => {
+            Color32::from_rgb(96, 165, 250)
         }
-        if Some(index + 1) == bad_line {
-            for section in &mut job.sections[first..] {
-                section.format.background = RED.gamma_multiply(0.25);
-            }
+        "up" | "down" | "left" | "right" | "forward" | "back" => Color32::from_rgb(94, 234, 212),
+        "true" | "false" => Color32::from_rgb(251, 146, 60),
+        w if w.starts_with(|c: char| c.is_ascii_digit()) => Color32::from_rgb(251, 146, 60),
+        _ if rest.starts_with('(') => Color32::from_rgb(250, 204, 21),
+        _ => theme::TEXT,
+    }
+}
+
+/// AE syntax colors.
+fn highlight(text: &str) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    let format = |color| {
+        let mut format = egui::TextFormat::simple(FontId::monospace(CODE_SIZE), color);
+        format.line_height = Some(CODE_SIZE * 1.5);
+        format
+    };
+    for line in text.split_inclusive('\n') {
+        // On a `say` line, `#1` is text, as in the interpreter.
+        let say = line.trim_start().starts_with("say ");
+        let mut rest = line;
+        while let Some(first) = rest.chars().next() {
+            let comment =
+                first == '#' && (!say || rest[1..].chars().next().is_none_or(char::is_whitespace));
+            let (end, color) = if comment {
+                (rest.len(), theme::MUTED)
+            } else if first == '"' {
+                let end = rest[1..].find('"').map_or(rest.len(), |i| i + 2);
+                (end, Color32::from_rgb(134, 239, 172))
+            } else if first.is_alphanumeric() || first == '_' {
+                let end = rest
+                    .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+                    .unwrap_or(rest.len());
+                (end, word_color(&rest[..end], &rest[end..]))
+            } else {
+                (first.len_utf8(), theme::TEXT_SOFT)
+            };
+            job.append(&rest[..end], 0.0, format(color));
+            rest = &rest[end..];
         }
     }
     job
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn enter_after_a_colon_indents() {
+        let mut text = "on start:\n".to_string();
+        assert_eq!(super::auto_indent(&mut text, 10), 14);
+        assert_eq!(text, "on start:\n    ");
+    }
 }
