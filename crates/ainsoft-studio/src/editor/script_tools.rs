@@ -27,7 +27,10 @@ pub(crate) const SNIPPETS: [(&str, &str); 15] = [
     ("After", "after 3s:\n    say \"go!\"\n"),
 ];
 
-const WORDS: [&str; 62] = [
+const WORDS: [&str; 65] = [
+    "grounded(",
+    "save(",
+    "load(",
     "has(",
     "remove(",
     "keys(",
