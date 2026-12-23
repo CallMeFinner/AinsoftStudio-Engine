@@ -2,7 +2,7 @@
 //! and Inspector); `multi_selected` is the whole group while Multi is on.
 
 use super::EditorState;
-use ainsoft_core::{glam, NodeId, Transform};
+use ainsoft_core::{glam, NodeId, NodeKind, Transform};
 
 impl EditorState {
     /// Every node the toolbar actions apply to.
@@ -125,7 +125,13 @@ impl EditorState {
     pub(crate) fn reset_selection(&mut self) {
         self.locked_nodes.clear();
         self.closed_groups.clear();
-        self.selected = self.scene.nodes().first().map(|n| n.id);
+        // Prefer a real object: the ground is usually first in the scene.
+        let nodes = self.scene.nodes();
+        self.selected = nodes
+            .iter()
+            .find(|n| n.visible && !matches!(n.kind, NodeKind::Ground | NodeKind::Group))
+            .or(nodes.first())
+            .map(|n| n.id);
         self.multi_selected = if self.multi_mode {
             self.selected.into_iter().collect()
         } else {
@@ -191,7 +197,7 @@ impl EditorState {
             .into_iter()
             .filter_map(|id| self.scene.node(id))
         {
-            if node.kind == ainsoft_core::NodeKind::Group {
+            if node.kind == NodeKind::Group {
                 continue;
             }
             let (a, b) = super::snap::bounds(node.kind, self.display_transform(node));
@@ -277,5 +283,16 @@ mod tests {
         assert_eq!(st.scene.nodes().len(), count);
         st.undo();
         assert_eq!(st.scene.nodes().len(), count + 2);
+    }
+
+    #[test]
+    fn a_loaded_world_selects_an_object_not_the_ground() {
+        let mut state = EditorState::default();
+        state.reset_selection();
+        let kind = state
+            .selected
+            .and_then(|id| state.scene.node(id))
+            .map(|n| n.kind);
+        assert_eq!(kind, Some(ainsoft_core::NodeKind::Cube));
     }
 }
