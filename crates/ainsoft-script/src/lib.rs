@@ -770,3 +770,67 @@ mod effect_tests {
         assert!(matches!(screen.0[1], Effect::Burst { count: 200, .. }));
     }
 }
+
+#[cfg(test)]
+mod map_tests {
+    use super::*;
+
+    struct Log(Vec<String>);
+    impl ScriptHost for Log {
+        fn object_names(&self) -> Vec<String> {
+            Vec::new()
+        }
+        fn move_object(&mut self, _: &str, _: glam::Vec3) -> bool {
+            false
+        }
+        fn rotate_object(&mut self, _: &str, _: glam::Quat) -> bool {
+            false
+        }
+        fn jump_object(&mut self, _: &str, _: f32) -> bool {
+            false
+        }
+        fn push_object(&mut self, _: &str, _: glam::Vec3) -> bool {
+            false
+        }
+        fn position(&self, _: &str) -> Option<glam::Vec3> {
+            None
+        }
+        fn say(&mut self, text: &str) {
+            self.0.push(text.to_string());
+        }
+    }
+
+    fn run(body: &str) -> Result<Vec<String>, ScriptError> {
+        let program = parse(&format!("on start:\n{body}"))?;
+        let mut log = Log(Vec::new());
+        Runner::new(&program).tick(0.0, &mut log)?;
+        Ok(log.0)
+    }
+
+    #[test]
+    fn maps_read_write_and_loop() {
+        let said = run(concat!(
+            "    bag = {\"gold\": 5}\n",
+            "    bag.gold += 10\n",
+            "    bag[\"gem\"] = 1\n",
+            "    for item in bag:\n",
+            "        say \"{item}={bag[item]}\"\n",
+            "    bag = remove(bag, \"gem\")\n",
+            "    say \"{bag.gold} {has(bag, \"gem\")} {len(keys(bag))}\"\n",
+        ));
+        assert_eq!(said.unwrap(), ["gem=1", "gold=15", "15 false 1"]);
+    }
+
+    #[test]
+    fn list_items_take_compound_changes() {
+        let said = run("    a = [1, 2]\n    a[1] *= 5\n    say \"{a} {has(a, 10)}\"\n");
+        assert_eq!(said.unwrap(), ["[1, 10] true"]);
+    }
+
+    #[test]
+    fn missing_key_names_the_line() {
+        let error = run("    a = {}\n    say \"{a.hp}\"\n").unwrap_err();
+        assert_eq!(error.line, 3);
+        assert!(error.message.contains("hp"));
+    }
+}
