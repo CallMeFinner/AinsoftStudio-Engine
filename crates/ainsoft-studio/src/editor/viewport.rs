@@ -23,6 +23,7 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
             st.fly_input = Vec3::ZERO;
             if st.run != RunState::Stopped {
                 hud_overlay(&ctx, st, rect);
+                script_hud(&ctx, st, rect);
             }
             if st.fullscreen {
                 fullscreen_button(&ctx, st, pos2(rect.right() - 34.0, rect.bottom() - 26.0));
@@ -243,6 +244,76 @@ fn fullscreen_button(ctx: &egui::Context, st: &mut EditorState, pos: Pos2) {
 }
 
 /// Game HUD from the UI canvas, shown over the viewport in Play.
+/// Particles, text, bars and buttons made by the running script.
+fn script_hud(ctx: &egui::Context, st: &mut EditorState, rect: egui::Rect) {
+    use ainsoft_script::Effect;
+    let Some(world) = st.physics.as_ref() else {
+        return;
+    };
+    let painter = ctx
+        .layer_painter(egui::LayerId::new(
+            Order::Foreground,
+            Id::unique("ainsoft_script_hud"),
+        ))
+        .with_clip_rect(rect);
+    let at = |x: f32, y: f32| rect.min + vec2(rect.width() * x, rect.height() * y) / 100.0;
+    for p in &world.hud.particles {
+        let clip = st.view_proj * p.position.extend(1.0);
+        if clip.w <= 0.0 {
+            continue;
+        }
+        let (x, y) = (clip.x / clip.w, clip.y / clip.w);
+        let pos = at((x + 1.0) * 50.0, (1.0 - y) * 50.0);
+        let [r, g, b] = p.color;
+        let color = egui::Color32::from_rgb(r, g, b).gamma_multiply(p.life);
+        painter.circle_filled(pos, 2.0 + 3.0 * p.life, color);
+    }
+    let font = egui::FontId::proportional(16.0);
+    let mut pressed = None;
+    for widget in &world.hud.widgets {
+        match widget {
+            Effect::Text { text, x, y, .. } => {
+                painter.text(
+                    at(*x, *y),
+                    Align2::LEFT_TOP,
+                    text,
+                    font.clone(),
+                    theme::TEXT_SOFT,
+                );
+            }
+            Effect::Bar { fraction, x, y, .. } => {
+                let mut bar = egui::Rect::from_min_size(at(*x, *y), vec2(160.0, 14.0));
+                painter.rect_filled(bar, 7.0, theme::PANEL_2);
+                bar.set_width(160.0 * fraction);
+                painter.rect_filled(bar, 7.0, theme::ACCENT);
+            }
+            Effect::Button { id, label, x, y } => {
+                let button = egui::Rect::from_center_size(at(*x, *y), vec2(120.0, 48.0));
+                painter.rect_filled(button, 24.0, theme::PANEL_2);
+                painter.text(
+                    button.center(),
+                    Align2::CENTER_CENTER,
+                    label,
+                    font.clone(),
+                    theme::TEXT_SOFT,
+                );
+                st.ui_rects.push(button);
+                let hit = ctx.input(|i| {
+                    i.pointer.primary_clicked()
+                        && i.pointer.interact_pos().is_some_and(|p| button.contains(p))
+                });
+                if hit {
+                    pressed = Some(id.clone());
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(id) = pressed {
+        st.press_button(&id);
+    }
+}
+
 fn hud_overlay(ctx: &egui::Context, st: &EditorState, rect: egui::Rect) {
     let painter = ctx.layer_painter(egui::LayerId::new(
         egui::Order::Foreground,
