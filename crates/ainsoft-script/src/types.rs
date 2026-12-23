@@ -109,6 +109,8 @@ pub(crate) fn infer(
             Lib::Exists
             | Lib::Grounded
             | Lib::Save
+            | Lib::HasSave
+            | Lib::DeleteSave
             | Lib::MoveTo
             | Lib::MoveToward
             | Lib::SetVelocity => Type::Bool,
