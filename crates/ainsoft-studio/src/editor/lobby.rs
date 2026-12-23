@@ -4,7 +4,7 @@
 
 use egui::{pos2, vec2, Align2, Color32, CornerRadius, FontId, Rect, RichText, Sense, Stroke};
 
-use super::{theme, EditorState, Workspace};
+use super::{theme, EditorState};
 
 const BG: Color32 = Color32::from_rgb(0x04, 0x08, 0x13);
 const PANEL: Color32 = Color32::from_rgb(0x07, 0x0e, 0x1c);
@@ -17,21 +17,27 @@ const AMBER_TEXT: Color32 = Color32::from_rgb(0xf5, 0xb0, 0x41);
 fn glossy(ui: &egui::Ui, rect: Rect, fill: Color32, edge: Color32, radius: f32) {
     let p = ui.painter();
     p.rect_filled(rect, CornerRadius::same(radius as u8), fill);
-    // Top sheen: one lighter band, no glow.
+    // Top sheen: one lighter band, no glow. Appearance settings can turn it off.
+    let gloss = ui
+        .ctx()
+        .data(|d| d.get_temp::<bool>(egui::Id::unique("lobby_gloss")))
+        .unwrap_or(true);
     let sheen = Rect::from_min_max(
         rect.min,
         pos2(rect.right(), rect.top() + rect.height() * 0.45),
     );
-    p.rect_filled(
-        sheen,
-        CornerRadius {
-            nw: radius as u8,
-            ne: radius as u8,
-            sw: 0,
-            se: 0,
-        },
-        Color32::from_white_alpha(14),
-    );
+    if gloss {
+        p.rect_filled(
+            sheen,
+            CornerRadius {
+                nw: radius as u8,
+                ne: radius as u8,
+                sw: 0,
+                se: 0,
+            },
+            Color32::from_white_alpha(14),
+        );
+    }
     p.rect_stroke(
         rect,
         CornerRadius::same(radius as u8),
@@ -161,6 +167,10 @@ fn preview(ui: &egui::Ui, rect: Rect, seed: usize) {
 }
 
 pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
+    let gloss = st.appearance_gloss;
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(egui::Id::unique("lobby_gloss"), gloss));
+
     // Top bar
     egui::Panel::top("lobby_top")
         .exact_size(66.0)
@@ -175,7 +185,7 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
                 ui.label(RichText::new("Ainsoft Studio").size(23.0).strong());
                 ui.add_space(36.0);
                 for (i, label) in ["Home", "Worlds", "Templates"].iter().enumerate() {
-                    let active = st.lobby_filter == i as u8 || (i == 0 && st.lobby_filter == 0);
+                    let active = st.lobby_filter == i as u8;
                     let text = RichText::new(*label).size(17.0).color(if active {
                         theme::TEXT
                     } else {
@@ -185,7 +195,7 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
                         .add(egui::Label::new(text).sense(Sense::click()))
                         .clicked()
                     {
-                        st.lobby_filter = if i == 2 { 2 } else { 0 };
+                        st.lobby_filter = i as u8;
                         st.lobby_settings = false;
                     }
                     ui.add_space(22.0);
@@ -384,7 +394,14 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
                 ui.label(RichText::new("Worlds").size(32.0).strong());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if button(ui, vec2(170.0, 50.0), "Open World", false) {
-                        st.workspace = Workspace::Model;
+                        let latest = st
+                            .project_files
+                            .iter()
+                            .filter(|f| f.ends_with(".world"))
+                            .filter_map(|f| st.world_modified(f).map(|time| (time, f)))
+                            .max_by_key(|(time, _)| *time)
+                            .map_or_else(|| st.current_world.clone(), |(_, f)| f.clone());
+                        st.open_world(&latest);
                     }
                     ui.add_space(10.0);
                     if button(ui, vec2(210.0, 50.0), "+  Create World", true) {
@@ -405,6 +422,11 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
                 })
                 .cloned()
                 .collect();
+            // Templates and Samples are not the user's worlds.
+            let library_view = matches!(st.lobby_filter, 2 | 3);
+            if library_view {
+                worlds.clear();
+            }
             // "All" sorts by name, the other views newest first.
             if st.lobby_filter == 1 {
                 worlds.sort();
@@ -436,12 +458,16 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
                     ui.add_space(8.0);
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(RichText::new(format!("{} worlds", worlds.len())).color(theme::MUTED));
+                    if !library_view {
+                        ui.label(
+                            RichText::new(format!("{} worlds", worlds.len())).color(theme::MUTED),
+                        );
+                    }
                 });
             });
             ui.add_space(18.0);
 
-            if st.lobby_filter == 2 || st.lobby_filter == 3 {
+            if library_view {
                 ui.label(
                     RichText::new(if st.lobby_filter == 2 {
                         "Blank World is ready below. More templates soon."
@@ -454,7 +480,7 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
                 ui.add_space(14.0);
             }
 
-            if worlds.is_empty() {
+            if worlds.is_empty() && !library_view {
                 ui.label(
                     RichText::new("No worlds match your search.")
                         .color(theme::MUTED)
@@ -465,7 +491,10 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
 
             // Cards, wrapping into as many rows as needed.
             let gap = 18.0;
-            let card_w = ((ui.available_width() - gap * 2.0) / 3.0).floor() - 1.0;
+            // Fewer columns on narrow screens, so cards stay usable.
+            let width = ui.available_width();
+            let columns = ((width + gap) / (240.0 + gap)).floor().clamp(1.0, 3.0);
+            let card_w = (((width - gap * (columns - 1.0)) / columns).floor() - 1.0).max(1.0);
             let card = vec2(card_w, 320.0);
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
@@ -482,11 +511,12 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
 }
 
 fn edited_label(st: &EditorState, name: &str) -> String {
-    let Some(age) = st
-        .world_modified(name)
-        .map(|time| time.elapsed().unwrap_or_default())
-    else {
+    let Some(time) = st.world_modified(name) else {
         return "Not saved yet".to_string();
+    };
+    // A date in the future means the device clock moved.
+    let Ok(age) = time.elapsed() else {
+        return "Edit date unknown".to_string();
     };
     match age.as_secs() / 86_400 {
         0 => "Edited in the last day".to_string(),
