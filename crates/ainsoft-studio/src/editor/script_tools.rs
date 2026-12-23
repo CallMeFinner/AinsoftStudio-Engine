@@ -3,7 +3,11 @@
 
 const INDENT: &str = "    ";
 
-pub(crate) const SNIPPETS: [(&str, &str); 7] = [
+pub(crate) const SNIPPETS: [(&str, &str); 11] = [
+    ("Map", "on start:\n    bag = {\"gold\": 0}\n    bag.gold += 5\n    say \"gold: {bag.gold}\"\n"),
+    ("Sound", "on tap cube:\n    sound(\"coin\")\n"),
+    ("Button", "on button jump:\n    cube jump 5\n    burst(\"cube\", \"gold\", 30)\n"),
+    ("UI", "on start:\n    ui_button(\"jump\", \"Jump\", 85, 80)\n    ui_bar(\"hp\", 75, 100, 3, 12)\n"),
     ("On tap", "on tap cube:\n    cube jump 5\n"),
     ("On key", "on key space:\n    cube jump 5\n"),
     ("Every", "every 1s:\n    cube spin y 15\n"),
@@ -19,7 +23,18 @@ pub(crate) const SNIPPETS: [(&str, &str); 7] = [
     ("Function", "function hop(power):\n    cube jump power\n"),
 ];
 
-const WORDS: [&str; 33] = [
+const WORDS: [&str; 44] = [
+    "has(",
+    "remove(",
+    "keys(",
+    "sound(",
+    "beep(",
+    "on button",
+    "burst(",
+    "ui_text(",
+    "ui_button(",
+    "ui_bar(",
+    "ui_hide(",
     "on start:",
     "on tap",
     "on collide",
