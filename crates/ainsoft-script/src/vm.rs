@@ -9,6 +9,11 @@ use ainsoft_core::glam;
 use crate::value::{Value, MAX_SIZE};
 use crate::{err, Axis, Block, Direction, Effect, Event, Program, ScriptError, ScriptHost};
 
+#[path = "stdlib.rs"]
+pub(crate) mod stdlib;
+#[path = "types.rs"]
+pub(crate) mod types;
+
 /// Most event handlers (tap, collide, key) running at once.
 pub(crate) const MAX_EVENT_THREADS: usize = 16;
 /// Instructions one block may run per frame before it yields.
@@ -94,6 +99,9 @@ pub(crate) enum Op {
     Index,
     Call(usize),
     Builtin(Builtin, usize),
+    Lib(stdlib::Lib, usize),
+    /// Errors unless the top value has this type.
+    Check(types::Type, String),
     Return,
     Jump(usize),
     JumpUnless(usize),
@@ -140,6 +148,8 @@ struct Shared {
     /// Preview mode: `repeat forever` does not loop.
     preview: bool,
     seed: u64,
+    /// Seconds of Play time so far, for `time()`.
+    clock: f64,
 }
 
 /// Resumable runner for one Play session: `wait` yields across frames
@@ -182,6 +192,7 @@ impl Runner {
                 vars: HashMap::new(),
                 preview: false,
                 seed: seed | 1,
+                clock: 0.0,
             },
             dropped: false,
         }
@@ -227,6 +238,7 @@ impl Runner {
     /// stops; the others keep running. The first error is returned.
     pub fn tick(&mut self, dt: f32, host: &mut dyn ScriptHost) -> Result<(), ScriptError> {
         let shared = &mut self.shared;
+        shared.clock += f64::from(dt.max(0.0));
         let mut first_error = None;
         self.threads
             .retain_mut(|thread| match thread.tick(dt, shared, host) {
@@ -466,6 +478,18 @@ impl Thread {
                     let value = call_builtin(builtin, &args, &mut shared.seed, &mut *host, line)?;
                     check_size(&value, line)?;
                     self.stack.push(value);
+                }
+                Op::Lib(function, count) => {
+                    let args = self.pop_many(count);
+                    let (seed, clock) = (&mut shared.seed, shared.clock);
+                    let value = stdlib::call(function, &args, seed, clock, &mut *host, line)?;
+                    check_size(&value, line)?;
+                    self.stack.push(value);
+                }
+                Op::Check(kind, what) => {
+                    if let Some(value) = self.stack.last() {
+                        kind.check(value, &what, line)?;
+                    }
                 }
                 Op::Return => {
                     let value = self.pop();
