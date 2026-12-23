@@ -7,7 +7,7 @@ use std::sync::Arc;
 use ainsoft_core::glam;
 
 use crate::value::{Value, MAX_SIZE};
-use crate::{err, Axis, Block, Direction, Event, Program, ScriptError, ScriptHost};
+use crate::{err, Axis, Block, Direction, Effect, Event, Program, ScriptError, ScriptHost};
 
 /// Most event handlers (tap, collide, key) running at once.
 pub(crate) const MAX_EVENT_THREADS: usize = 16;
@@ -63,6 +63,13 @@ pub(crate) enum Builtin {
     Y,
     Z,
     Distance,
+    Burst,
+    UiText,
+    UiButton,
+    UiBar,
+    UiHide,
+    Sound,
+    Beep,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -187,7 +194,8 @@ impl Runner {
         let matches = |other: &Event| match (other, event) {
             (Event::Tap(a), Event::Tap(b))
             | (Event::Collide(a), Event::Collide(b))
-            | (Event::Key(a), Event::Key(b)) => a.eq_ignore_ascii_case(b),
+            | (Event::Key(a), Event::Key(b))
+            | (Event::Button(a), Event::Button(b)) => a.eq_ignore_ascii_case(b),
             _ => false,
         };
         let mut running = self.threads.iter().filter(|t| t.from_event).count();
@@ -424,7 +432,7 @@ impl Thread {
                 }
                 Op::Builtin(builtin, count) => {
                     let args = self.pop_many(count);
-                    let value = call_builtin(builtin, &args, &mut shared.seed, host, line)?;
+                    let value = call_builtin(builtin, &args, &mut shared.seed, &mut *host, line)?;
                     check_size(&value, line)?;
                     self.stack.push(value);
                 }
@@ -607,7 +615,7 @@ fn call_builtin(
     builtin: Builtin,
     args: &[Value],
     seed: &mut u64,
-    host: &dyn ScriptHost,
+    host: &mut dyn ScriptHost,
     line: usize,
 ) -> Result<Value, ScriptError> {
     use Builtin::*;
@@ -615,8 +623,75 @@ fn call_builtin(
     let at = |i: usize| {
         let name = args[i].to_string();
         host.position(&name)
-            .ok_or_else(|| no_object(line, &name, host))
+            .ok_or_else(|| no_object(line, &name, &*host))
     };
+    let id = |i: usize| args[i].to_string().to_ascii_lowercase();
+    let percent = |i: usize| n(i).map(|v| v.clamp(0.0, 100.0) as f32);
+    // Effects show something and give back `false`.
+    let effect = match builtin {
+        Burst => Some(Effect::Burst {
+            at: at(0)?,
+            color: id(1),
+            count: n(2)?.clamp(0.0, 200.0) as u32,
+        }),
+        UiText => Some(Effect::Text {
+            id: id(0),
+            text: args[1].to_string(),
+            x: percent(2)?,
+            y: percent(3)?,
+        }),
+        UiButton => Some(Effect::Button {
+            id: id(0),
+            label: args[1].to_string(),
+            x: percent(2)?,
+            y: percent(3)?,
+        }),
+        UiBar => {
+            let (value, max) = (n(1)?, n(2)?);
+            let fraction = if max > 0.0 {
+                (value / max).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            Some(Effect::Bar {
+                id: id(0),
+                fraction: fraction as f32,
+                x: percent(3)?,
+                y: percent(4)?,
+            })
+        }
+        UiHide => Some(Effect::Hide(id(0))),
+        Sound => {
+            let (from, to, seconds) = match id(0).as_str() {
+                "jump" => (300.0, 700.0, 0.18),
+                "coin" => (990.0, 1320.0, 0.15),
+                "hit" => (220.0, 60.0, 0.2),
+                "win" => (500.0, 1200.0, 0.6),
+                "lose" => (500.0, 120.0, 0.7),
+                "click" => (800.0, 800.0, 0.05),
+                other => {
+                    return Err(err(
+                        line,
+                        format!("unknown sound '{other}'. Use jump/coin/hit/win/lose/click"),
+                    ))
+                }
+            };
+            Some(Effect::Sound { from, to, seconds })
+        }
+        Beep => {
+            let hz = n(0)?.clamp(50.0, 5000.0) as f32;
+            Some(Effect::Sound {
+                from: hz,
+                to: hz,
+                seconds: n(1)?.clamp(0.02, 2.0) as f32,
+            })
+        }
+        _ => None,
+    };
+    if let Some(effect) = effect {
+        host.effect(effect);
+        return Ok(Value::Bool(false));
+    }
     let value = match builtin {
         Abs => n(0)?.abs(),
         Floor => n(0)?.floor(),
@@ -682,6 +757,7 @@ fn call_builtin(
         Y => f64::from(at(0)?.y),
         Z => f64::from(at(0)?.z),
         Distance => f64::from(at(0)?.distance(at(1)?)),
+        Burst | UiText | UiButton | UiBar | UiHide | Sound | Beep => unreachable!("handled above"),
     };
     finite(value, line)
 }
