@@ -136,6 +136,10 @@ pub(crate) struct EditorState {
     pub(crate) snap_surface: bool,
     /// Drag distance not yet turned into a snap step.
     snap_rem: f32,
+    /// Tool that `snap_rem` was collected with.
+    snap_tool: Tool,
+    /// Object whose name is being typed.
+    renaming: Option<NodeId>,
     pub(crate) show_commands: bool,
     pub(crate) command_search: String,
     /// Unsaved work found on disk, waiting for Restore or Discard.
@@ -252,6 +256,8 @@ impl Default for EditorState {
             snap_angle: false,
             snap_surface: false,
             snap_rem: 0.0,
+            snap_tool: Tool::Select,
+            renaming: None,
             show_commands: false,
             command_search: String::new(),
             recovery: None,
@@ -351,6 +357,7 @@ impl EditorState {
     pub(crate) fn play(&mut self) {
         match self.run {
             RunState::Stopped => {
+                self.settle_rename();
                 self.physics = Some(PhysicsWorld::from_scene(&self.scene));
                 match ainsoft_script::parse(&{
                     let mut all = self.scene.script.clone();
@@ -431,6 +438,17 @@ impl EditorState {
             }
             self.said_seen = world.say_count;
         }
+        self.report_dropped_handlers();
+    }
+
+    fn report_dropped_handlers(&mut self) {
+        let dropped = self
+            .script_runner
+            .as_mut()
+            .is_some_and(|runner| runner.take_dropped());
+        if dropped && !self.script_error {
+            self.script_console = "too many handlers running: event skipped".to_string();
+        }
     }
 
     /// Starts the script handlers for an event during Play.
@@ -441,6 +459,7 @@ impl EditorState {
         if let (Some(runner), Some(program)) = (self.script_runner.as_mut(), &self.script_program) {
             runner.spawn(program, &event);
         }
+        self.report_dropped_handlers();
     }
 
     /// A key press during Play runs its `on key <name>:` block.
@@ -462,8 +481,54 @@ impl EditorState {
             .unwrap_or(node.transform)
     }
 
+    /// Call on every keystroke of a name field. The name is checked once
+    /// typing ends, so partial names are not rewritten under the cursor.
+    fn note_rename(&mut self, id: NodeId) {
+        if self.renaming != Some(id) {
+            self.settle_rename();
+            self.renaming = Some(id);
+        }
+    }
+
+    /// Gives a just-renamed object a free, non-empty name, since scripts
+    /// find objects by name. Folders are not scriptable and are left alone.
+    fn settle_rename(&mut self) {
+        let Some(id) = self.renaming.take() else {
+            return;
+        };
+        let Some(node) = self.scene.node(id) else {
+            return;
+        };
+        if node.kind == ainsoft_core::NodeKind::Group {
+            return;
+        }
+        let name = node.name.trim().to_string();
+        let clash = self.scene.nodes().iter().any(|n| {
+            n.id != id
+                && n.kind != ainsoft_core::NodeKind::Group
+                && n.name.eq_ignore_ascii_case(&name)
+        });
+        if !clash && !name.is_empty() {
+            return;
+        }
+        let base = if name.is_empty() { "Object" } else { &name }.to_string();
+        if let Some(node) = self.scene.node_mut(id) {
+            node.name.clear();
+        }
+        let free = self.unused_name(&base);
+        if let Some(node) = self.scene.node_mut(id) {
+            node.name = free;
+        }
+    }
+
     fn unused_name(&self, base: &str) -> String {
-        let taken = |name: &str| self.scene.nodes().iter().any(|n| n.name == name);
+        // Scripts ignore case, so "cube" and "Cube" are the same name.
+        let taken = |name: &str| {
+            self.scene
+                .nodes()
+                .iter()
+                .any(|n| n.name.eq_ignore_ascii_case(name))
+        };
         if !taken(base) {
             return base.to_string();
         }
@@ -930,6 +995,9 @@ pub(crate) fn show(ctx: &egui::Context, state: &mut EditorState, info: &FrameInf
     });
     if state.is_editing() {
         state.scene.gravity = state.gravity_edit;
+        if !ctx.egui_wants_keyboard_input() {
+            state.settle_rename();
+        }
     }
     // Leaving for the lobby keeps the work.
     if !was_home && state.workspace == Workspace::Home {
@@ -1423,5 +1491,15 @@ mod regression_tests {
         step(&mut state, 1);
         assert!(position(&state, first).y > 3.0);
         assert!(position(&state, second).y < 1.0);
+    }
+
+    #[test]
+    fn renaming_to_a_taken_name_gets_a_free_one() {
+        let mut state = EditorState::default();
+        let sphere = id(&state, "Sphere");
+        state.scene.node_mut(sphere).unwrap().name = "cube".into();
+        state.note_rename(sphere);
+        state.settle_rename();
+        assert_eq!(state.scene.node(sphere).unwrap().name, "cube 2");
     }
 }
