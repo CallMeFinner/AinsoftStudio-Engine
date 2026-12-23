@@ -268,6 +268,7 @@ pub trait ScriptHost {
     fn load_data(&self, _key: &str) -> Option<String> {
         None
     }
+    fn delete_data(&mut self, _key: &str) {}
     /// Standing on something, for `grounded()`. Physics hosts check real
     /// contacts; preview hosts fall back to the floor height.
     fn grounded(&self, name: &str) -> bool {
@@ -342,6 +343,9 @@ impl ScriptHost for SceneHost<'_> {
     }
     fn load_data(&self, key: &str) -> Option<String> {
         self.scene.saved_data.get(key).cloned()
+    }
+    fn delete_data(&mut self, key: &str) {
+        self.scene.saved_data.remove(key);
     }
 }
 
