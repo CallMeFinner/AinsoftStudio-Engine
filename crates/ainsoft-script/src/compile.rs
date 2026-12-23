@@ -1003,9 +1003,27 @@ impl Compiler<'_> {
                 )
             })?;
             let direction = Direction::parse(&way, line)?;
+            let (seconds, ease) = match seconds.rsplit_once(" ease ") {
+                Some((seconds, name)) => (
+                    seconds,
+                    match name.trim().to_ascii_lowercase().as_str() {
+                        "linear" => crate::vm::Ease::Linear,
+                        "in" => crate::vm::Ease::In,
+                        "out" => crate::vm::Ease::Out,
+                        "inout" => crate::vm::Ease::InOut,
+                        other => {
+                            return Err(err(
+                                line,
+                                format!("unknown ease '{other}', use linear, in, out, or inout"),
+                            ))
+                        }
+                    },
+                ),
+                None => (seconds, crate::vm::Ease::Linear),
+            };
             self.expression(distance, line)?;
             self.expression(seconds, line)?;
-            self.emit(line, Op::Glide(object, direction));
+            self.emit(line, Op::Glide(object, direction, ease));
             return Ok(());
         }
         let op = match verb {
