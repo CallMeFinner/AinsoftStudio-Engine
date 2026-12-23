@@ -147,6 +147,8 @@ pub struct Scene {
     /// Joystick touch zone [x, y, width, height] on the 1604x720 screen.
     #[serde(default)]
     pub joystick_zone: Option<[f32; 4]>,
+    #[serde(default)]
+    pub saved_data: std::collections::HashMap<String, String>,
     nodes: Vec<Node>,
     next_id: u64,
 }
@@ -160,6 +162,7 @@ impl Scene {
             script: default_script(),
             ui_elements: vec![("Score".into(), "Score: 0".into(), 3.0, 5.0, 1.0, 1.0, true)],
             joystick_zone: None,
+            saved_data: Default::default(),
             nodes: Vec::new(),
             next_id: 1,
         }
