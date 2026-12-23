@@ -18,6 +18,7 @@
 //! ```
 //! Object, variable and function names are case-insensitive.
 
+pub mod blocks;
 mod compile;
 mod value;
 mod vm;
