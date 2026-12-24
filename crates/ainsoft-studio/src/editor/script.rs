@@ -438,7 +438,7 @@ fn highlight(text: &str) -> egui::text::LayoutJob {
 
 fn blocks_view(ui: &mut egui::Ui, st: &mut EditorState, height: f32) {
     use ainsoft_script::blocks::{
-        from_script, insert_action, move_block, remove, to_script, Block,
+        from_script, insert_action, move_block, remove, to_script, Block, PALETTE,
     };
     ScrollArea::vertical()
         .id_salt("blocks")
@@ -448,6 +448,17 @@ fn blocks_view(ui: &mut egui::Ui, st: &mut EditorState, height: f32) {
         .show(ui, |ui| {
             let mut blocks = from_script(&st.scene.script);
             let mut changed = false;
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Add:").color(theme::MUTED));
+                for (label, text) in PALETTE {
+                    if ui.button(label).clicked() {
+                        let at = blocks.len().saturating_sub(1);
+                        insert_action(&mut blocks, at, text);
+                        changed = true;
+                    }
+                }
+            });
+            ui.add_space(8.0);
             for index in 0..blocks.len() {
                 let placed = blocks[index].clone();
                 let (kind, color) = match placed.block {
