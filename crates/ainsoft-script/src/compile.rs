@@ -851,7 +851,9 @@ impl Compiler<'_> {
         let verb = second.to_ascii_lowercase();
         match lower.split_whitespace().next().unwrap_or("") {
             "say" => return self.say(line, text[3..].trim()),
-            "breakpoint" if lower == "breakpoint" => {
+            "breakpoint" | "bp" | "@bp"
+                if lower == "breakpoint" || lower == "bp" || lower == "@bp" =>
+            {
                 self.emit(line, Op::Breakpoint);
                 return Ok(());
             }
