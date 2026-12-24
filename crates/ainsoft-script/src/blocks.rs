@@ -111,6 +111,16 @@ pub fn move_block(blocks: &mut [Placed], at: usize, down: bool) {
     }
 }
 
+/// Palette actions a beginner can tap. Every entry is real AE that runs.
+pub const PALETTE: [(&str, &str); 6] = [
+    ("Say", "say hi"),
+    ("Score +1", "score += 1"),
+    ("Wait 1s", "wait 1"),
+    ("Move up", "cube move up 1"),
+    ("Jump", "cube jump 5"),
+    ("Sound", "sound(\"jump\")"),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -139,6 +149,14 @@ mod tests {
         assert_eq!(to_script(&blocks), "on start:\n    score = 0\n");
         remove(&mut blocks, 99);
         move_block(&mut blocks, 0, false);
+    }
+
+    #[test]
+    fn every_palette_action_parses() {
+        for (_, text) in PALETTE {
+            let source = format!("on start:\n    score = 0\n    {text}\n");
+            crate::parse(&source).unwrap_or_else(|e| panic!("{text}: {e}"));
+        }
     }
 
     #[test]
