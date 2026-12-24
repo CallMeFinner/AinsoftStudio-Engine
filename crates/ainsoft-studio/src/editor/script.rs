@@ -436,15 +436,20 @@ fn highlight(text: &str) -> egui::text::LayoutJob {
     job
 }
 
-fn blocks_view(ui: &mut egui::Ui, st: &EditorState, height: f32) {
-    use ainsoft_script::blocks::{from_script, Block};
+fn blocks_view(ui: &mut egui::Ui, st: &mut EditorState, height: f32) {
+    use ainsoft_script::blocks::{
+        from_script, insert_action, move_block, remove, to_script, Block,
+    };
     ScrollArea::vertical()
         .id_salt("blocks")
         .max_height(height)
         .min_scrolled_height(height)
         .auto_shrink(false)
         .show(ui, |ui| {
-            for placed in from_script(&st.scene.script) {
+            let mut blocks = from_script(&st.scene.script);
+            let mut changed = false;
+            for index in 0..blocks.len() {
+                let placed = blocks[index].clone();
                 let (kind, color) = match placed.block {
                     Block::Event(_) => ("EVENT", theme::ACCENT),
                     Block::Action(_) => ("ACTION", Color32::from_rgb(80, 170, 255)),
@@ -463,8 +468,30 @@ fn blocks_view(ui: &mut egui::Ui, st: &EditorState, height: f32) {
                                 RichText::new(placed.block.label()).font(FontId::monospace(14.0)),
                             );
                         });
+                    if ui.button("+").clicked() {
+                        insert_action(&mut blocks, index, "say hi");
+                        changed = true;
+                    }
+                    if ui.button("Up").clicked() {
+                        move_block(&mut blocks, index, false);
+                        changed = true;
+                    }
+                    if ui.button("Down").clicked() {
+                        move_block(&mut blocks, index, true);
+                        changed = true;
+                    }
+                    if ui.button("Delete").clicked() {
+                        remove(&mut blocks, index);
+                        changed = true;
+                    }
                 });
                 ui.add_space(6.0);
+                if changed {
+                    break;
+                }
+            }
+            if changed {
+                st.scene.script = to_script(&blocks);
             }
         });
 }
