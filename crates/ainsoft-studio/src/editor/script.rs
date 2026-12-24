@@ -417,7 +417,7 @@ fn word_color(word: &str, rest: &str) -> Color32 {
             Color32::from_rgb(96, 165, 250)
         }
         "up" | "down" | "left" | "right" | "forward" | "back" => Color32::from_rgb(94, 234, 212),
-        "breakpoint" => RED,
+        "breakpoint" | "bp" => RED,
         "true" | "false" => Color32::from_rgb(251, 146, 60),
         w if w.starts_with(|c: char| c.is_ascii_digit()) => Color32::from_rgb(251, 146, 60),
         _ if rest.starts_with('(') => Color32::from_rgb(250, 204, 21),
