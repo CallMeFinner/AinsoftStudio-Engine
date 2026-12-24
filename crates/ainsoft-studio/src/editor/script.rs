@@ -487,6 +487,7 @@ fn blocks_view(ui: &mut egui::Ui, st: &mut EditorState, height: f32) {
                 let placed = blocks[index].clone();
                 let (kind, color) = match placed.block {
                     Block::Event(_) => ("EVENT", theme::ACCENT),
+                    Block::Logic(_) => ("LOGIC", Color32::from_rgb(192, 132, 252)),
                     Block::Action(_) => ("ACTION", Color32::from_rgb(80, 170, 255)),
                     Block::Code(_) => ("CODE", theme::MUTED),
                 };
