@@ -21,6 +21,7 @@ mod editor;
 pub mod export;
 mod export_job;
 mod frame_rate;
+mod game_save;
 mod gpu;
 mod hud;
 pub mod icon;

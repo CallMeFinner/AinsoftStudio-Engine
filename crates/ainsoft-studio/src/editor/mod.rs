@@ -173,6 +173,8 @@ pub(crate) struct EditorState {
     pub(crate) save_requested: bool,
     /// Exported game: play only, no editor UI or editing.
     pub(crate) game: bool,
+    /// Exported game only: where progress is kept between launches.
+    game_save: Option<crate::game_save::GameSave>,
     pub(crate) export_open: bool,
     pub(crate) export: export_dialog::ExportForm,
     /// Rect (egui points) the 3D scene should be drawn into.
@@ -285,6 +287,7 @@ impl Default for EditorState {
             rotation_cache: None,
             save_requested: false,
             game: false,
+            game_save: None,
             export_open: false,
             export: Default::default(),
             viewport_rect: egui::Rect::NOTHING,
@@ -371,13 +374,22 @@ impl EditorState {
 
     /// Exported-game runtime: load `game.pack`, skip the lobby and
     /// editor panels, and start Play immediately.
-    pub(crate) fn from_pack(bytes: &[u8]) -> Result<Self, String> {
-        let scene = ainsoft_core::pack::unpack(bytes)?;
+    pub(crate) fn from_pack(
+        bytes: &[u8],
+        data_dir: Option<std::path::PathBuf>,
+    ) -> Result<Self, String> {
+        let mut scene = ainsoft_core::pack::unpack(bytes)?;
+        let game_save = data_dir.map(crate::game_save::GameSave::open);
+        match &game_save {
+            Some(save) => scene.saved_data.clone_from(save.data()),
+            None => log::warn!("no writable folder; progress will not be kept"),
+        }
         let mut state = Self {
             saved_scene: scene.clone(),
             last_seen: scene.clone(),
             scene,
             game: true,
+            game_save,
             workspace: Workspace::Model,
             fullscreen: true,
             show_explorer: false,
@@ -503,6 +515,9 @@ impl EditorState {
                 }
             }
             self.said_seen = world.say_count;
+            if let Some(save) = self.game_save.as_mut() {
+                save.tick(steps as f32 * crate::physics::STEP, &world.saved_data);
+            }
         }
         self.report_dropped_handlers();
     }
@@ -1360,17 +1375,17 @@ mod tests {
     #[test]
     fn runtime_loads_pack_and_plays() {
         let bytes = ainsoft_core::pack::pack(&Scene::starter()).expect("pack");
-        let state = EditorState::from_pack(&bytes).expect("runtime");
+        let state = EditorState::from_pack(&bytes, None).expect("runtime");
         assert_eq!(state.run, RunState::Playing);
         assert!(state.game && state.fullscreen);
-        assert!(EditorState::from_pack(b"nope").is_err());
+        assert!(EditorState::from_pack(b"nope", None).is_err());
     }
 
     #[test]
     fn exported_game_has_no_editor_ui() {
         let bytes = ainsoft_core::pack::pack(&Scene::starter()).expect("pack");
         for mut state in [
-            EditorState::from_pack(&bytes).expect("runtime"),
+            EditorState::from_pack(&bytes, None).expect("runtime"),
             EditorState::broken_game("damaged"),
         ] {
             let ctx = egui::Context::default();
@@ -1474,6 +1489,41 @@ mod regression_tests {
         };
         let mut out = ctx.run_pass(egui::RawInput::default(), |ctx| show(ctx, state, &info));
         out.textures_delta.clear();
+    }
+
+    #[test]
+    fn exported_game_progress_survives_a_restart() {
+        let dir = std::env::temp_dir().join(format!("ainsoft-save-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let _ = std::fs::remove_file(dir.join("save.json"));
+        let bytes = ainsoft_core::pack::pack(&ainsoft_core::Scene::starter()).expect("pack");
+        let launch = || EditorState::from_pack(&bytes, Some(dir.clone())).expect("game");
+        let saved = |state: &EditorState| {
+            let world = state.physics.as_ref().expect("playing");
+            world.saved_data.get("coins").cloned()
+        };
+        let set = |state: &mut EditorState, value: &str| {
+            let world = state.physics.as_mut().expect("playing");
+            world.saved_data.insert("coins".into(), value.into());
+        };
+
+        let mut game = launch();
+        set(&mut game, "1");
+        step(&mut game, 1);
+        assert_eq!(saved(&launch()).as_deref(), Some("1"));
+
+        // A change inside the write gap is flushed when backgrounded.
+        set(&mut game, "2");
+        step(&mut game, 1);
+        assert_eq!(saved(&launch()).as_deref(), Some("1"));
+        assert!(game.autosave());
+        assert_eq!(saved(&launch()).as_deref(), Some("2"));
+
+        std::fs::write(dir.join("save.json"), "not json").expect("write");
+        assert_eq!(saved(&launch()), None);
+        let kept = std::fs::read_to_string(dir.join("save.damaged")).expect("kept");
+        assert_eq!(kept, "not json");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

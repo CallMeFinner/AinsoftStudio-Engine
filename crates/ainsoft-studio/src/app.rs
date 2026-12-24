@@ -60,7 +60,7 @@ impl App {
     pub(crate) fn with_pack(data_dir: Option<PathBuf>, pack: Option<Vec<u8>>) -> Self {
         // Exported game: boot straight into Play, no editor storage.
         if let Some(bytes) = &pack {
-            let game = EditorState::from_pack(bytes)
+            let game = EditorState::from_pack(bytes, data_dir)
                 .unwrap_or_else(|error| EditorState::broken_game(&error));
             return Self::build(game);
         }
