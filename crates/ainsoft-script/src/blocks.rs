@@ -112,13 +112,14 @@ pub fn move_block(blocks: &mut [Placed], at: usize, down: bool) {
 }
 
 /// Palette actions a beginner can tap. Every entry is real AE that runs.
-pub const PALETTE: [(&str, &str); 6] = [
+pub const PALETTE: [(&str, &str); 7] = [
     ("Say", "say hi"),
     ("Score +1", "score += 1"),
     ("Wait 1s", "wait 1"),
     ("Move up", "cube move up 1"),
     ("Jump", "cube jump 5"),
     ("Sound", "sound(\"jump\")"),
+    ("Breakpoint", "breakpoint"),
 ];
 
 #[cfg(test)]
