@@ -14,6 +14,7 @@ pub enum Block {
 pub struct Placed {
     pub block: Block,
     pub depth: usize,
+    pub line: usize,
 }
 
 impl Block {
@@ -37,7 +38,7 @@ const EVENTS: [&str; 6] = [
 /// so a round trip keeps meaning even if spacing changes.
 pub fn from_script(source: &str) -> Vec<Placed> {
     let mut blocks = Vec::new();
-    for line in source.lines() {
+    for (number, line) in source.lines().enumerate() {
         let depth = (line.len() - line.trim_start().len()) / 4;
         let text = line.trim();
         if text.is_empty() {
@@ -48,21 +49,25 @@ pub fn from_script(source: &str) -> Vec<Placed> {
             blocks.push(Placed {
                 block: Block::Event(text.to_string()),
                 depth,
+                line: number + 1,
             });
         } else if is_logic(&lower) {
             blocks.push(Placed {
                 block: Block::Logic(text.to_string()),
                 depth,
+                line: number + 1,
             });
         } else if is_action(text) {
             blocks.push(Placed {
                 block: Block::Action(text.to_string()),
                 depth,
+                line: number + 1,
             });
         } else {
             blocks.push(Placed {
                 block: Block::Code(text.to_string()),
                 depth,
+                line: number + 1,
             });
         }
     }
@@ -109,6 +114,7 @@ pub fn insert_action(blocks: &mut Vec<Placed>, at: usize, text: &str) {
         Placed {
             block: Block::Action(text.to_string()),
             depth,
+            line: 0,
         },
     );
 }
