@@ -326,7 +326,11 @@ impl Compiler<'_> {
             return Ok(());
         };
         if let Some(found) = types::infer(&self.code, &self.types, self.returns) {
-            if found != want {
+            let compatible = found == want
+                || (found == Type::List
+                    && matches!(want, Type::ListNumber | Type::ListText | Type::ListBool))
+                || (found == Type::Map && want == Type::Vec3);
+            if !compatible {
                 return Err(want.mismatch(found, what, line));
             }
         }
