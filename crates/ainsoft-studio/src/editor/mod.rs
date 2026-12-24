@@ -16,6 +16,7 @@
 mod add_menu;
 mod commands;
 mod explorer;
+mod export_dialog;
 mod files;
 mod group;
 mod hierarchy;
@@ -170,10 +171,7 @@ pub(crate) struct EditorState {
     /// Set by the Save button; the app clears it after saving.
     pub(crate) save_requested: bool,
     pub(crate) export_open: bool,
-    pub(crate) export_name: String,
-    pub(crate) export_package: String,
-    pub(crate) export_version: String,
-    pub(crate) export_status: String,
+    pub(crate) export: export_dialog::ExportForm,
     /// Rect (egui points) the 3D scene should be drawn into.
     pub(crate) viewport_rect: egui::Rect,
     /// Camera matrix of this frame, to place particles.
@@ -284,10 +282,7 @@ impl Default for EditorState {
             rotation_cache: None,
             save_requested: false,
             export_open: false,
-            export_name: String::new(),
-            export_package: String::new(),
-            export_version: "1.0".to_string(),
-            export_status: String::new(),
+            export: Default::default(),
             viewport_rect: egui::Rect::NOTHING,
             view_proj: ainsoft_core::glam::Mat4::IDENTITY,
             ui_rects: Vec::new(),
@@ -1068,7 +1063,7 @@ pub(crate) fn show(ctx: &egui::Context, state: &mut EditorState, info: &FrameInf
             return;
         }
         top_bar::show(ui, state, info);
-        top_bar::export_dialog(ui, state);
+        export_dialog::show(ui, state);
         status_bar::show(ui, state, info);
         if state.workspace == Workspace::Script {
             script::show(ui, state);

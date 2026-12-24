@@ -85,6 +85,7 @@ dependencies = [
  "egui-wgpu",
  "egui-winit",
  "flate2",
+ "jni",
  "log",
  "ndk",
  "pollster",

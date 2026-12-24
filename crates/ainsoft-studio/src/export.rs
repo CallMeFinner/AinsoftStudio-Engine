@@ -1,7 +1,92 @@
 //! Ainsoft Compiler: check AE, build `game.pack`, and package it into
-//! a template APK on the phone. Signing is the next stage.
+//! a template APK on the phone, then sign it. The template is the
+//! installed editor itself (see `export_job`).
 
 use ainsoft_core::Scene;
+
+/// Package of the editor, which doubles as the game template.
+const EDITOR_PACKAGE: &str = "com.ainsoft.studio";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Orientation {
+    #[default]
+    Landscape,
+    Portrait,
+    Auto,
+}
+
+impl Orientation {
+    /// Android's `screenOrientation` constants (sensor variants).
+    fn manifest_value(self) -> u32 {
+        match self {
+            Orientation::Landscape => 6,
+            Orientation::Portrait => 7,
+            Orientation::Auto => 10,
+        }
+    }
+}
+
+/// What the creator chooses in the Export dialog.
+#[derive(Clone, Debug)]
+pub struct Options {
+    pub name: String,
+    pub package_id: String,
+    pub version_name: String,
+    pub version_code: u32,
+    pub orientation: Orientation,
+}
+
+impl Options {
+    pub fn validate(&self) -> Result<(), String> {
+        let plain = |text: &str, max: usize| {
+            let text = text.trim();
+            !text.is_empty() && text.chars().count() <= max && !text.chars().any(char::is_control)
+        };
+        if !plain(&self.name, 50) {
+            return Err("Enter a game name (1-50 characters)".into());
+        }
+        if !plain(&self.version_name, 30) {
+            return Err("Enter a version, for example 1.0".into());
+        }
+        if !(1..=2_100_000_000).contains(&self.version_code) {
+            return Err("Version code must be 1 or more".into());
+        }
+        let parts: Vec<&str> = self.package_id.split('.').collect();
+        let valid = |part: &&str| {
+            part.starts_with(|c: char| c.is_ascii_alphabetic())
+                && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        };
+        if self.package_id.len() > 150 || parts.len() < 2 || !parts.iter().all(valid) {
+            return Err("Package must look like com.yourname.game".into());
+        }
+        if self.package_id == EDITOR_PACKAGE {
+            return Err("That package belongs to the editor; pick another".into());
+        }
+        Ok(())
+    }
+
+    /// Download name, e.g. `Coin-Rush-1.0-3.apk`.
+    pub fn file_name(&self) -> String {
+        let safe = |text: &str| -> String {
+            text.trim()
+                .chars()
+                .map(|c| {
+                    if c.is_alphanumeric() || c == '.' {
+                        c
+                    } else {
+                        '-'
+                    }
+                })
+                .collect()
+        };
+        format!(
+            "{}-{}-{}.apk",
+            safe(&self.name),
+            safe(&self.version_name),
+            self.version_code
+        )
+    }
+}
 
 pub fn compile(scene: &Scene) -> Result<Vec<u8>, String> {
     let mut source = scene.script.clone();
@@ -275,6 +360,22 @@ pub fn rewrite_manifest(
     old_label: &str,
     new_label: &str,
 ) -> Result<Vec<u8>, String> {
+    rewrite_pool(axml, |_, text| {
+        if text == old_package {
+            Some(new_package.to_string())
+        } else if text == old_label {
+            Some(new_label.to_string())
+        } else {
+            None
+        }
+    })
+}
+
+/// Rebuild the string pool, letting `replace` swap strings by index.
+fn rewrite_pool(
+    axml: &[u8],
+    replace: impl Fn(usize, &str) -> Option<String>,
+) -> Result<Vec<u8>, String> {
     if axml.len() < 36 || u32_at(axml, 0)? & 0xffff != 3 {
         return Err("not a binary manifest".into());
     }
@@ -307,10 +408,8 @@ pub fn rewrite_manifest(
             ));
         }
         let mut text = String::from_utf16_lossy(&units);
-        if text == old_package {
-            text = new_package.to_string();
-        } else if text == old_label {
-            text = new_label.to_string();
+        if let Some(new) = replace(i, &text) {
+            text = new;
         }
         strings.push(text);
     }
@@ -350,15 +449,98 @@ pub fn rewrite_manifest(
     Ok(out)
 }
 
+fn pool_strings(axml: &[u8]) -> Result<Vec<String>, String> {
+    let strings = std::cell::RefCell::new(Vec::new());
+    rewrite_pool(axml, |_, text| {
+        strings.borrow_mut().push(text.to_string());
+        None
+    })?;
+    Ok(strings.into_inner())
+}
+
+/// One manifest attribute: its name and where its record starts.
+struct Attribute {
+    name: String,
+    at: usize,
+}
+
+fn attributes(axml: &[u8]) -> Result<Vec<Attribute>, String> {
+    let strings = pool_strings(axml)?;
+    let u16_at = |at: usize| -> Result<usize, String> {
+        axml.get(at..at + 2)
+            .map(|b| u16::from_le_bytes([b[0], b[1]]) as usize)
+            .ok_or_else(|| "damaged manifest".to_string())
+    };
+    let mut found = Vec::new();
+    let mut at = 8;
+    while at + 8 <= axml.len() {
+        let size = u32_at(axml, at + 4)? as usize;
+        if size < 8 {
+            return Err("damaged manifest".into());
+        }
+        // 0x0102 = start of an element.
+        if u16_at(at)? == 0x0102 {
+            let body = at + 16;
+            let first = body + u16_at(body + 8)?;
+            let each = u16_at(body + 10)?;
+            for i in 0..u16_at(body + 12)? {
+                let record = first + i * each;
+                if let Some(name) = strings.get(u32_at(axml, record + 4)? as usize) {
+                    found.push(Attribute {
+                        name: name.clone(),
+                        at: record,
+                    });
+                }
+            }
+        }
+        at += size;
+    }
+    Ok(found)
+}
+
+/// Give the template manifest the game's identity, version,
+/// orientation, and turn the debug flag off.
+fn game_manifest(axml: &[u8], options: &Options) -> Result<Vec<u8>, String> {
+    let mut version_string = None;
+    for attribute in attributes(axml)? {
+        if attribute.name == "versionName" {
+            version_string = Some(u32_at(axml, attribute.at + 8)? as usize);
+        }
+    }
+    let renamed = rewrite_manifest(
+        axml,
+        EDITOR_PACKAGE,
+        &options.package_id,
+        "Ainsoft Studio",
+        options.name.trim(),
+    )?;
+    let mut out = rewrite_pool(&renamed, |i, _| {
+        (Some(i) == version_string).then(|| options.version_name.trim().to_string())
+    })?;
+    for attribute in attributes(&out)? {
+        // Typed value: size u16, zero u8, type u8, then data u32.
+        let data = match attribute.name.as_str() {
+            "versionCode" => options.version_code,
+            "screenOrientation" => options.orientation.manifest_value(),
+            "debuggable" => 0,
+            _ => continue,
+        };
+        out.get_mut(attribute.at + 16..attribute.at + 20)
+            .ok_or("damaged manifest")?
+            .copy_from_slice(&data.to_le_bytes());
+    }
+    Ok(out)
+}
+
 /// Full export: check + compile + package + manifest + align + sign.
 pub fn build_apk(
     scene: &ainsoft_core::Scene,
     template: &[u8],
-    name: &str,
-    package_id: &str,
+    options: &Options,
     key_der: &[u8],
     cert_der: &[u8],
 ) -> Result<Vec<u8>, String> {
+    options.validate()?;
     let pack = compile(scene)?;
     let mut entries: Vec<Entry> = Vec::new();
     for entry in read_entries(template)? {
@@ -376,13 +558,7 @@ pub fn build_apk(
             } else {
                 entry.compressed.clone()
             };
-            let manifest = rewrite_manifest(
-                &raw,
-                "com.ainsoft.studio",
-                package_id,
-                "Ainsoft Studio",
-                name,
-            )?;
+            let manifest = game_manifest(&raw, options)?;
             entries.push(Entry {
                 name: entry.name,
                 method: 0,
@@ -430,6 +606,80 @@ pub fn verify_apk(apk: &[u8]) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn options() -> Options {
+        Options {
+            name: "Coin Rush".into(),
+            package_id: "com.kaizen.coinrush".into(),
+            version_name: "2.5".into(),
+            version_code: 7,
+            orientation: Orientation::Portrait,
+        }
+    }
+
+    #[test]
+    fn options_are_validated() {
+        assert!(options().validate().is_ok());
+        for bad in ["coinrush", "com.1game", "com..x", "com.a-b", EDITOR_PACKAGE] {
+            let mut o = options();
+            o.package_id = bad.into();
+            assert!(o.validate().is_err(), "{bad}");
+        }
+        let mut o = options();
+        o.name = "  ".into();
+        assert!(o.validate().is_err());
+        assert_eq!(options().file_name(), "Coin-Rush-2.5-7.apk");
+    }
+
+    #[test]
+    fn game_manifest_sets_version_orientation_and_release() {
+        let names = [
+            "versionCode",
+            "versionName",
+            "screenOrientation",
+            "debuggable",
+            "0.1.0",
+        ];
+        let mut data = Vec::new();
+        let mut offsets = Vec::new();
+        for text in names {
+            offsets.push(data.len() as u32);
+            data.extend((text.len() as u16).to_le_bytes());
+            data.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
+            data.extend([0, 0]);
+        }
+        while data.len() % 4 != 0 {
+            data.push(0);
+        }
+        let header = 28 + names.len() * 4;
+        let mut axml = vec![3, 0, 8, 0, 0, 0, 0, 0, 1, 0, 28, 0];
+        for word in [header + data.len(), names.len(), 0, 0, header, 0] {
+            axml.extend((word as u32).to_le_bytes());
+        }
+        axml.extend(offsets.iter().flat_map(|o| o.to_le_bytes()));
+        axml.extend(data);
+        // One start element carrying the four attributes.
+        axml.extend([0x02, 0x01, 16, 0]);
+        for word in [16 + 20 + 4 * 20, 0, 0, 0, 0] {
+            axml.extend((word as u32).to_le_bytes());
+        }
+        axml.extend([20, 0, 20, 0, 4, 0, 0, 0, 0, 0, 0, 0]);
+        for (name, raw, value) in [(0u32, 0u32, 1u32), (1, 4, 4), (2, 0, 6), (3, 0, u32::MAX)] {
+            for word in [0, name, raw, 0x1000_0008, value] {
+                axml.extend(word.to_le_bytes());
+            }
+        }
+        let out = game_manifest(&axml, &options()).expect("patch");
+        let found = attributes(&out).expect("parse");
+        let value = |name: &str| {
+            let a = found.iter().find(|a| a.name == name).unwrap();
+            u32_at(&out, a.at + 16).unwrap()
+        };
+        assert_eq!(value("versionCode"), 7);
+        assert_eq!(value("screenOrientation"), 7);
+        assert_eq!(value("debuggable"), 0);
+        assert_eq!(pool_strings(&out).unwrap()[4], "2.5");
+    }
 
     #[test]
     fn compile_checks_ae_first() {

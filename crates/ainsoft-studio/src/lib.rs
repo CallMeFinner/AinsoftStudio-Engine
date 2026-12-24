@@ -11,11 +11,14 @@
 
 #[cfg(target_os = "android")]
 mod android_log;
+#[cfg(target_os = "android")]
+mod android_save;
 mod app;
 mod audio;
 mod checker;
 mod editor;
 pub mod export;
+mod export_job;
 mod frame_rate;
 mod gpu;
 mod hud;
@@ -67,6 +70,8 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
             | winit::platform::android::activity::WindowManagerFlags::LAYOUT_IN_SCREEN,
         winit::platform::android::activity::WindowManagerFlags::empty(),
     );
+    // Needed to save exported APKs into the phone's Downloads.
+    android_save::init(app.vm_as_ptr() as usize, app.activity_as_ptr() as usize);
     let data_dir = app.internal_data_path();
     // Exported game template carries assets/game.pack; editor does not.
     let pack = {
