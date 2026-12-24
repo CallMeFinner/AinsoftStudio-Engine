@@ -1,6 +1,7 @@
-//! Saving an exported APK where the creator can reach it, through
-//! Android's Java APIs. Android 10+ uses the public Downloads folder
-//! (no permission needed); Android 9 uses the app's external folder.
+//! Android's Java APIs for exporting: picking the game icon, and saving
+//! the APK where the creator can reach it. Android 10+ uses the public
+//! Downloads folder (no permission needed); Android 9 uses the app's
+//! external folder.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -162,6 +163,27 @@ fn save_private(
     let path = std::path::Path::new(&path).join(name);
     std::fs::write(&path, apk).map_err(|_| jni::errors::Error::NullPtr("app folder"))?;
     Ok(path.display().to_string())
+}
+
+/// Open the image picker (`PickIconActivity.java`).
+pub(crate) fn pick_icon() -> Result<(), String> {
+    with_activity(|env, activity| {
+        let intent = env.new_object(jni_str!("android/content/Intent"), jni_sig!("()V"), &[])?;
+        let class = env.new_string("com.ainsoft.studio.PickIconActivity")?;
+        env.call_method(
+            &intent,
+            jni_str!("setClassName"),
+            jni_sig!("(Landroid/content/Context;Ljava/lang/String;)Landroid/content/Intent;"),
+            &[JValue::Object(activity), JValue::Object(&class)],
+        )?;
+        env.call_method(
+            activity,
+            jni_str!("startActivity"),
+            jni_sig!("(Landroid/content/Intent;)V"),
+            &[JValue::Object(&intent)],
+        )?;
+        Ok(())
+    })
 }
 
 /// Show the system Downloads screen.

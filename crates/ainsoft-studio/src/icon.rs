@@ -1,123 +1,79 @@
-//! Launcher icons for exported games, drawn in code: a colored
-//! rounded square with a white symbol. No image files or permissions.
+//! Launcher icons for exported games: the creator's own image, as is
+//! or on a colored rounded square.
+
+use std::path::Path;
 
 pub(crate) const SIZE: usize = 192;
+const BYTES: usize = SIZE * SIZE * 4;
 
 pub(crate) const COLORS: [[u8; 3]; 6] = [
     [37, 99, 235],
     [220, 38, 38],
     [22, 163, 74],
     [234, 88, 12],
-    [147, 51, 234],
+    [255, 255, 255],
     [30, 41, 59],
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Symbol {
-    Star,
-    Heart,
-    Bolt,
-    Play,
-    Gem,
-}
-
-impl Symbol {
-    pub(crate) const ALL: [Symbol; 5] = [
-        Symbol::Star,
-        Symbol::Heart,
-        Symbol::Bolt,
-        Symbol::Play,
-        Symbol::Gem,
-    ];
-
-    /// Is the point inside the symbol? Coordinates are -1..1, y down.
-    fn contains(self, x: f32, y: f32) -> bool {
-        match self {
-            Symbol::Star => {
-                let points: [(f32, f32); 10] = std::array::from_fn(|i| {
-                    let angle = i as f32 * std::f32::consts::PI / 5.0;
-                    let radius = if i % 2 == 0 { 0.66 } else { 0.28 };
-                    (radius * angle.sin(), -radius * angle.cos())
-                });
-                inside(&points, x, y)
-            }
-            Symbol::Heart => {
-                let (x, y) = (x / 0.5, -y / 0.5 + 0.1);
-                (x * x + y * y - 1.0).powi(3) - x * x * y * y * y <= 0.0
-            }
-            Symbol::Bolt => inside(
-                &[
-                    (0.12, -0.68),
-                    (-0.36, 0.08),
-                    (-0.04, 0.08),
-                    (-0.14, 0.68),
-                    (0.36, -0.12),
-                    (0.04, -0.12),
-                ],
-                x,
-                y,
-            ),
-            Symbol::Play => inside(&[(-0.32, -0.52), (0.55, 0.0), (-0.32, 0.52)], x, y),
-            Symbol::Gem => inside(
-                &[
-                    (-0.34, -0.46),
-                    (0.34, -0.46),
-                    (0.62, -0.12),
-                    (0.0, 0.58),
-                    (-0.62, -0.12),
-                ],
-                x,
-                y,
-            ),
-        }
-    }
-}
-
-/// Even-odd point-in-polygon test.
-fn inside(points: &[(f32, f32)], x: f32, y: f32) -> bool {
-    let mut hit = false;
-    let mut last = points[points.len() - 1];
-    for &p in points {
-        if (p.1 > y) != (last.1 > y) && x < p.0 + (y - p.1) / (last.1 - p.1) * (last.0 - p.0) {
-            hit = !hit;
-        }
-        last = p;
-    }
-    hit
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Icon {
-    pub symbol: Symbol,
-    /// Index into the palette.
-    pub color: usize,
+    /// Straight-alpha RGBA, `SIZE` x `SIZE`.
+    pub pixels: &'static [u8],
+    /// Index into the palette; `None` keeps the image as is.
+    pub background: Option<usize>,
+}
+
+/// Reads the picked image. It is kept for the rest of the run so that
+/// `Icon` stays cheap to copy; this happens only once per upload.
+pub(crate) fn load(path: &Path) -> Option<&'static [u8]> {
+    let bytes = std::fs::read(path).ok()?;
+    (bytes.len() == BYTES).then(|| &*Box::leak(bytes.into_boxed_slice()))
 }
 
 impl Icon {
-    /// Straight-alpha RGBA, `SIZE` x `SIZE`, with smooth edges.
+    /// The finished icon, straight-alpha RGBA.
     pub(crate) fn rgba(self) -> Vec<u8> {
-        let base = COLORS[self.color % COLORS.len()];
-        let mut out = Vec::with_capacity(SIZE * SIZE * 4);
+        let Some(color) = self.background else {
+            return self.pixels.to_vec();
+        };
+        let base = COLORS[color % COLORS.len()];
+        // The image sits inside the background with a margin.
+        let inner = SIZE as f32 * 0.75;
+        let margin = (SIZE as f32 - inner) / 2.0;
+        let mut out = Vec::with_capacity(BYTES);
         for py in 0..SIZE {
             for px in 0..SIZE {
                 // 4 x 4 samples per pixel.
-                let (mut back, mut front) = (0u32, 0u32);
+                let mut back = 0u32;
+                let mut sum = [0u32; 3];
                 for s in 0..16 {
-                    let at = |p: usize, i: usize| {
-                        (p as f32 + (i as f32 + 0.5) / 4.0) / SIZE as f32 * 2.0 - 1.0
-                    };
-                    let (x, y) = (at(px, s % 4), at(py, s / 4));
+                    let fx = px as f32 + ((s % 4) as f32 + 0.5) / 4.0;
+                    let fy = py as f32 + ((s / 4) as f32 + 0.5) / 4.0;
+                    let (x, y) = (fx / SIZE as f32 * 2.0 - 1.0, fy / SIZE as f32 * 2.0 - 1.0);
                     // Rounded square: distance from the inner square.
                     let (dx, dy) = ((x.abs() - 0.6).max(0.0), (y.abs() - 0.6).max(0.0));
-                    if dx * dx + dy * dy <= 0.4 * 0.4 {
-                        back += 1;
-                        front += u32::from(self.symbol.contains(x, y));
+                    if dx * dx + dy * dy > 0.4 * 0.4 {
+                        continue;
+                    }
+                    back += 1;
+                    let u = (fx - margin) / inner * SIZE as f32;
+                    let v = (fy - margin) / inner * SIZE as f32;
+                    let range = 0.0..SIZE as f32;
+                    let pixel = if range.contains(&u) && range.contains(&v) {
+                        let at = (v as usize * SIZE + u as usize) * 4;
+                        &self.pixels[at..at + 4]
+                    } else {
+                        &[0, 0, 0, 0]
+                    };
+                    let alpha = u32::from(pixel[3]);
+                    for (i, total) in sum.iter_mut().enumerate() {
+                        *total += (u32::from(pixel[i]) * alpha
+                            + u32::from(base[i]) * (255 - alpha))
+                            / 255;
                     }
                 }
-                for channel in base {
-                    let channel = u32::from(channel);
-                    let mixed = (channel * (back - front) + 255 * front) / back.max(1);
-                    out.push(mixed as u8);
+                for total in sum {
+                    out.push((total / back.max(1)) as u8);
                 }
                 out.push((back * 255 / 16) as u8);
             }
@@ -156,17 +112,22 @@ impl Icon {
 mod tests {
     use super::*;
 
+    static CLEAR: [u8; BYTES] = [0; BYTES];
+
     #[test]
-    fn every_symbol_draws_on_a_rounded_square() {
-        for symbol in Symbol::ALL {
-            let pixels = Icon { symbol, color: 1 }.rgba();
-            let at = |x: usize, y: usize| &pixels[(y * SIZE + x) * 4..][..4];
-            assert_eq!(at(0, 0)[3], 0, "corner is clear");
-            assert_eq!(at(SIZE / 2, 4), [220, 38, 38, 255]);
-            assert!(
-                pixels.chunks(4).any(|p| p == [255, 255, 255, 255]),
-                "{symbol:?}"
-            );
+    fn background_is_optional() {
+        let plain = Icon {
+            pixels: &CLEAR,
+            background: None,
+        };
+        assert_eq!(plain.rgba(), CLEAR);
+        let pixels = Icon {
+            background: Some(1),
+            ..plain
         }
+        .rgba();
+        let at = |x: usize, y: usize| &pixels[(y * SIZE + x) * 4..][..4];
+        assert_eq!(at(0, 0)[3], 0, "corner is clear");
+        assert_eq!(at(SIZE / 2, SIZE / 2), [220, 38, 38, 255]);
     }
 }

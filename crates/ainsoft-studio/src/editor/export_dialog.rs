@@ -1,7 +1,8 @@
 //! The Export APK window.
 
+use std::path::Path;
 use std::sync::mpsc::{Receiver, TryRecvError};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use egui::{
     pos2, vec2, Align, Align2, Color32, FontId, Frame, Layout, RichText, Sense, Stroke, StrokeKind,
@@ -11,7 +12,7 @@ use super::icons::Icon;
 use super::{theme, widgets, EditorState};
 use crate::export::{Options, Orientation};
 use crate::export_job::{self, Update};
-use crate::icon::{Icon as GameIcon, Symbol, COLORS, SIZE};
+use crate::icon::{Icon as GameIcon, COLORS, SIZE};
 
 #[derive(Default)]
 pub(crate) struct ExportForm {
@@ -21,8 +22,13 @@ pub(crate) struct ExportForm {
     version: String,
     code: u32,
     orientation: Orientation,
-    icon: Option<Symbol>,
+    /// Use the uploaded image instead of the editor's icon.
+    custom: bool,
+    background: bool,
     color: usize,
+    /// The uploaded image and when its file was written.
+    picked: Option<(SystemTime, &'static [u8])>,
+    picking: bool,
     preview: Option<(GameIcon, egui::TextureHandle)>,
     status: String,
     stage: usize,
@@ -57,10 +63,28 @@ impl ExportForm {
     }
 
     fn game_icon(&self) -> Option<GameIcon> {
-        self.icon.map(|symbol| GameIcon {
-            symbol,
-            color: self.color,
+        let (_, pixels) = self.picked.filter(|_| self.custom)?;
+        Some(GameIcon {
+            pixels,
+            background: self.background.then_some(self.color),
         })
+    }
+
+    /// Load the uploaded image when its file is new or has changed.
+    fn refresh_icon(&mut self, path: &Path) {
+        let Ok(time) = std::fs::metadata(path).and_then(|m| m.modified()) else {
+            return;
+        };
+        if self.picked.is_some_and(|(seen, _)| seen == time) {
+            return;
+        }
+        if let Some(pixels) = crate::icon::load(path) {
+            self.picked = Some((time, pixels));
+            if self.picking {
+                self.picking = false;
+                self.custom = true;
+            }
+        }
     }
 
     /// One value per line, in the order `store` writes them.
@@ -76,23 +100,23 @@ impl ExportForm {
             "Auto" => Orientation::Auto,
             _ => Orientation::Landscape,
         };
-        // Missing in settings from before icons: keep the default.
-        let symbol = next();
-        self.icon = Symbol::ALL.into_iter().find(|s| format!("{s:?}") == symbol);
+        // Missing in settings from before uploads: keep the default.
+        self.custom = next() == "Custom";
         self.color = next().parse().unwrap_or(0).min(COLORS.len() - 1);
+        self.background = next() == "true";
     }
 
     fn store(&self) -> String {
         format!(
-            "{}\n{}\n{}\n{}\n{:?}\n{}\n{}\n",
+            "{}\n{}\n{}\n{}\n{:?}\n{}\n{}\n{}\n",
             self.name,
             self.package,
             self.version,
             self.code,
             self.orientation,
-            self.icon
-                .map_or("Default".to_string(), |s| format!("{s:?}")),
-            self.color
+            if self.custom { "Custom" } else { "Default" },
+            self.color,
+            self.background
         )
     }
 
@@ -160,6 +184,12 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
                 form.code = 1;
             }
         }
+    }
+    if let Some(dir) = &st.data_dir {
+        form.refresh_icon(&dir.join("export").join("picked_icon.rgba"));
+    }
+    if form.picking {
+        ui.ctx().request_repaint_after(Duration::from_millis(300));
     }
 
     let mut close = false;
@@ -344,10 +374,11 @@ fn export_field(ui: &mut egui::Ui, label: &str, text: &mut String, hint: &str, w
     });
 }
 
-/// Icon row: preview, symbol, and color.
+/// Icon row: preview, upload, and optional background.
 fn export_icon(ui: &mut egui::Ui, form: &mut ExportForm) {
     ui.horizontal(|ui| {
         let (rect, _) = ui.allocate_exact_size(vec2(56.0, 56.0), Sense::hover());
+        ui.painter().rect_filled(rect, 12.0, theme::FIELD_BG);
         match form.game_icon() {
             Some(icon) => {
                 if form
@@ -367,19 +398,35 @@ fn export_icon(ui: &mut egui::Ui, form: &mut ExportForm) {
                 }
             }
             None => {
-                ui.painter().rect_filled(rect, 12.0, theme::FIELD_BG);
                 Icon::Cube.paint(ui.painter(), rect.center(), 28.0, Color32::WHITE);
             }
         }
         ui.vertical(|ui| {
             ui.horizontal(|ui| {
-                ui.selectable_value(&mut form.icon, None, "Default");
-                for symbol in Symbol::ALL {
-                    ui.selectable_value(&mut form.icon, Some(symbol), format!("{symbol:?}"));
+                ui.selectable_value(&mut form.custom, false, "Default");
+                if form.picked.is_some() {
+                    ui.selectable_value(&mut form.custom, true, "My icon");
+                }
+                if ui.button("Upload image").clicked() {
+                    #[cfg(target_os = "android")]
+                    let opened = crate::android_save::pick_icon();
+                    #[cfg(not(target_os = "android"))]
+                    let opened: Result<(), String> = Err("Upload works on Android only".into());
+                    match opened {
+                        Ok(()) => form.picking = true,
+                        Err(error) => {
+                            form.status = error;
+                            form.failed = true;
+                        }
+                    }
                 }
             });
-            ui.add_enabled_ui(form.icon.is_some(), |ui| {
+            ui.add_enabled_ui(form.game_icon().is_some(), |ui| {
                 ui.horizontal(|ui| {
+                    ui.checkbox(&mut form.background, "Background");
+                    if !form.background {
+                        return;
+                    }
                     for (index, [r, g, b]) in COLORS.into_iter().enumerate() {
                         let (dot, response) =
                             ui.allocate_exact_size(vec2(30.0, 26.0), Sense::click());
@@ -389,7 +436,7 @@ fn export_icon(ui: &mut egui::Ui, form: &mut ExportForm) {
                             ui.painter().circle_stroke(
                                 dot.center(),
                                 12.0,
-                                Stroke::new(2.0, Color32::WHITE),
+                                Stroke::new(2.0, theme::ACCENT),
                             );
                         }
                         if response.clicked() {
