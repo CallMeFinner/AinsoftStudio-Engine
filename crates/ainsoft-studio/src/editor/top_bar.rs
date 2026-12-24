@@ -1,6 +1,8 @@
 //! Top bar: brand, undo/redo, save, workspace tabs, run controls, fps.
 
-use egui::{vec2, Align, Align2, FontId, Frame, Layout, RichText, Sense, Stroke, StrokeKind};
+use egui::{
+    pos2, vec2, Align, Align2, Color32, FontId, Frame, Layout, RichText, Sense, Stroke, StrokeKind,
+};
 
 use super::icons::Icon;
 use super::widgets::{self, Pill, PillStyle, Tone};
@@ -248,45 +250,215 @@ pub(crate) fn decode_b64(input: &str) -> Vec<u8> {
     out
 }
 
+const DIALOG_W: f32 = 440.0;
+
 pub(crate) fn export_dialog(ui: &mut egui::Ui, st: &mut EditorState) {
     if !st.export_open {
         return;
     }
-    let mut open = true;
-    egui::Window::new("Export APK")
-        .open(&mut open)
-        .resizable(false)
+    let id = egui::Id::unique("ainsoft_export_dialog");
+    let frame = Frame::new()
+        .fill(theme::PANEL)
+        .stroke(Stroke::new(1.0, theme::LINE_2))
+        .corner_radius(16.0)
+        .inner_margin(20.0)
+        .shadow(egui::epaint::Shadow {
+            offset: [0, 12],
+            blur: 40,
+            spread: 0,
+            color: Color32::from_black_alpha(140),
+        });
+    // Pinned near the top so the phone keyboard covers less of it.
+    egui::Modal::new(id)
+        .area(egui::Modal::default_area(id).anchor(Align2::CENTER_TOP, vec2(0.0, 76.0)))
+        .backdrop_color(Color32::from_black_alpha(120))
+        .frame(frame)
         .show(ui.ctx(), |ui| {
-            egui::Grid::new("export_grid")
-                .num_columns(2)
-                .show(ui, |ui| {
-                    ui.label("Game name");
-                    ui.text_edit_singleline(&mut st.export_name);
-                    ui.end_row();
-                    ui.label("Package");
-                    ui.text_edit_singleline(&mut st.export_package);
-                    ui.end_row();
-                    ui.label("Version");
-                    ui.text_edit_singleline(&mut st.export_version);
-                    ui.end_row();
-                });
-            ui.label("Check -> Compile -> Package -> Align -> Sign");
+            ui.set_width(DIALOG_W);
+            ui.spacing_mut().item_spacing = vec2(10.0, 6.0);
+            export_header(ui, st);
+            ui.add_space(10.0);
+
+            export_field(ui, "Game name", &mut st.export_name, "My Game", DIALOG_W);
+            ui.add_space(4.0);
+            ui.horizontal_top(|ui| {
+                let version_w = 110.0;
+                let package_w = DIALOG_W - version_w - ui.spacing().item_spacing.x;
+                export_field(
+                    ui,
+                    "Package",
+                    &mut st.export_package,
+                    "com.studio.game",
+                    package_w,
+                );
+                export_field(ui, "Version", &mut st.export_version, "1.0", version_w);
+            });
+
+            ui.add_space(10.0);
+            export_steps(ui, &st.export_status);
             if !st.export_status.is_empty() {
-                ui.label(&st.export_status);
+                export_notice(ui, &st.export_status);
             }
+            ui.add_space(10.0);
+
             ui.horizontal(|ui| {
-                if ui.button("Build APK").clicked() {
+                let cancel_w = 130.0;
+                let build_w = DIALOG_W - cancel_w - ui.spacing().item_spacing.x;
+                if export_button(ui, "Cancel", cancel_w, false) {
+                    st.export_open = false;
+                }
+                if export_button(ui, "Build APK", build_w, true) {
                     st.export_status = match crate::export::compile(&st.scene) {
                         Ok(pack) => format!("Compiled game.pack ({} bytes)", pack.len()),
                         Err(error) => error,
                     };
                 }
-                if ui.button("Cancel").clicked() {
-                    st.export_open = false;
-                }
             });
         });
-    if !open {
-        st.export_open = false;
+}
+
+fn export_header(ui: &mut egui::Ui, st: &mut EditorState) {
+    ui.horizontal(|ui| {
+        let (r, _) = ui.allocate_exact_size(vec2(42.0, 42.0), Sense::hover());
+        let p = ui.painter();
+        p.rect_filled(r, 11.0, theme::ACTIVE_BG);
+        p.rect_stroke(
+            r,
+            11.0,
+            Stroke::new(1.0, theme::ACCENT_EDGE),
+            StrokeKind::Inside,
+        );
+        Icon::Cube.paint(p, r.center(), 22.0, Color32::WHITE);
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.label(RichText::new("Export APK").size(20.0).strong());
+            ui.label(
+                RichText::new("Package this world for Android")
+                    .size(13.0)
+                    .color(theme::MUTED),
+            );
+        });
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if widgets::close_button(ui) {
+                st.export_open = false;
+            }
+        });
+    });
+}
+
+fn export_field(ui: &mut egui::Ui, label: &str, text: &mut String, hint: &str, width: f32) {
+    ui.vertical(|ui| {
+        ui.set_width(width);
+        ui.label(RichText::new(label).size(13.0).color(theme::MUTED));
+        let (rect, _) = ui.allocate_exact_size(vec2(width, 42.0), Sense::hover());
+        ui.painter().rect_filled(rect, 10.0, theme::FIELD_BG);
+        let edit_rect = rect.shrink2(vec2(12.0, 1.0));
+        let mut child = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(edit_rect)
+                .layout(Layout::left_to_right(Align::Center)),
+        );
+        child.spacing_mut().interact_size = edit_rect.size();
+        let response = child.add_sized(
+            edit_rect.size(),
+            egui::TextEdit::singleline(text)
+                .hint_text(RichText::new(hint).color(theme::MUTED))
+                .font(FontId::proportional(15.0))
+                .margin(egui::Margin::ZERO)
+                .align(Align2::LEFT_CENTER)
+                .frame(Frame::NONE),
+        );
+        let edge = if response.has_focus() {
+            theme::ACCENT
+        } else {
+            theme::LINE
+        };
+        ui.painter()
+            .rect_stroke(rect, 10.0, Stroke::new(1.0, edge), StrokeKind::Inside);
+    });
+}
+
+/// Build pipeline. Only Check and Compile run today, so only they light up.
+fn export_steps(ui: &mut egui::Ui, status: &str) {
+    const STEPS: [&str; 5] = ["Check", "Compile", "Package", "Align", "Sign"];
+    let compiled = status.starts_with("Compiled");
+    let failed = !status.is_empty() && !compiled;
+    let (rect, _) = ui.allocate_exact_size(vec2(DIALOG_W, 42.0), Sense::hover());
+    let p = ui.painter();
+    let step_w = rect.width() / STEPS.len() as f32;
+    let y = rect.top() + 9.0;
+    for (i, label) in STEPS.iter().enumerate() {
+        let x = rect.left() + step_w * (i as f32 + 0.5);
+        let color = if compiled && i < 2 {
+            theme::GREEN
+        } else if failed && i == 0 {
+            theme::RED
+        } else {
+            theme::LINE_2
+        };
+        if i + 1 < STEPS.len() {
+            let line = if compiled && i == 0 {
+                theme::GREEN
+            } else {
+                theme::LINE
+            };
+            p.line_segment(
+                [pos2(x + 11.0, y), pos2(x + step_w - 11.0, y)],
+                Stroke::new(2.0, line),
+            );
+        }
+        p.circle_filled(pos2(x, y), 6.0, color);
+        p.text(
+            pos2(x, y + 22.0),
+            Align2::CENTER_CENTER,
+            *label,
+            FontId::proportional(12.0),
+            theme::MUTED,
+        );
     }
+}
+
+fn export_notice(ui: &mut egui::Ui, status: &str) {
+    let (fill, edge) = if status.starts_with("Compiled") {
+        (theme::GREEN_BG, theme::GREEN_EDGE)
+    } else {
+        (theme::RED_BG, theme::RED_EDGE)
+    };
+    Frame::new()
+        .fill(fill)
+        .stroke(Stroke::new(1.0, edge))
+        .corner_radius(10.0)
+        .inner_margin(10.0)
+        .show(ui, |ui| {
+            ui.set_width(DIALOG_W - 22.0);
+            ui.label(RichText::new(status).size(13.0).color(theme::TEXT));
+        });
+}
+
+fn export_button(ui: &mut egui::Ui, label: &str, width: f32, primary: bool) -> bool {
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 44.0), Sense::click());
+    let (mut fill, edge) = if primary {
+        (theme::TAB_BLUE, theme::ACCENT)
+    } else {
+        (theme::PANEL_2, theme::LINE)
+    };
+    if response.hovered() {
+        fill = theme::lift(fill);
+    }
+    let rect = if response.is_pointer_button_down_on() {
+        rect.shrink(1.5)
+    } else {
+        rect
+    };
+    let p = ui.painter();
+    p.rect_filled(rect, 10.0, fill);
+    p.rect_stroke(rect, 10.0, Stroke::new(1.0, edge), StrokeKind::Inside);
+    p.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        label,
+        FontId::proportional(15.0),
+        theme::TEXT,
+    );
+    response.clicked()
 }
