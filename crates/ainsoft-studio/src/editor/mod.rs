@@ -468,6 +468,18 @@ impl EditorState {
         self.report_dropped_handlers();
     }
 
+    pub(crate) fn debug_paused(&self) -> bool {
+        self.script_runner
+            .as_ref()
+            .is_some_and(|runner| runner.is_paused())
+    }
+
+    pub(crate) fn debug_resume(&mut self) {
+        if let Some(runner) = self.script_runner.as_mut() {
+            runner.resume();
+        }
+    }
+
     pub(crate) fn debug_variables(&self) -> Vec<(String, String)> {
         self.script_runner
             .as_ref()
