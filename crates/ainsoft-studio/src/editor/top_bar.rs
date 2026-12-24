@@ -85,6 +85,14 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState, info: &FrameInfo) {
                     ui.ctx().request_repaint();
                 }
 
+                if Pill::new("Export")
+                    .style(PillStyle::Outlined)
+                    .height(40.0)
+                    .show(ui)
+                    .clicked()
+                {
+                    st.export_open = true;
+                }
                 ui.add_space((ui.available_width() - RUN_W - RIGHT_W - 40.0).max(8.0));
                 run_controls(ui, st);
 
@@ -238,4 +246,47 @@ pub(crate) fn decode_b64(input: &str) -> Vec<u8> {
         }
     }
     out
+}
+
+pub(crate) fn export_dialog(ui: &mut egui::Ui, st: &mut EditorState) {
+    if !st.export_open {
+        return;
+    }
+    let mut open = true;
+    egui::Window::new("Export APK")
+        .open(&mut open)
+        .resizable(false)
+        .show(ui.ctx(), |ui| {
+            egui::Grid::new("export_grid")
+                .num_columns(2)
+                .show(ui, |ui| {
+                    ui.label("Game name");
+                    ui.text_edit_singleline(&mut st.export_name);
+                    ui.end_row();
+                    ui.label("Package");
+                    ui.text_edit_singleline(&mut st.export_package);
+                    ui.end_row();
+                    ui.label("Version");
+                    ui.text_edit_singleline(&mut st.export_version);
+                    ui.end_row();
+                });
+            ui.label("Check -> Compile -> Package -> Align -> Sign");
+            if !st.export_status.is_empty() {
+                ui.label(&st.export_status);
+            }
+            ui.horizontal(|ui| {
+                if ui.button("Build APK").clicked() {
+                    st.export_status = match crate::export::compile(&st.scene) {
+                        Ok(pack) => format!("Compiled game.pack ({} bytes)", pack.len()),
+                        Err(error) => error,
+                    };
+                }
+                if ui.button("Cancel").clicked() {
+                    st.export_open = false;
+                }
+            });
+        });
+    if !open {
+        st.export_open = false;
+    }
 }
