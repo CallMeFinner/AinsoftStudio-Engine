@@ -350,6 +350,60 @@ pub fn rewrite_manifest(
     Ok(out)
 }
 
+/// Full export: check + compile + package + manifest + align + sign.
+pub fn build_apk(
+    scene: &ainsoft_core::Scene,
+    template: &[u8],
+    name: &str,
+    package_id: &str,
+    key_der: &[u8],
+    cert_der: &[u8],
+) -> Result<Vec<u8>, String> {
+    let pack = compile(scene)?;
+    let mut entries: Vec<Entry> = Vec::new();
+    for entry in read_entries(template)? {
+        if entry.name == b"assets/game.pack" || entry.name.starts_with(b"META-INF/") {
+            continue;
+        }
+        if entry.name == b"AndroidManifest.xml" {
+            let raw = if entry.method == 8 {
+                use std::io::Read;
+                let mut out = Vec::new();
+                flate2::read::DeflateDecoder::new(&entry.compressed[..])
+                    .read_to_end(&mut out)
+                    .map_err(|e| e.to_string())?;
+                out
+            } else {
+                entry.compressed.clone()
+            };
+            let manifest = rewrite_manifest(
+                &raw,
+                "com.ainsoft.studio",
+                package_id,
+                "Ainsoft Studio",
+                name,
+            )?;
+            entries.push(Entry {
+                name: entry.name,
+                method: 0,
+                crc: crc32(&manifest),
+                size: manifest.len() as u32,
+                compressed: manifest,
+            });
+        } else {
+            entries.push(entry);
+        }
+    }
+    entries.push(Entry {
+        name: b"assets/game.pack".to_vec(),
+        method: 0,
+        crc: crc32(&pack),
+        size: pack.len() as u32,
+        compressed: pack,
+    });
+    sign_v2(&write_entries(&entries), key_der, cert_der)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

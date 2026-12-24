@@ -28,6 +28,7 @@ sha2 = "0.10"
 rsa = { version = "0.9", features = ["sha2"] }
 rand = "0.8"
 rcgen = "0.13"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 ndk = { version = "0.9", features = ["audio", "api-level-28"] }
