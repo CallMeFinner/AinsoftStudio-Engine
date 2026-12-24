@@ -650,6 +650,7 @@ mod tests {
         let mut runner = crate::Runner::new(&program);
         runner.tick(0.0, &mut host).unwrap();
         assert!(runner.is_paused());
+        assert_eq!(runner.paused_line(), Some(3));
         assert_eq!(runner.variables(), [("score".into(), "1".into())]);
         runner.tick(0.0, &mut host).unwrap();
         assert_eq!(runner.variables(), [("score".into(), "1".into())]);
