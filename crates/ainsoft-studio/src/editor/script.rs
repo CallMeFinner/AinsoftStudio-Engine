@@ -242,7 +242,7 @@ fn editor(ui: &mut egui::Ui, st: &mut EditorState, height: f32) {
     let font = FontId::monospace(CODE_SIZE);
     let mut position = (1, 1);
     let mut cursor_at = None;
-    ScrollArea::both()
+    ScrollArea::vertical()
         .id_salt("code")
         .max_height(height)
         .min_scrolled_height(height)
@@ -261,11 +261,12 @@ fn editor(ui: &mut egui::Ui, st: &mut EditorState, height: f32) {
                     .id(id)
                     .font(font.clone())
                     .frame(egui::Frame::NONE)
-                    .layouter(&mut |ui, text, _| {
-                        let job = highlight(text.as_str());
+                    .layouter(&mut |ui, text, width| {
+                        let mut job = highlight(text.as_str());
+                        job.wrap.max_width = width;
                         ui.fonts_mut(|f| f.layout_job(job))
                     })
-                    .desired_width(f32::INFINITY)
+                    .desired_width((ui.available_width() - GUTTER - 10.0).max(200.0))
                     .interactive(editing)
                     .show(ui);
                 let focused = output.response.has_focus();
