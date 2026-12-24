@@ -634,6 +634,7 @@ impl Compiler<'_> {
                 "while" => {
                     let top = self.code.len();
                     self.expression(head, line)?;
+                    self.check(line, Some(Type::Bool), "while condition")?;
                     let exit = self.emit(line, Op::JumpUnless(0));
                     let ended = self.loop_body(body, depth)?;
                     self.emit(line, Op::Jump(top));
@@ -802,6 +803,7 @@ impl Compiler<'_> {
         let mut exits = Vec::new();
         loop {
             self.expression(head, line)?;
+            self.check(line, Some(Type::Bool), "if condition")?;
             let skip = self.emit(line, Op::JumpUnless(0));
             self.block(body, depth + 1)?;
             let branch = lines.get(next).filter(|l| l.1 == indent).and_then(|l| {
