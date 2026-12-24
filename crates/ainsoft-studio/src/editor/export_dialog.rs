@@ -2,6 +2,7 @@
 
 use std::path::Path;
 use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use egui::{
@@ -27,7 +28,7 @@ pub(crate) struct ExportForm {
     background: bool,
     color: usize,
     /// The uploaded image and when its file was written.
-    picked: Option<(SystemTime, &'static [u8])>,
+    picked: Option<(SystemTime, Arc<[u8]>)>,
     picking: bool,
     preview: Option<(GameIcon, egui::TextureHandle)>,
     status: String,
@@ -63,9 +64,9 @@ impl ExportForm {
     }
 
     fn game_icon(&self) -> Option<GameIcon> {
-        let (_, pixels) = self.picked.filter(|_| self.custom)?;
+        let (_, pixels) = self.picked.as_ref().filter(|_| self.custom)?;
         Some(GameIcon {
-            pixels,
+            pixels: pixels.clone(),
             background: self.background.then_some(self.color),
         })
     }
@@ -75,7 +76,7 @@ impl ExportForm {
         let Ok(time) = std::fs::metadata(path).and_then(|m| m.modified()) else {
             return;
         };
-        if self.picked.is_some_and(|(seen, _)| seen == time) {
+        if self.picked.as_ref().is_some_and(|(seen, _)| *seen == time) {
             return;
         }
         if let Some(pixels) = crate::icon::load(path) {

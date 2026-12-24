@@ -535,7 +535,8 @@ fn game_manifest(axml: &[u8], options: &Options) -> Result<Vec<u8>, String> {
 }
 
 fn is_launcher_icon(name: &[u8]) -> bool {
-    name.starts_with(b"res/drawable") && name.ends_with(b"/ic_launcher_foreground.png")
+    (name.starts_with(b"res/drawable") || name.starts_with(b"res/mipmap"))
+        && name.ends_with(b"/ic_launcher_foreground.png")
 }
 
 /// Full export: check + compile + package + manifest + align + sign.
@@ -548,7 +549,11 @@ pub fn build_apk(
 ) -> Result<Vec<u8>, String> {
     options.validate()?;
     let pack = compile(scene)?;
-    let icon = options.icon.map(|icon| icon.png()).transpose()?;
+    let icon = options
+        .icon
+        .as_ref()
+        .map(crate::icon::Icon::png)
+        .transpose()?;
     let mut icon_replaced = false;
     let mut entries: Vec<Entry> = Vec::new();
     for entry in read_entries(template)? {
@@ -700,6 +705,15 @@ mod tests {
         assert_eq!(value("screenOrientation"), 7);
         assert_eq!(value("debuggable"), 0);
         assert_eq!(pool_strings(&out).unwrap()[4], "2.5");
+    }
+
+    #[test]
+    fn launcher_icon_is_found_in_drawable_and_mipmap() {
+        assert!(is_launcher_icon(b"res/drawable/ic_launcher_foreground.png"));
+        assert!(is_launcher_icon(
+            b"res/mipmap-xxhdpi-v4/ic_launcher_foreground.png"
+        ));
+        assert!(!is_launcher_icon(b"res/drawable/other.png"));
     }
 
     #[test]

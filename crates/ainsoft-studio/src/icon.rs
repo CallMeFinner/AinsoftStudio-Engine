@@ -2,6 +2,7 @@
 //! or on a colored rounded square.
 
 use std::path::Path;
+use std::sync::Arc;
 
 pub(crate) const SIZE: usize = 192;
 const BYTES: usize = SIZE * SIZE * 4;
@@ -15,24 +16,24 @@ pub(crate) const COLORS: [[u8; 3]; 6] = [
     [30, 41, 59],
 ];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Icon {
     /// Straight-alpha RGBA, `SIZE` x `SIZE`.
-    pub pixels: &'static [u8],
+    pub pixels: Arc<[u8]>,
     /// Index into the palette; `None` keeps the image as is.
     pub background: Option<usize>,
 }
 
-/// Reads the picked image. It is kept for the rest of the run so that
-/// `Icon` stays cheap to copy; this happens only once per upload.
-pub(crate) fn load(path: &Path) -> Option<&'static [u8]> {
+/// Reads the picked image. It is shared, so `Icon` stays cheap to clone,
+/// and freed once the last user drops it.
+pub(crate) fn load(path: &Path) -> Option<Arc<[u8]>> {
     let bytes = std::fs::read(path).ok()?;
-    (bytes.len() == BYTES).then(|| &*Box::leak(bytes.into_boxed_slice()))
+    (bytes.len() == BYTES).then(|| bytes.into())
 }
 
 impl Icon {
     /// The finished icon, straight-alpha RGBA.
-    pub(crate) fn rgba(self) -> Vec<u8> {
+    pub(crate) fn rgba(&self) -> Vec<u8> {
         let Some(color) = self.background else {
             return self.pixels.to_vec();
         };
@@ -81,7 +82,7 @@ impl Icon {
         out
     }
 
-    pub(crate) fn png(self) -> Result<Vec<u8>, String> {
+    pub(crate) fn png(&self) -> Result<Vec<u8>, String> {
         use std::io::Write;
         let mut rows = Vec::new();
         for row in self.rgba().chunks(SIZE * 4) {
@@ -117,7 +118,7 @@ mod tests {
     #[test]
     fn background_is_optional() {
         let plain = Icon {
-            pixels: &CLEAR,
+            pixels: Arc::from(&CLEAR[..]),
             background: None,
         };
         assert_eq!(plain.rgba(), CLEAR);
