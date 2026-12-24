@@ -16,6 +16,7 @@ mod android_save;
 mod app;
 mod audio;
 mod checker;
+mod clipboard;
 mod editor;
 pub mod export;
 mod export_job;

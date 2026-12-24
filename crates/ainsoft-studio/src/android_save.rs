@@ -17,7 +17,7 @@ pub(crate) fn init(vm: usize, activity: usize) {
 }
 
 /// Attach this thread and run `work` with the activity.
-fn with_activity<T>(
+pub(crate) fn with_activity<T>(
     work: impl FnOnce(&mut Env, &JObject) -> jni::errors::Result<T>,
 ) -> Result<T, String> {
     let (vm, activity) = (VM.load(Ordering::SeqCst), ACTIVITY.load(Ordering::SeqCst));
