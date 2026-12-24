@@ -52,6 +52,7 @@ pub(crate) enum Lib {
     HasSave,
     DeleteSave,
     Debug,
+    Vec3,
 }
 
 /// The built-in called `name` and how many values it takes.
@@ -102,6 +103,7 @@ pub(crate) fn lookup(name: &str) -> Option<(Lib, usize, usize)> {
         "has_save" => (HasSave, 1, 1),
         "delete_save" => (DeleteSave, 1, 1),
         "debug" => (Debug, 1, 1),
+        "vec3" => (Vec3, 3, 3),
         _ => return None,
     })
 }
@@ -355,6 +357,12 @@ pub(super) fn call(
             host.delete_data(&text(0));
             Value::Bool(true)
         }
+        Vec3 => Value::Map(
+            [("x", &args[0]), ("y", &args[1]), ("z", &args[2])]
+                .into_iter()
+                .map(|(key, value)| (key.to_string(), value.clone()))
+                .collect(),
+        ),
         Debug => Value::Text(format!(
             "{}: {}",
             match &args[0] {
