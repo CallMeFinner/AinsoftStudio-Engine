@@ -474,6 +474,18 @@ impl EditorState {
             .is_some_and(|runner| runner.is_paused())
     }
 
+    pub(crate) fn debug_step(&mut self) {
+        if let Some(runner) = self.script_runner.as_mut() {
+            runner.step();
+        }
+    }
+
+    pub(crate) fn debug_line(&self) -> Option<usize> {
+        self.script_runner
+            .as_ref()
+            .and_then(|runner| runner.paused_line())
+    }
+
     pub(crate) fn debug_resume(&mut self) {
         if let Some(runner) = self.script_runner.as_mut() {
             runner.resume();
