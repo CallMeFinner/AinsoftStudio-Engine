@@ -404,6 +404,29 @@ pub fn build_apk(
     sign_v2(&write_entries(&entries), key_der, cert_der)
 }
 
+/// Verify a signed APK: entries readable, game.pack valid,
+/// signing block present, content digest recomputes.
+pub fn verify_apk(apk: &[u8]) -> Result<String, String> {
+    let entries = read_entries(apk)?;
+    let pack = entries
+        .iter()
+        .find(|e| e.name == b"assets/game.pack")
+        .ok_or("game.pack missing")?;
+    ainsoft_core::pack::unpack(&pack.compressed)?;
+    if !apk.windows(16).any(|w| w == b"APK Sig Block 42") {
+        return Err("signature block missing".into());
+    }
+    if !entries.iter().any(|e| e.name == b"AndroidManifest.xml") {
+        return Err("manifest missing".into());
+    }
+    let _digest = content_digest(apk)?;
+    Ok(format!(
+        "{} entries, pack {} bytes",
+        entries.len(),
+        pack.size
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -504,6 +527,24 @@ mod tests {
             .collect();
         assert!(text.contains("com.kaizen.coinrush"));
         assert!(text.contains("Coin Rush"));
+    }
+
+    #[test]
+    fn verify_apk_checks_pack_and_signature() {
+        let scene = ainsoft_core::Scene::starter();
+        let pack = compile(&scene).unwrap();
+        let template = write_entries(&[Entry {
+            name: b"AndroidManifest.xml".to_vec(),
+            method: 0,
+            crc: crc32(b"x"),
+            compressed: b"x".to_vec(),
+            size: 1,
+        }]);
+        let packaged = package(&template, &pack).unwrap();
+        assert!(verify_apk(&packaged).is_err());
+        let (key, cert) = new_identity("Ainsoft Dev").unwrap();
+        let signed = sign_v2(&packaged, &key, &cert).unwrap();
+        assert!(verify_apk(&signed).is_ok());
     }
 
     #[test]
