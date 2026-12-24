@@ -295,6 +295,10 @@ mod tests {
         assert!(parse("on start:\n    let s: text = \"a\" + \"b\"\n").is_ok());
         // Unknown left side: no false compile error, runtime check decides.
         assert!(parse("on start:\n    let s: text = hp + 1\n").is_ok());
+        // Conditions must be bool, like .bb: a number is not true/false.
+        assert!(parse("on start:\n    if 1:\n        say hi\n").is_err());
+        assert!(parse("on start:\n    if 1 > 0:\n        say hi\n").is_ok());
+        assert!(parse("on start:\n    while \"x\":\n        say hi\n").is_err());
     }
 
     #[test]
