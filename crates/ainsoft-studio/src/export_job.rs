@@ -8,6 +8,7 @@ use ainsoft_core::Scene;
 
 use crate::export::{self, Options};
 
+pub(crate) mod backup;
 mod verify;
 
 pub(crate) enum Update {
@@ -54,7 +55,8 @@ fn run(
     verify::check_signature(&apk)?;
     export::verify_apk(&apk)?;
     step(4, "Saving");
-    let location = save(data_dir, &options.file_name(), &apk)?;
+    let mime = "application/vnd.android.package-archive";
+    let location = save(data_dir, &options.file_name(), mime, &apk)?;
     Ok((location, apk.len()))
 }
 
@@ -106,16 +108,26 @@ fn template_path() -> Result<PathBuf, String> {
 }
 
 #[cfg(target_os = "android")]
-fn save(_data_dir: &Path, name: &str, apk: &[u8]) -> Result<String, String> {
-    crate::android_save::save_apk(name, apk)
+pub(crate) fn save(
+    _data_dir: &Path,
+    name: &str,
+    mime: &str,
+    data: &[u8],
+) -> Result<String, String> {
+    crate::android_save::save_file(name, mime, data)
 }
 
 #[cfg(not(target_os = "android"))]
-fn save(data_dir: &Path, name: &str, apk: &[u8]) -> Result<String, String> {
+pub(crate) fn save(
+    data_dir: &Path,
+    name: &str,
+    _mime: &str,
+    data: &[u8],
+) -> Result<String, String> {
     let dir = data_dir.join("exports");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let path = dir.join(name);
-    std::fs::write(&path, apk).map_err(|e| e.to_string())?;
+    std::fs::write(&path, data).map_err(|e| e.to_string())?;
     Ok(path.display().to_string())
 }
 

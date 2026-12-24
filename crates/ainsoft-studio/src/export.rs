@@ -99,7 +99,11 @@ pub fn compile(scene: &Scene) -> Result<Vec<u8>, String> {
         }
     }
     ainsoft_script::parse(&source).map_err(|e| e.to_string())?;
-    ainsoft_core::pack::pack(scene)
+    // Only scripts write `saved_data`, so it is all test-play progress:
+    // a new player starts without it. The editor's world keeps it.
+    let mut shipped = scene.clone();
+    shipped.saved_data.clear();
+    ainsoft_core::pack::pack(&shipped)
 }
 
 pub(crate) fn crc32(data: &[u8]) -> u32 {
@@ -641,6 +645,15 @@ mod tests {
             orientation: Orientation::Portrait,
             icon: None,
         }
+    }
+
+    #[test]
+    fn test_play_saves_are_not_shipped() {
+        let mut scene = ainsoft_core::Scene::starter();
+        scene.saved_data.insert("coins".into(), "999".into());
+        let shipped = ainsoft_core::pack::unpack(&compile(&scene).unwrap()).unwrap();
+        assert!(shipped.saved_data.is_empty());
+        assert_eq!(scene.saved_data["coins"], "999");
     }
 
     #[test]

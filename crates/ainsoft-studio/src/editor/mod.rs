@@ -22,6 +22,7 @@ mod group;
 mod hierarchy;
 mod icons;
 mod inspector;
+mod key_backup;
 mod lobby;
 mod menu;
 mod pivot;

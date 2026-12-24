@@ -10,6 +10,7 @@ use egui::{
 };
 
 use super::icons::Icon;
+use super::key_backup::{self, KeyPage};
 use super::{theme, widgets, EditorState};
 use crate::export::{Options, Orientation};
 use crate::export_job::{self, Update};
@@ -36,6 +37,8 @@ pub(crate) struct ExportForm {
     failed: bool,
     saved: bool,
     job: Option<Receiver<Update>>,
+    /// Set while the signing key page replaces the export form.
+    key_page: Option<KeyPage>,
 }
 
 /// `com.ainsoft.game.<letters of the name>`.
@@ -216,47 +219,73 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
             ui.spacing_mut().item_spacing = vec2(10.0, 6.0);
             export_header(ui, &mut close);
             ui.add_space(10.0);
-            let busy = form.job.is_some();
-            ui.add_enabled_ui(!busy, |ui| {
-                let followed = form.package == suggest_package(&form.name);
-                let before = form.name.clone();
-                export_field(ui, "Game name", &mut form.name, "My Game", DIALOG_W);
-                if followed && form.name != before {
-                    form.package = suggest_package(&form.name);
+            if let Some(page) = &mut form.key_page {
+                if key_backup::show(ui, page, st.data_dir.as_deref()) {
+                    form.key_page = None;
                 }
-                ui.add_space(4.0);
-                ui.horizontal_top(|ui| {
-                    let version_w = 110.0;
-                    let package_w = DIALOG_W - version_w - ui.spacing().item_spacing.x;
-                    export_field(
-                        ui,
-                        "Package",
-                        &mut form.package,
-                        "com.studio.game",
-                        package_w,
-                    );
-                    export_field(ui, "Version", &mut form.version, "1.0", version_w);
-                });
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Screen").size(13.0).color(theme::MUTED));
-                    for (value, text) in [
-                        (Orientation::Landscape, "Landscape"),
-                        (Orientation::Portrait, "Portrait"),
-                        (Orientation::Auto, "Auto"),
-                    ] {
-                        ui.selectable_value(&mut form.orientation, value, text);
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.add(egui::DragValue::new(&mut form.code).range(1..=2_100_000_000));
-                        ui.label(RichText::new("Version code").size(13.0).color(theme::MUTED));
+                return;
+            }
+            let busy = form.job.is_some();
+            // The fields scroll on short screens, so the warning and
+            // the Build button below them stay reachable.
+            let room = (ui.ctx().content_rect().height() - FIXED_H).max(MIN_FORM_H);
+            egui::ScrollArea::vertical()
+                .max_height(room)
+                .show(ui, |ui| {
+                    ui.add_enabled_ui(!busy, |ui| {
+                        let followed = form.package == suggest_package(&form.name);
+                        let before = form.name.clone();
+                        export_field(ui, "Game name", &mut form.name, "My Game", DIALOG_W, false);
+                        if followed && form.name != before {
+                            form.package = suggest_package(&form.name);
+                        }
+                        ui.add_space(4.0);
+                        ui.horizontal_top(|ui| {
+                            let version_w = 110.0;
+                            let package_w = DIALOG_W - version_w - ui.spacing().item_spacing.x;
+                            export_field(
+                                ui,
+                                "Package",
+                                &mut form.package,
+                                "com.studio.game",
+                                package_w,
+                                false,
+                            );
+                            export_field(ui, "Version", &mut form.version, "1.0", version_w, false);
+                        });
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Screen").size(13.0).color(theme::MUTED));
+                            for (value, text) in [
+                                (Orientation::Landscape, "Landscape"),
+                                (Orientation::Portrait, "Portrait"),
+                                (Orientation::Auto, "Auto"),
+                            ] {
+                                ui.selectable_value(&mut form.orientation, value, text);
+                            }
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.add(
+                                    egui::DragValue::new(&mut form.code).range(1..=2_100_000_000),
+                                );
+                                ui.label(
+                                    RichText::new("Version code").size(13.0).color(theme::MUTED),
+                                );
+                            });
+                        });
+                        ui.add_space(4.0);
+                        export_icon(ui, form);
+                        if ui.button("Signing key: back up or restore").clicked() {
+                            form.key_page = Some(KeyPage::default());
+                        }
                     });
                 });
-                ui.add_space(4.0);
-                export_icon(ui, form);
-            });
-
-            ui.add_space(10.0);
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new("Players can read your scripts. Keep passwords and API keys out.")
+                    .size(13.0)
+                    .color(theme::MUTED),
+            );
+            ui.add_space(6.0);
             export_steps(ui, form.stage, form.failed);
             let problem = form.options().validate().err();
             if let Some(problem) = &problem {
@@ -312,7 +341,10 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
     }
 }
 
-const DIALOG_W: f32 = 440.0;
+pub(super) const DIALOG_W: f32 = 440.0;
+/// Height of everything around the scrolling fields.
+const FIXED_H: f32 = 280.0;
+const MIN_FORM_H: f32 = 80.0;
 
 fn export_header(ui: &mut egui::Ui, close: &mut bool) {
     ui.horizontal(|ui| {
@@ -343,7 +375,14 @@ fn export_header(ui: &mut egui::Ui, close: &mut bool) {
     });
 }
 
-fn export_field(ui: &mut egui::Ui, label: &str, text: &mut String, hint: &str, width: f32) {
+pub(super) fn export_field(
+    ui: &mut egui::Ui,
+    label: &str,
+    text: &mut String,
+    hint: &str,
+    width: f32,
+    secret: bool,
+) {
     ui.vertical(|ui| {
         ui.set_width(width);
         ui.label(RichText::new(label).size(13.0).color(theme::MUTED));
@@ -359,6 +398,7 @@ fn export_field(ui: &mut egui::Ui, label: &str, text: &mut String, hint: &str, w
         let response = child.add_sized(
             edit_rect.size(),
             egui::TextEdit::singleline(text)
+                .password(secret)
                 .hint_text(RichText::new(hint).color(theme::MUTED))
                 .font(FontId::proportional(15.0))
                 .margin(egui::Margin::ZERO)
@@ -488,7 +528,7 @@ fn export_steps(ui: &mut egui::Ui, done: usize, failed: bool) {
     }
 }
 
-fn export_notice(ui: &mut egui::Ui, status: &str, failed: bool) {
+pub(super) fn export_notice(ui: &mut egui::Ui, status: &str, failed: bool) {
     let (fill, edge) = if !failed {
         (theme::GREEN_BG, theme::GREEN_EDGE)
     } else {
@@ -505,7 +545,7 @@ fn export_notice(ui: &mut egui::Ui, status: &str, failed: bool) {
         });
 }
 
-fn export_button(ui: &mut egui::Ui, label: &str, width: f32, primary: bool) -> bool {
+pub(super) fn export_button(ui: &mut egui::Ui, label: &str, width: f32, primary: bool) -> bool {
     let (rect, response) = ui.allocate_exact_size(vec2(width, 44.0), Sense::click());
     let (mut fill, edge) = if primary {
         (theme::TAB_BLUE, theme::ACCENT)

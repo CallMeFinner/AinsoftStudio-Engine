@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Ainsoft Studio: a Rust app. NativeActivity is built into Android
      and loads our Rust .so directly. The only Java is the small
-     icon picker screen. -->
+     file picker screens. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <!-- Package/namespace is declared in android/app/build.gradle;
@@ -40,6 +40,10 @@
         <!-- Full class name: export renames the package, not the class. -->
         <activity
             android:name="com.ainsoft.studio.PickIconActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity
+            android:name="com.ainsoft.studio.PickKeyActivity"
             android:exported="false"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
     </application>

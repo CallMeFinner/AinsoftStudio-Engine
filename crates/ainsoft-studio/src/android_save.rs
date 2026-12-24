@@ -38,8 +38,8 @@ pub(crate) fn with_activity<T>(
     .map_err(|e| format!("Android: {e}"))
 }
 
-/// Writes the APK and returns a description of where it is.
-pub(crate) fn save_apk(name: &str, apk: &[u8]) -> Result<String, String> {
+/// Writes a file to Downloads and returns a description of where it is.
+pub(crate) fn save_file(name: &str, mime: &str, data: &[u8]) -> Result<String, String> {
     with_activity(|env, activity| {
         let sdk = env
             .get_static_field(
@@ -49,7 +49,7 @@ pub(crate) fn save_apk(name: &str, apk: &[u8]) -> Result<String, String> {
             )?
             .i()?;
         if sdk < 29 {
-            return save_private(env, activity, name, apk);
+            return save_private(env, activity, name, data);
         }
         let values = env.new_object(
             jni_str!("android/content/ContentValues"),
@@ -58,7 +58,7 @@ pub(crate) fn save_apk(name: &str, apk: &[u8]) -> Result<String, String> {
         )?;
         for (key, value) in [
             ("_display_name", name),
-            ("mime_type", "application/vnd.android.package-archive"),
+            ("mime_type", mime),
             ("relative_path", "Download/Ainsoft"),
         ] {
             let key = env.new_string(key)?;
@@ -104,8 +104,8 @@ pub(crate) fn save_apk(name: &str, apk: &[u8]) -> Result<String, String> {
                 &[JValue::Object(&uri)],
             )?
             .l()?;
-        if let Err(error) = write_and_close(env, &stream, apk) {
-            // Do not leave a half-written APK in Downloads.
+        if let Err(error) = write_and_close(env, &stream, data) {
+            // Do not leave a half-written file in Downloads.
             env.exception_clear();
             env.call_method(
                 &resolver,
@@ -167,9 +167,18 @@ fn save_private(
 
 /// Open the image picker (`PickIconActivity.java`).
 pub(crate) fn pick_icon() -> Result<(), String> {
+    start_screen("com.ainsoft.studio.PickIconActivity")
+}
+
+/// Open the key backup picker (`PickKeyActivity.java`).
+pub(crate) fn pick_key() -> Result<(), String> {
+    start_screen("com.ainsoft.studio.PickKeyActivity")
+}
+
+fn start_screen(name: &str) -> Result<(), String> {
     with_activity(|env, activity| {
         let intent = env.new_object(jni_str!("android/content/Intent"), jni_sig!("()V"), &[])?;
-        let class = env.new_string("com.ainsoft.studio.PickIconActivity")?;
+        let class = env.new_string(name)?;
         env.call_method(
             &intent,
             jni_str!("setClassName"),
