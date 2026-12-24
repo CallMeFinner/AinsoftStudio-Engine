@@ -127,12 +127,27 @@ fn console(ui: &mut egui::Ui, st: &mut EditorState, c: &mut Console, now: f64) {
             };
             if c.tab == 2 {
                 if st.debug_paused() {
-                    ui.horizontal(|ui| {
-                        ui.label(mono("Paused at breakpoint".into(), theme::ACCENT));
-                        if ui.button("Resume").clicked() {
-                            st.debug_resume();
-                        }
-                    });
+                    egui::Frame::new()
+                        .fill(theme::PANEL_2)
+                        .stroke(egui::Stroke::new(1.0, theme::ACCENT))
+                        .corner_radius(10.0)
+                        .inner_margin(10.0)
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                let line = st
+                                    .debug_line()
+                                    .map(|line| format!("Paused · line {line}"))
+                                    .unwrap_or_else(|| "Paused".into());
+                                ui.label(RichText::new(line).strong().color(theme::ACCENT));
+                                if ui.button("Step").clicked() {
+                                    st.debug_step();
+                                }
+                                if ui.button("Resume").clicked() {
+                                    st.debug_resume();
+                                }
+                            });
+                        });
+                    ui.add_space(6.0);
                 }
                 let vars = st.debug_variables();
                 if vars.is_empty() {
@@ -402,6 +417,7 @@ fn word_color(word: &str, rest: &str) -> Color32 {
             Color32::from_rgb(96, 165, 250)
         }
         "up" | "down" | "left" | "right" | "forward" | "back" => Color32::from_rgb(94, 234, 212),
+        "breakpoint" => RED,
         "true" | "false" => Color32::from_rgb(251, 146, 60),
         w if w.starts_with(|c: char| c.is_ascii_digit()) => Color32::from_rgb(251, 146, 60),
         _ if rest.starts_with('(') => Color32::from_rgb(250, 204, 21),
