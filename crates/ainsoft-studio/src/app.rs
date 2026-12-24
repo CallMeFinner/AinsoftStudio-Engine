@@ -54,11 +54,25 @@ impl Default for App {
 impl App {
     /// `data_dir` is the app's writable folder; worlds are stored in it.
     pub(crate) fn new(data_dir: Option<PathBuf>) -> Self {
+        Self::with_pack(data_dir, None)
+    }
+
+    pub(crate) fn with_pack(data_dir: Option<PathBuf>, pack: Option<Vec<u8>>) -> Self {
+        // Exported game: boot straight into Play, no editor storage.
+        if let Some(bytes) = &pack {
+            if let Ok(editor) = EditorState::from_pack(bytes) {
+                return Self::build(editor);
+            }
+        }
         let mut editor = EditorState::default();
         match data_dir {
             Some(dir) => editor.open_storage(dir),
             None => log::warn!("no writable folder; nothing can be saved"),
         }
+        Self::build(editor)
+    }
+
+    fn build(editor: EditorState) -> Self {
         Self {
             window: None,
             gpu: None,

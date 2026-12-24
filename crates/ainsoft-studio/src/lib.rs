@@ -26,7 +26,15 @@ use winit::event_loop::{ControlFlow, EventLoop};
 use app::App;
 
 fn run_with_event_loop(event_loop: EventLoop<()>, data_dir: Option<std::path::PathBuf>) {
-    let mut app = App::new(data_dir);
+    run_with_pack(event_loop, data_dir, None)
+}
+
+fn run_with_pack(
+    event_loop: EventLoop<()>,
+    data_dir: Option<std::path::PathBuf>,
+    pack: Option<Vec<u8>>,
+) {
+    let mut app = App::with_pack(data_dir, pack);
     // Redraw requests drive the frame loop. `Poll` would also spin a CPU
     // core while the app is in the background.
     event_loop.set_control_flow(ControlFlow::Wait);
@@ -60,8 +68,20 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
         winit::platform::android::activity::WindowManagerFlags::empty(),
     );
     let data_dir = app.internal_data_path();
+    // Exported game template carries assets/game.pack; editor does not.
+    let pack = {
+        use std::io::Read;
+        let name = std::ffi::CString::new("game.pack").unwrap();
+        app.asset_manager()
+            .open(&name)
+            .and_then(|mut asset| {
+                let mut bytes = Vec::new();
+                asset.read_to_end(&mut bytes).ok().map(|_| bytes)
+            })
+            .filter(|bytes| !bytes.is_empty())
+    };
     match EventLoop::builder().with_android_app(app).build() {
-        Ok(event_loop) => run_with_event_loop(event_loop, data_dir),
+        Ok(event_loop) => run_with_pack(event_loop, data_dir, pack),
         Err(error) => log::error!("event loop creation failed: {error}"),
     }
 }
