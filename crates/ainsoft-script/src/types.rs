@@ -168,6 +168,7 @@ pub(crate) fn infer(
             Lib::Smooth | Lib::Speed => Type::Number,
             Lib::Values => Type::List,
             Lib::Vec3 => Type::Vec3,
+            Lib::Raycast => Type::Text,
             Lib::Nearest => Type::Text,
             Lib::Pick | Lib::Slice | Lib::Reverse | Lib::Load => return None,
         },
