@@ -16,7 +16,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  NDK_VERSION: 27.2.12479018
+  NDK_VERSION: 28.2.13676358
 
 jobs:
   checks:
