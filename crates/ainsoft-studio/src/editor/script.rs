@@ -95,7 +95,11 @@ fn console(ui: &mut egui::Ui, st: &mut EditorState, c: &mut Console, now: f64) {
         let (rect, _) = ui.allocate_exact_size(vec2(10.0, 10.0), egui::Sense::hover());
         ui.painter().circle_filled(rect.center(), 4.0, dot);
         ui.selectable_value(&mut c.tab, 0, "Console");
-        let label = format!("Problems ({})", usize::from(problem.is_some()));
+        let warnings = ainsoft_script::warnings(&st.scene.script);
+        let label = format!(
+            "Problems ({})",
+            usize::from(problem.is_some()) + warnings.len()
+        );
         ui.selectable_value(&mut c.tab, 1, label);
         ui.selectable_value(&mut c.tab, 2, "Variables");
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -159,10 +163,15 @@ fn console(ui: &mut egui::Ui, st: &mut EditorState, c: &mut Console, now: f64) {
                 return;
             }
             if c.tab == 1 {
-                match &problem {
-                    Some(p) => ui.label(mono(p.clone(), RED)),
-                    None => ui.label(mono("No problems found".into(), theme::MUTED)),
-                };
+                if let Some(p) = &problem {
+                    ui.label(mono(p.clone(), RED));
+                }
+                for warning in ainsoft_script::warnings(&st.scene.script) {
+                    ui.label(mono(warning, theme::ACCENT));
+                }
+                if problem.is_none() && ainsoft_script::warnings(&st.scene.script).is_empty() {
+                    ui.label(mono("No problems found".into(), theme::MUTED));
+                }
                 return;
             }
             let needle = c.search.to_lowercase();
