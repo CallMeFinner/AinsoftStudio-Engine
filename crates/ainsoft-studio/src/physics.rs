@@ -462,11 +462,10 @@ impl ainsoft_script::ScriptHost for PhysicsWorld {
             return false;
         };
         // Clamp so a typo like `jump 500` cannot launch the body away.
-        let velocity = body.linvel();
-        body.set_linvel(
-            PhysVec3::new(velocity.x, power.clamp(0.0, 50.0), velocity.z),
-            true,
-        );
+        // Clean vertical jump: sideways drift made the cube slide and
+        // look stretched while airborne.
+        body.set_linvel(PhysVec3::new(0.0, power.clamp(0.0, 50.0), 0.0), true);
+        body.set_angvel(PhysVec3::ZERO, true);
         true
     }
 
