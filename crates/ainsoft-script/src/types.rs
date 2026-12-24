@@ -299,6 +299,8 @@ mod tests {
         assert!(parse("on start:\n    if 1:\n        say hi\n").is_err());
         assert!(parse("on start:\n    if 1 > 0:\n        say hi\n").is_ok());
         assert!(parse("on start:\n    while \"x\":\n        say hi\n").is_err());
+        assert!(parse("on start:\n    lock MAX = 10\n    say {MAX}\n").is_ok());
+        assert!(parse("on start:\n    lock MAX = 10\n    MAX = 11\n").is_err());
     }
 
     #[test]
