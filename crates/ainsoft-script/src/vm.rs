@@ -123,6 +123,7 @@ pub(crate) enum Op {
     /// End of a `repeat forever` pass; a jump back follows.
     Yield,
     Wait,
+    Breakpoint,
     Say(usize),
     Move(String, Direction),
     Spin(String, Axis),
@@ -197,6 +198,7 @@ struct Shared {
     clock: f64,
     /// Messages sent during this frame, with their data.
     outbox: Vec<(String, Value)>,
+    paused: bool,
 }
 
 /// Resumable runner for one Play session: `wait` yields across frames
@@ -244,6 +246,7 @@ impl Runner {
                 seed: seed | 1,
                 clock: 0.0,
                 outbox: Vec::new(),
+                paused: false,
             },
             listeners: program
                 .blocks
@@ -307,7 +310,18 @@ impl Runner {
 
     /// Advances every thread by dt seconds. A thread that hits an error
     /// stops; the others keep running. The first error is returned.
+    pub fn is_paused(&self) -> bool {
+        self.shared.paused
+    }
+
+    pub fn resume(&mut self) {
+        self.shared.paused = false;
+    }
+
     pub fn tick(&mut self, dt: f32, host: &mut dyn ScriptHost) -> Result<(), ScriptError> {
+        if self.shared.paused && !self.shared.preview {
+            return Ok(());
+        }
         let shared = &mut self.shared;
         shared.clock += f64::from(dt.max(0.0));
         let mut first_error = None;
@@ -685,6 +699,12 @@ impl Thread {
                         }
                         leftover = -left;
                     }
+                }
+                Op::Breakpoint => {
+                    if !shared.preview {
+                        shared.paused = true;
+                    }
+                    return Ok(());
                 }
                 Op::Wait => {
                     let seconds = self.number(line)? as f32;
