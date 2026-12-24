@@ -4,6 +4,7 @@
 #[derive(Clone, Debug, PartialEq)]
 pub enum Block {
     Event(String),
+    Logic(String),
     Action(String),
     Code(String),
 }
@@ -18,7 +19,7 @@ pub struct Placed {
 impl Block {
     pub fn label(&self) -> &str {
         match self {
-            Self::Event(text) | Self::Action(text) | Self::Code(text) => text,
+            Self::Event(text) | Self::Logic(text) | Self::Action(text) | Self::Code(text) => text,
         }
     }
 }
@@ -48,6 +49,11 @@ pub fn from_script(source: &str) -> Vec<Placed> {
                 block: Block::Event(text.to_string()),
                 depth,
             });
+        } else if is_logic(&lower) {
+            blocks.push(Placed {
+                block: Block::Logic(text.to_string()),
+                depth,
+            });
         } else if is_action(text) {
             blocks.push(Placed {
                 block: Block::Action(text.to_string()),
@@ -61,6 +67,15 @@ pub fn from_script(source: &str) -> Vec<Placed> {
         }
     }
     blocks
+}
+
+fn is_logic(lower: &str) -> bool {
+    [
+        "if ", "elif ", "else", "repeat", "while ", "for ", "match ", "case ",
+    ]
+    .iter()
+    .any(|head| lower.starts_with(head))
+        && lower.ends_with(':')
 }
 
 fn is_action(text: &str) -> bool {
@@ -164,7 +179,7 @@ mod tests {
     fn unknown_code_is_kept_exact() {
         let source = "on start:\n    repeat 3:\n        say hi\n";
         let blocks = from_script(source);
-        assert!(matches!(blocks[1].block, Block::Code(_)));
+        assert!(matches!(blocks[1].block, Block::Logic(_)));
         // Meaning kept: generated text still parses and runs the same shape.
         let generated = to_script(&blocks);
         assert!(generated.contains("repeat 3:"));
