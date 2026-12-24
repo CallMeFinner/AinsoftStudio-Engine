@@ -307,6 +307,17 @@ fn editor(ui: &mut egui::Ui, st: &mut EditorState, height: f32) {
                         let mark =
                             egui::Rect::from_x_y_ranges(gutter.left()..=gutter.left() + 3.0, y);
                         shapes.push(egui::Shape::rect_filled(mark, 1.0, RED));
+                        if let Some(problem) = &problem {
+                            let (column, length) = problem.span(&st.scene.script);
+                            let x = left + (column - 1) as f32 * char_width;
+                            shapes.push(egui::Shape::line_segment(
+                                [
+                                    egui::pos2(x, y.max - 2.0),
+                                    egui::pos2(x + length as f32 * char_width, y.max - 2.0),
+                                ],
+                                egui::Stroke::new(2.0, RED),
+                            ));
+                        }
                         RED
                     } else if current {
                         let tint = theme::ACCENT.gamma_multiply(0.14);
