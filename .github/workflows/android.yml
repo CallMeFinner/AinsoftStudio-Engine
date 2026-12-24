@@ -97,9 +97,9 @@ jobs:
 
       - name: Build Rust library (release, debug-signed APK)
         run: |
-          cargo ndk -P 28 ${{ matrix.targets }} \
-            -o android/app/src/main/jniLibs \
-            build -p ainsoft-studio --release
+         cargo ndk -P 28 ${{ matrix.targets }} \
+         -o android/player/src/main/jniLibs \
+         build -p ainsoft-player --release
 
       - name: Build debug APK
         working-directory: android
