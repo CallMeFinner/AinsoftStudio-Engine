@@ -657,6 +657,10 @@ mod tests {
         runner.resume();
         runner.tick(0.0, &mut host).unwrap();
         assert_eq!(runner.variables(), [("score".into(), "2".into())]);
+        for alias in ["bp", "@bp"] {
+            let source = format!("on start:\n    {alias}\n");
+            crate::parse(&source).unwrap();
+        }
     }
 
     #[test]
