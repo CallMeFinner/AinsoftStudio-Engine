@@ -199,6 +199,8 @@ struct Shared {
     /// Messages sent during this frame, with their data.
     outbox: Vec<(String, Value)>,
     paused: bool,
+    paused_line: Option<usize>,
+    stepping: bool,
 }
 
 /// Resumable runner for one Play session: `wait` yields across frames
@@ -247,6 +249,8 @@ impl Runner {
                 clock: 0.0,
                 outbox: Vec::new(),
                 paused: false,
+                paused_line: None,
+                stepping: false,
             },
             listeners: program
                 .blocks
@@ -316,6 +320,18 @@ impl Runner {
 
     pub fn resume(&mut self) {
         self.shared.paused = false;
+        self.shared.paused_line = None;
+        self.shared.stepping = false;
+    }
+
+    pub fn paused_line(&self) -> Option<usize> {
+        self.shared.paused_line
+    }
+
+    /// Runs one frame, then pauses again.
+    pub fn step(&mut self) {
+        self.shared.paused = false;
+        self.shared.stepping = true;
     }
 
     pub fn tick(&mut self, dt: f32, host: &mut dyn ScriptHost) -> Result<(), ScriptError> {
@@ -334,6 +350,12 @@ impl Runner {
                 }
             });
         self.deliver();
+        if self.shared.stepping {
+            self.shared.stepping = false;
+            if !self.threads.is_empty() {
+                self.shared.paused = true;
+            }
+        }
         first_error.map_or(Ok(()), Err)
     }
 
@@ -703,6 +725,7 @@ impl Thread {
                 Op::Breakpoint => {
                     if !shared.preview {
                         shared.paused = true;
+                        shared.paused_line = Some(line);
                     }
                     return Ok(());
                 }
