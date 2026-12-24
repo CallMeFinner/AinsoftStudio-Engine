@@ -15,6 +15,7 @@ mod app;
 mod audio;
 mod checker;
 mod editor;
+pub mod export;
 mod frame_rate;
 mod gpu;
 mod hud;

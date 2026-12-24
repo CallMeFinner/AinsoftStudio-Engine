@@ -360,6 +360,24 @@ impl EditorState {
         }
     }
 
+    /// Exported-game runtime: load `game.pack`, skip the lobby and
+    /// editor panels, and start Play immediately.
+    pub(crate) fn from_pack(bytes: &[u8]) -> Result<Self, String> {
+        let scene = ainsoft_core::pack::unpack(bytes)?;
+        let mut state = Self {
+            saved_scene: scene.clone(),
+            last_seen: scene.clone(),
+            scene,
+            workspace: Workspace::Model,
+            fullscreen: true,
+            show_explorer: false,
+            show_inspector: false,
+            ..Self::default()
+        };
+        state.play();
+        Ok(state)
+    }
+
     pub(crate) fn play(&mut self) {
         match self.run {
             RunState::Stopped => {
@@ -1311,6 +1329,15 @@ mod tests {
         state.toggle_pause();
         state.advance_physics(crate::physics::STEP * 2.0);
         assert!(y_at(&state) < paused_y);
+    }
+
+    #[test]
+    fn runtime_loads_pack_and_plays() {
+        let bytes = ainsoft_core::pack::pack(&Scene::starter()).expect("pack");
+        let state = EditorState::from_pack(&bytes).expect("runtime");
+        assert_eq!(state.run, RunState::Playing);
+        assert!(state.fullscreen);
+        assert!(EditorState::from_pack(b"nope").is_err());
     }
 
     #[test]

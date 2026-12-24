@@ -15,6 +15,7 @@ struct Console {
     search: String,
     command: String,
     blocks: bool,
+    clip: String,
 }
 
 impl Console {
@@ -57,6 +58,19 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
                     ui.label(RichText::new(count).size(12.0).color(theme::MUTED));
                     ui.selectable_value(&mut c.blocks, false, "Code");
                     ui.selectable_value(&mut c.blocks, true, "Blocks");
+                    if ui.button("Copy").clicked() {
+                        c.clip = st.scene.script.clone();
+                        ui.ctx().copy_text(c.clip.clone());
+                    }
+                    if ui
+                        .add_enabled(!c.clip.is_empty(), egui::Button::new("Paste"))
+                        .clicked()
+                    {
+                        if !st.scene.script.ends_with('\n') {
+                            st.scene.script.push('\n');
+                        }
+                        st.scene.script.push_str(&c.clip.clone());
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let run = egui::Button::new(RichText::new("Run").color(Color32::WHITE))
                             .fill(theme::ACCENT)
@@ -269,6 +283,63 @@ fn editor(ui: &mut egui::Ui, st: &mut EditorState, height: f32) {
                     .desired_width((ui.available_width() - GUTTER - 10.0).max(200.0))
                     .interactive(editing)
                     .show(ui);
+                // Long-press / right-click menu, like Android text fields.
+                let range = output.cursor_range.map(|r| {
+                    let a = r.primary.index.0.min(r.secondary.index.0);
+                    let b = r.primary.index.0.max(r.secondary.index.0);
+                    (a, b)
+                });
+                output.response.context_menu(|ui| {
+                    let clip_id = egui::Id::unique("ae_clip");
+                    let mut clip: String = ui.data_mut(|d| d.get_temp(clip_id)).unwrap_or_default();
+                    let selected = |text: &str| -> String {
+                        match range {
+                            Some((a, b)) if b > a => text.chars().skip(a).take(b - a).collect(),
+                            _ => text.to_string(),
+                        }
+                    };
+                    if ui.button("Cut").clicked() {
+                        clip = selected(&st.scene.script);
+                        ui.ctx().copy_text(clip.clone());
+                        if let Some((a, b)) = range {
+                            if b > a {
+                                let head: String = st.scene.script.chars().take(a).collect();
+                                let tail: String = st.scene.script.chars().skip(b).collect();
+                                st.scene.script = format!("{head}{tail}");
+                            }
+                        }
+                        ui.close();
+                    }
+                    if ui.button("Copy").clicked() {
+                        clip = selected(&st.scene.script);
+                        ui.ctx().copy_text(clip.clone());
+                        ui.close();
+                    }
+                    if ui
+                        .add_enabled(!clip.is_empty(), egui::Button::new("Paste"))
+                        .clicked()
+                    {
+                        let at = range.map(|(_, b)| b).unwrap_or(usize::MAX);
+                        let head: String = st.scene.script.chars().take(at).collect();
+                        let tail: String = st.scene.script.chars().skip(at).collect();
+                        st.scene.script = format!("{head}{clip}{tail}");
+                        ui.close();
+                    }
+                    if ui.button("Select all").clicked() {
+                        if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), id) {
+                            let end = egui::text::CCursor::new(st.scene.script.chars().count());
+                            state
+                                .cursor
+                                .set_char_range(Some(egui::text::CCursorRange::two(
+                                    egui::text::CCursor::new(0),
+                                    end,
+                                )));
+                            state.store(ui.ctx(), id);
+                        }
+                        ui.close();
+                    }
+                    ui.data_mut(|d| d.insert_temp(clip_id, clip));
+                });
                 let focused = output.response.has_focus();
                 let cursor = output.cursor_range.map(|r| r.primary.index.0);
                 cursor_at = cursor;
