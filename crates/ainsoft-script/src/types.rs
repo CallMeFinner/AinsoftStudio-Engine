@@ -15,6 +15,9 @@ pub(crate) enum Type {
     List,
     Map,
     Vec3,
+    ListNumber,
+    ListText,
+    ListBool,
 }
 
 impl Type {
@@ -27,6 +30,9 @@ impl Type {
             "list" => Self::List,
             "map" => Self::Map,
             "vec3" => Self::Vec3,
+            "list<number>" => Self::ListNumber,
+            "list<text>" => Self::ListText,
+            "list<bool>" => Self::ListBool,
             "any" => return Ok(None),
             other => {
                 return Err(err(
@@ -45,6 +51,9 @@ impl Type {
             Self::List => "list",
             Self::Map => "map",
             Self::Vec3 => "vec3",
+            Self::ListNumber => "list<number>",
+            Self::ListText => "list<text>",
+            Self::ListBool => "list<bool>",
         }
     }
 
@@ -66,6 +75,19 @@ impl Type {
     }
 
     pub(crate) fn check(self, value: &Value, what: &str, line: usize) -> Result<(), ScriptError> {
+        if matches!(self, Self::ListNumber | Self::ListText | Self::ListBool) {
+            let item = match self {
+                Self::ListNumber => Self::Number,
+                Self::ListText => Self::Text,
+                _ => Self::Bool,
+            };
+            let ok = matches!(value, Value::List(items) if items.iter().all(|value| Self::of(value) == item));
+            return if ok {
+                Ok(())
+            } else {
+                Err(err(line, format!("'{what}' must be {}", self.name())))
+            };
+        }
         if self == Self::Vec3 {
             let ok = matches!(value, Value::Map(map) if ["x", "y", "z"].iter().all(|key| matches!(map.get(*key), Some(Value::Number(_)))));
             return if ok {
@@ -318,6 +340,10 @@ mod tests {
             ["2"]
         );
         assert!(parse("on start:\n    let pos: vec3 = 5\n").is_err());
+        assert!(
+            play("on start:\n    let scores: list<number> = [1, 2]\n    say {scores[1]}\n").is_ok()
+        );
+        assert!(play("on start:\n    let scores: list<number> = [1, \"x\"]\n").is_err());
     }
 
     #[test]
