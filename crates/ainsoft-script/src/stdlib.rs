@@ -639,6 +639,26 @@ mod tests {
     }
 
     #[test]
+    fn breakpoint_pauses_until_resume() {
+        let program =
+            crate::parse("on start:\n    score = 1\n    breakpoint\n    score = 2\n").unwrap();
+        let mut scene = ainsoft_core::Scene::starter();
+        let mut host = crate::SceneHost {
+            scene: &mut scene,
+            said: Vec::new(),
+        };
+        let mut runner = crate::Runner::new(&program);
+        runner.tick(0.0, &mut host).unwrap();
+        assert!(runner.is_paused());
+        assert_eq!(runner.variables(), [("score".into(), "1".into())]);
+        runner.tick(0.0, &mut host).unwrap();
+        assert_eq!(runner.variables(), [("score".into(), "1".into())]);
+        runner.resume();
+        runner.tick(0.0, &mut host).unwrap();
+        assert_eq!(runner.variables(), [("score".into(), "2".into())]);
+    }
+
+    #[test]
     #[ignore]
     fn benchmark_loop() {
         let start = std::time::Instant::now();
