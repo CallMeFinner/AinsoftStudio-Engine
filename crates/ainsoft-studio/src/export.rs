@@ -260,6 +260,96 @@ pub fn sign_v2(apk: &[u8], key_der: &[u8], cert_der: &[u8]) -> Result<Vec<u8>, S
     Ok(out)
 }
 
+fn u32_at(data: &[u8], at: usize) -> Result<u32, String> {
+    data.get(at..at + 4)
+        .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+        .ok_or_else(|| "damaged manifest".to_string())
+}
+
+/// Rewrite package/label strings in a binary AndroidManifest.xml
+/// (UTF-16 string pool, as aapt2 emits). Other chunks copy through.
+pub fn rewrite_manifest(
+    axml: &[u8],
+    old_package: &str,
+    new_package: &str,
+    old_label: &str,
+    new_label: &str,
+) -> Result<Vec<u8>, String> {
+    if axml.len() < 36 || u32_at(axml, 0)? & 0xffff != 3 {
+        return Err("not a binary manifest".into());
+    }
+    let pool = 8usize;
+    let pool_size = u32_at(axml, pool + 4)? as usize;
+    let count = u32_at(axml, pool + 8)? as usize;
+    let flags = u32_at(axml, pool + 16)?;
+    if flags & 0x100 != 0 {
+        return Err("UTF-8 manifest pool not supported yet".into());
+    }
+    let strings_start = u32_at(axml, pool + 20)? as usize;
+    let mut strings = Vec::new();
+    for i in 0..count {
+        let off = u32_at(axml, pool + 28 + i * 4)? as usize;
+        let at = pool + strings_start + off;
+        let len = u16::from_le_bytes(
+            axml.get(at..at + 2)
+                .ok_or("damaged manifest")?
+                .try_into()
+                .unwrap(),
+        ) as usize;
+        let mut units = Vec::new();
+        for j in 0..len {
+            let b = at + 2 + j * 2;
+            units.push(u16::from_le_bytes(
+                axml.get(b..b + 2)
+                    .ok_or("damaged manifest")?
+                    .try_into()
+                    .unwrap(),
+            ));
+        }
+        let mut text = String::from_utf16_lossy(&units);
+        if text == old_package {
+            text = new_package.to_string();
+        } else if text == old_label {
+            text = new_label.to_string();
+        }
+        strings.push(text);
+    }
+    let header = 28 + count * 4;
+    let mut data = Vec::new();
+    let mut offsets = Vec::new();
+    for text in &strings {
+        offsets.push(data.len() as u32);
+        let units: Vec<u16> = text.encode_utf16().collect();
+        data.extend((units.len() as u16).to_le_bytes());
+        for unit in units {
+            data.extend(unit.to_le_bytes());
+        }
+        data.extend(0u16.to_le_bytes());
+    }
+    while !(header + data.len()).is_multiple_of(4) {
+        data.push(0);
+    }
+    let mut chunk = Vec::new();
+    chunk.extend(1u16.to_le_bytes());
+    chunk.extend(28u16.to_le_bytes());
+    chunk.extend(((header + data.len()) as u32).to_le_bytes());
+    chunk.extend((count as u32).to_le_bytes());
+    chunk.extend(0u32.to_le_bytes());
+    chunk.extend((flags & !1).to_le_bytes());
+    chunk.extend((header as u32).to_le_bytes());
+    chunk.extend(0u32.to_le_bytes());
+    for off in offsets {
+        chunk.extend(off.to_le_bytes());
+    }
+    chunk.extend(data);
+    let mut out = axml[..8].to_vec();
+    out.extend(&chunk);
+    out.extend(&axml[pool + pool_size..]);
+    let total = out.len() as u32;
+    out[4..8].copy_from_slice(&total.to_le_bytes());
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -303,6 +393,63 @@ mod tests {
         let signed = sign_v2(&template, &key, &cert).unwrap();
         assert!(signed.windows(16).any(|w| w == b"APK Sig Block 42"));
         assert!(signed.len() > template.len());
+    }
+
+    #[test]
+    fn rewrite_manifest_swaps_strings() {
+        // Minimal AXML: header + UTF-16 pool with two strings.
+        let mut pool_data = Vec::new();
+        let mut offsets = Vec::new();
+        for text in ["com.ainsoft.studio", "Ainsoft Studio"] {
+            offsets.push(pool_data.len() as u32);
+            let units: Vec<u16> = text.encode_utf16().collect();
+            pool_data.extend((units.len() as u16).to_le_bytes());
+            for u in units {
+                pool_data.extend(u.to_le_bytes());
+            }
+            pool_data.extend(0u16.to_le_bytes());
+        }
+        let header = 28 + 8;
+        while !(header + pool_data.len()).is_multiple_of(4) {
+            pool_data.push(0);
+        }
+        let mut axml = Vec::new();
+        axml.extend(3u16.to_le_bytes());
+        axml.extend(8u16.to_le_bytes());
+        axml.extend(0u32.to_le_bytes());
+        axml.extend(1u16.to_le_bytes());
+        axml.extend(28u16.to_le_bytes());
+        axml.extend(((header + pool_data.len()) as u32).to_le_bytes());
+        axml.extend(2u32.to_le_bytes());
+        axml.extend(0u32.to_le_bytes());
+        axml.extend(0u32.to_le_bytes());
+        axml.extend((header as u32).to_le_bytes());
+        axml.extend(0u32.to_le_bytes());
+        for o in offsets {
+            axml.extend(o.to_le_bytes());
+        }
+        axml.extend(pool_data);
+        let total = axml.len() as u32;
+        axml[4..8].copy_from_slice(&total.to_le_bytes());
+        let out = rewrite_manifest(
+            &axml,
+            "com.ainsoft.studio",
+            "com.kaizen.coinrush",
+            "Ainsoft Studio",
+            "Coin Rush",
+        )
+        .unwrap();
+        let text: String = out
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .filter_map(|b| {
+                let u = u16::from_le_bytes([b[0], b[1]]);
+                char::from_u32(u as u32)
+            })
+            .collect();
+        assert!(text.contains("com.kaizen.coinrush"));
+        assert!(text.contains("Coin Rush"));
     }
 
     #[test]
