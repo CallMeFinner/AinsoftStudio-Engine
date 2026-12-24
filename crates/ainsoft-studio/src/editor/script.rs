@@ -245,17 +245,341 @@ fn run_check(st: &mut EditorState, c: &mut Console, now: f64) {
 const GUTTER: f32 = 52.0;
 const CODE_SIZE: f32 = 16.0;
 
-/// The code view: gutter, current and error line bars, indent guides and a
-/// status line. Everything is painted from the text's own rows, so it all
-/// stays aligned.
+/// A key bar or popup tap. It runs on the next frame, after the tap has
+/// finished, so the code field can take focus back.
+#[derive(Clone)]
+enum Act {
+    Undo,
+    Redo,
+    Indent,
+    Outdent,
+    Comment,
+    Pair(&'static str, &'static str),
+    Insert(&'static str),
+    Snippet(&'static str),
+    Accept(String),
+    All,
+    Copy,
+    Cut,
+    Paste,
+}
+
+/// Editor helpers kept between frames.
+#[derive(Clone, Default)]
+struct Assist {
+    pending: Option<Act>,
+    words: Vec<String>,
+    pick: usize,
+    /// Cursor position the completion popup was opened at.
+    open_at: Option<usize>,
+    find: bool,
+    query: String,
+    hit: usize,
+    jump: bool,
+}
+
+fn selection(ctx: &egui::Context, id: egui::Id, length: usize) -> (usize, usize) {
+    TextEdit::load_state(ctx, id)
+        .and_then(|s| s.cursor.char_range())
+        .map_or((length, length), |r| {
+            let (a, b) = (r.primary.index.0, r.secondary.index.0);
+            (a.min(b).min(length), a.max(b).min(length))
+        })
+}
+
+fn select(ctx: &egui::Context, id: egui::Id, from: usize, to: usize) {
+    let mut state = TextEdit::load_state(ctx, id).unwrap_or_default();
+    state
+        .cursor
+        .set_char_range(Some(egui::text::CCursorRange::two(
+            egui::text::CCursor::new(from),
+            egui::text::CCursor::new(to),
+        )));
+    state.store(ctx, id);
+}
+
+/// Replaces the characters `from..to`.
+fn splice(text: &mut String, from: usize, to: usize, add: &str) {
+    let head: String = text.chars().take(from).collect();
+    let tail: String = text.chars().skip(to).collect();
+    *text = format!("{head}{add}{tail}");
+}
+
+/// The cursor's whole line, with its newline.
+fn line_range(text: &str, at: usize) -> (usize, usize) {
+    let mut from = 0;
+    for line in text.split_inclusive('\n') {
+        let end = from + line.chars().count();
+        if at < end || !line.ends_with('\n') {
+            return (from, end);
+        }
+        from = end;
+    }
+    (at, at)
+}
+
+/// Where `query` starts in `text`, in characters, ignoring ASCII case.
+fn find_all(text: &str, query: &str) -> Vec<usize> {
+    let fold = |s: &str| -> Vec<char> { s.chars().map(|c| c.to_ascii_lowercase()).collect() };
+    let (text, query) = (fold(text), fold(query));
+    if query.is_empty() {
+        return Vec::new();
+    }
+    text.windows(query.len())
+        .enumerate()
+        .filter(|(_, w)| *w == query.as_slice())
+        .map(|(i, _)| i)
+        .collect()
+}
+
+fn apply(ctx: &egui::Context, st: &mut EditorState, id: egui::Id, act: Act) {
+    ctx.memory_mut(|m| m.request_focus(id));
+    let script = &mut st.scene.script;
+    let length = script.chars().count();
+    let (a, b) = selection(ctx, id, length);
+    let clip_id = egui::Id::unique("ae_clip");
+    match act {
+        // The text field keeps its own history; send it the shortcut.
+        Act::Undo | Act::Redo => {
+            let key = if matches!(act, Act::Undo) {
+                egui::Key::Z
+            } else {
+                egui::Key::Y
+            };
+            ctx.input_mut(|i| {
+                i.events.push(egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::COMMAND,
+                })
+            });
+        }
+        Act::Indent | Act::Outdent => {
+            let at = script_tools::indent_line(script, b, matches!(act, Act::Outdent));
+            select(ctx, id, at, at);
+        }
+        Act::Comment => {
+            let at = script_tools::toggle_comment(script, b);
+            select(ctx, id, at, at);
+        }
+        Act::Pair(open, close) => {
+            let inner: String = script.chars().skip(a).take(b - a).collect();
+            splice(script, a, b, &format!("{open}{inner}{close}"));
+            let start = a + open.chars().count();
+            select(ctx, id, start, start + inner.chars().count());
+        }
+        Act::Insert(add) => {
+            splice(script, a, b, add);
+            let at = a + add.chars().count();
+            select(ctx, id, at, at);
+        }
+        Act::Snippet(code) => {
+            let at = script_tools::insert_block(script, b, code);
+            select(ctx, id, at, at);
+        }
+        Act::Accept(word) => {
+            let typed = script_tools::prefix(script, b).chars().count();
+            let at = script_tools::insert(script, b, typed, &word);
+            select(ctx, id, at, at);
+        }
+        Act::All => select(ctx, id, 0, length),
+        Act::Copy | Act::Cut => {
+            let (from, to) = if a == b {
+                line_range(script, a)
+            } else {
+                (a, b)
+            };
+            let taken: String = script.chars().skip(from).take(to - from).collect();
+            ctx.data_mut(|d| d.insert_temp(clip_id, taken.clone()));
+            ctx.copy_text(taken);
+            if matches!(act, Act::Cut) {
+                splice(script, from, to, "");
+                select(ctx, id, from, from);
+            }
+        }
+        Act::Paste => {
+            let clip: String = ctx.data_mut(|d| d.get_temp(clip_id)).unwrap_or_default();
+            splice(script, a, b, &clip);
+            let at = a + clip.chars().count();
+            select(ctx, id, at, at);
+        }
+    }
+}
+
+/// The row of keys a phone keyboard lacks. It sits above the code, where
+/// the on-screen keyboard cannot cover it.
+fn key_bar(ui: &mut egui::Ui, assist: &mut Assist, id: egui::Id) {
+    ScrollArea::horizontal().id_salt("keys").show(ui, |ui| {
+        ui.horizontal(|ui| {
+            let mut key = |ui: &mut egui::Ui, label: &str, act: Act| {
+                let button = egui::Button::new(label).min_size(vec2(38.0, 32.0));
+                if ui.add(button).clicked() {
+                    assist.pending = Some(act);
+                    ui.memory_mut(|m| m.request_focus(id));
+                }
+            };
+            key(ui, "Undo", Act::Undo);
+            key(ui, "Redo", Act::Redo);
+            ui.separator();
+            key(ui, "Tab", Act::Indent);
+            key(ui, "Untab", Act::Outdent);
+            key(ui, "( )", Act::Pair("(", ")"));
+            key(ui, "{ }", Act::Pair("{", "}"));
+            key(ui, "\" \"", Act::Pair("\"", "\""));
+            key(ui, "=", Act::Insert("="));
+            key(ui, ":", Act::Insert(":"));
+            key(ui, "#", Act::Comment);
+            key(ui, "on", Act::Insert("on "));
+            key(ui, "if", Act::Insert("if "));
+            key(ui, "say", Act::Insert("say "));
+            ui.separator();
+            key(ui, "All", Act::All);
+            key(ui, "Copy", Act::Copy);
+            key(ui, "Cut", Act::Cut);
+            key(ui, "Paste", Act::Paste);
+            ui.separator();
+            ui.menu_button("Snippet", |ui| {
+                for (name, code) in script_tools::SNIPPETS {
+                    if ui.button(name).clicked() {
+                        assist.pending = Some(Act::Snippet(code));
+                        ui.close();
+                    }
+                }
+            });
+            ui.toggle_value(&mut assist.find, "Find");
+            if ui.button("Hide keys").clicked() {
+                ui.memory_mut(|m| m.surrender_focus(id));
+            }
+        });
+    });
+}
+
+fn find_bar(ui: &mut egui::Ui, assist: &mut Assist, script: &str) {
+    ui.horizontal(|ui| {
+        let field = TextEdit::singleline(&mut assist.query)
+            .hint_text("Find in script")
+            .desired_width(220.0);
+        if ui.add(field).changed() {
+            assist.hit = 0;
+            assist.jump = true;
+        }
+        let count = find_all(script, &assist.query).len();
+        assist.hit = assist.hit.min(count.saturating_sub(1));
+        if ui.button("Prev").clicked() && count > 0 {
+            assist.hit = (assist.hit + count - 1) % count;
+            assist.jump = true;
+        }
+        if ui.button("Next").clicked() && count > 0 {
+            assist.hit = (assist.hit + 1) % count;
+            assist.jump = true;
+        }
+        let shown = if count == 0 { 0 } else { assist.hit + 1 };
+        ui.label(RichText::new(format!("{shown}/{count}")).color(theme::MUTED));
+        if ui.button("✕").clicked() {
+            assist.find = false;
+        }
+    });
+}
+
+/// Hardware keys for the popup and Tab, taken before the text field sees them.
+fn popup_keys(ui: &mut egui::Ui, assist: &mut Assist) {
+    use egui::{Key, Modifiers};
+    let count = assist.words.len();
+    if assist.open_at.is_some() && count > 0 {
+        ui.input_mut(|i| {
+            if i.consume_key(Modifiers::NONE, Key::ArrowDown) {
+                assist.pick = (assist.pick + 1) % count;
+            }
+            if i.consume_key(Modifiers::NONE, Key::ArrowUp) {
+                assist.pick = (assist.pick + count - 1) % count;
+            }
+            if i.consume_key(Modifiers::NONE, Key::Tab)
+                || i.consume_key(Modifiers::NONE, Key::Enter)
+            {
+                let word = assist.words[assist.pick.min(count - 1)].clone();
+                assist.pending = Some(Act::Accept(word));
+                assist.open_at = None;
+            }
+            if i.consume_key(Modifiers::NONE, Key::Escape) {
+                assist.open_at = None;
+            }
+        });
+    } else if ui.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::Tab)) {
+        assist.pending = Some(Act::Outdent);
+    } else if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Tab)) {
+        assist.pending = Some(Act::Indent);
+    }
+}
+
+fn popup(ctx: &egui::Context, assist: &mut Assist, at: egui::Pos2, objects: &[String]) {
+    egui::Area::new(egui::Id::unique("ae_popup"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(at)
+        .constrain(true)
+        .show(ctx, |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                for (index, word) in assist.words.iter().enumerate() {
+                    let kind = if objects.iter().any(|o| o == word.trim_matches('"')) {
+                        "object"
+                    } else if word.ends_with('(') {
+                        "function"
+                    } else {
+                        "keyword"
+                    };
+                    ui.horizontal(|ui| {
+                        let name = RichText::new(word).font(FontId::monospace(14.0));
+                        let row = egui::Button::selectable(index == assist.pick, name)
+                            .min_size(vec2(150.0, 28.0));
+                        if ui.add(row).clicked() {
+                            assist.pending = Some(Act::Accept(word.clone()));
+                        }
+                        ui.label(RichText::new(kind).size(11.0).color(theme::MUTED));
+                    });
+                }
+            });
+        });
+}
+
+/// The code view: key bar, gutter, current and error line bars, indent
+/// guides, completion popup and a status line. Everything is painted from
+/// the text's own rows, so it all stays aligned.
 fn editor(ui: &mut egui::Ui, st: &mut EditorState, height: f32) {
     let id = egui::Id::unique("ae_code");
+    let assist_id = egui::Id::unique("ae_assist");
+    let mut assist: Assist = ui.data_mut(|d| d.get_temp(assist_id)).unwrap_or_default();
     let editing = st.is_editing();
+    let mut used = 0.0;
+    if editing {
+        if ui.memory(|m| m.has_focus(id)) {
+            popup_keys(ui, &mut assist);
+        }
+        if let Some(act) = assist.pending.take() {
+            assist.open_at = None;
+            apply(ui.ctx(), st, id, act);
+        }
+        key_bar(ui, &mut assist, id);
+        used += 40.0;
+        if assist.find {
+            find_bar(ui, &mut assist, &st.scene.script);
+            used += 30.0;
+        }
+    }
+    let height = (height - used).max(80.0);
+    let hits = if assist.find {
+        find_all(&st.scene.script, &assist.query)
+    } else {
+        Vec::new()
+    };
+    let query_length = assist.query.chars().count();
     let problem = ainsoft_script::parse(&st.scene.script).err();
     let bad_line = problem.as_ref().map(|e| e.line);
     let font = FontId::monospace(CODE_SIZE);
     let mut position = (1, 1);
     let mut cursor_at = None;
+    let mut typed_now = false;
+    let mut popup_at = None;
     ScrollArea::vertical()
         .id_salt("code")
         .max_height(height)
@@ -283,6 +607,7 @@ fn editor(ui: &mut egui::Ui, st: &mut EditorState, height: f32) {
                     .desired_width((ui.available_width() - GUTTER - 10.0).max(200.0))
                     .interactive(editing)
                     .show(ui);
+                typed_now = output.response.changed();
                 // Long-press / right-click menu, like Android text fields.
                 let range = output.cursor_range.map(|r| {
                     let a = r.primary.index.0.min(r.secondary.index.0);
@@ -341,7 +666,11 @@ fn editor(ui: &mut egui::Ui, st: &mut EditorState, height: f32) {
                     ui.data_mut(|d| d.insert_temp(clip_id, clip));
                 });
                 let focused = output.response.has_focus();
-                let cursor = output.cursor_range.map(|r| r.primary.index.0);
+                // The stored cursor keeps the popup in place while it is tapped.
+                let cursor = output
+                    .cursor_range
+                    .or_else(|| output.state.cursor.char_range())
+                    .map(|r| r.primary.index.0);
                 cursor_at = cursor;
                 if let Some(at) = cursor {
                     let head: String = st.scene.script.chars().take(at).collect();
@@ -351,7 +680,7 @@ fn editor(ui: &mut egui::Ui, st: &mut EditorState, height: f32) {
                 }
 
                 let clip = ui.clip_rect();
-                let painter = ui.painter();
+                let painter = ui.painter().clone();
                 let top = output.galley_pos.y;
                 let left = output.galley_pos.x;
                 let char_width = painter
@@ -363,6 +692,7 @@ fn editor(ui: &mut egui::Ui, st: &mut EditorState, height: f32) {
                     6.0,
                     theme::BG,
                 )];
+                let mut line_from = 0;
                 for (index, (row, text)) in output
                     .galley
                     .rows
@@ -389,6 +719,15 @@ fn editor(ui: &mut egui::Ui, st: &mut EditorState, height: f32) {
                                 ],
                                 egui::Stroke::new(2.0, RED),
                             ));
+                            // The message, after the end of the bad line.
+                            let end = text.chars().count().max(column + length);
+                            painter.text(
+                                egui::pos2(left + (end + 3) as f32 * char_width, y.center()),
+                                egui::Align2::LEFT_CENTER,
+                                &problem.message,
+                                FontId::monospace(12.0),
+                                RED,
+                            );
                         }
                         RED
                     } else if current {
@@ -398,6 +737,30 @@ fn editor(ui: &mut egui::Ui, st: &mut EditorState, height: f32) {
                     } else {
                         theme::MUTED
                     };
+                    let line_length = text.chars().count();
+                    for (n, &start) in hits.iter().enumerate() {
+                        if start < line_from || start > line_from + line_length {
+                            continue;
+                        }
+                        let x = left + (start - line_from) as f32 * char_width;
+                        let mark = egui::Rect::from_x_y_ranges(
+                            x..=x + query_length as f32 * char_width,
+                            y,
+                        );
+                        let strength = if n == assist.hit { 0.55 } else { 0.22 };
+                        let tint = theme::ACCENT.gamma_multiply(strength);
+                        shapes.push(egui::Shape::rect_filled(mark, 2.0, tint));
+                        if n == assist.hit && assist.jump {
+                            ui.scroll_to_rect(mark, Some(egui::Align::Center));
+                            select(ui.ctx(), id, start, start + query_length);
+                            assist.jump = false;
+                        }
+                    }
+                    line_from += line_length + 1;
+                    if number == position.0 {
+                        let x = left + (position.1 - 1) as f32 * char_width;
+                        popup_at = Some(egui::pos2(x, y.max + 2.0));
+                    }
                     painter.text(
                         egui::pos2(gutter.right() - 10.0, y.center()),
                         egui::Align2::RIGHT_CENTER,
@@ -434,30 +797,18 @@ fn editor(ui: &mut egui::Ui, st: &mut EditorState, height: f32) {
             });
         });
     if editing {
-        if let Some(at) = cursor_at {
+        if typed_now {
+            assist.open_at = cursor_at;
+            assist.pick = 0;
+        } else if assist.open_at != cursor_at {
+            assist.open_at = None;
+        }
+        if let Some(at) = assist.open_at {
             let typed = script_tools::prefix(&st.scene.script, at).to_string();
             let objects: Vec<String> = st.scene.nodes().iter().map(|n| n.name.clone()).collect();
-            let found = script_tools::completions(&typed, &objects);
-            if !found.is_empty() {
-                ui.horizontal(|ui| {
-                    for word in found {
-                        if ui.button(&word).clicked() {
-                            let next = script_tools::insert(
-                                &mut st.scene.script,
-                                at,
-                                typed.chars().count(),
-                                &word,
-                            );
-                            if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), id) {
-                                let end = egui::text::CCursor::new(next);
-                                state
-                                    .cursor
-                                    .set_char_range(Some(egui::text::CCursorRange::one(end)));
-                                state.store(ui.ctx(), id);
-                            }
-                        }
-                    }
-                });
+            assist.words = script_tools::completions(&typed, &objects);
+            if let Some(pos) = popup_at.filter(|_| !assist.words.is_empty()) {
+                popup(ui.ctx(), &mut assist, pos, &objects);
             }
         }
     }
@@ -471,10 +822,16 @@ fn editor(ui: &mut egui::Ui, st: &mut EditorState, height: f32) {
             None => ui.label(RichText::new("No problems").size(13.0).color(theme::GREEN)),
         };
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let text = format!("Ln {}, Col {}", position.0, position.1);
+            let text = format!(
+                "Ln {}, Col {}  ·  Spaces: 4  ·  {} lines  ·  AE",
+                position.0,
+                position.1,
+                st.scene.script.split('\n').count()
+            );
             ui.label(RichText::new(text).size(12.0).color(theme::MUTED));
         });
     });
+    ui.data_mut(|d| d.insert_temp(assist_id, assist));
 }
 
 /// Called after Enter: keeps the previous line's indent, one step deeper
@@ -638,5 +995,12 @@ mod tests {
         let mut text = "on start:\n".to_string();
         assert_eq!(super::auto_indent(&mut text, 10), 14);
         assert_eq!(text, "on start:\n    ");
+    }
+
+    #[test]
+    fn find_and_line_ranges_count_characters() {
+        assert_eq!(super::find_all("é Coin coin", "coin"), [2, 7]);
+        assert!(super::find_all("say", "").is_empty());
+        assert_eq!(super::line_range("é\nsay\n", 3), (2, 6));
     }
 }
