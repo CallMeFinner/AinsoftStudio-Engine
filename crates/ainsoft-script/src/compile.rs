@@ -851,6 +851,10 @@ impl Compiler<'_> {
         let verb = second.to_ascii_lowercase();
         match lower.split_whitespace().next().unwrap_or("") {
             "say" => return self.say(line, text[3..].trim()),
+            "breakpoint" if lower == "breakpoint" => {
+                self.emit(line, Op::Breakpoint);
+                return Ok(());
+            }
             "wait" => {
                 let rest = lower[4..].trim_start();
                 if rest.starts_with("until ") {
