@@ -54,6 +54,7 @@ pub(crate) enum Lib {
     Debug,
     Vec3,
     Raycast,
+    FindAll,
 }
 
 /// The built-in called `name` and how many values it takes.
@@ -106,6 +107,7 @@ pub(crate) fn lookup(name: &str) -> Option<(Lib, usize, usize)> {
         "debug" => (Debug, 1, 1),
         "vec3" => (Vec3, 3, 3),
         "raycast" => (Raycast, 7, 7),
+        "find_all" => (FindAll, 1, 1),
         _ => return None,
     })
 }
@@ -359,6 +361,13 @@ pub(super) fn call(
             host.delete_data(&text(0));
             Value::Bool(true)
         }
+        FindAll => Value::List(
+            host.object_names()
+                .into_iter()
+                .filter(|name| name.starts_with(&text(0)))
+                .map(Value::Text)
+                .collect(),
+        ),
         Raycast => Value::Text(host.raycast(
             glam::Vec3::new(n(0)? as f32, n(1)? as f32, n(2)? as f32),
             glam::Vec3::new(n(3)? as f32, n(4)? as f32, n(5)? as f32),
