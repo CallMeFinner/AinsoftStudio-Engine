@@ -89,8 +89,16 @@ fn write_entries(entries: &[Entry]) -> Vec<u8> {
         out.extend_from_slice(&(entry.compressed.len() as u32).to_le_bytes());
         out.extend_from_slice(&entry.size.to_le_bytes());
         out.extend_from_slice(&(entry.name.len() as u16).to_le_bytes());
-        out.extend_from_slice(&0u16.to_le_bytes());
+        // zipalign: stored data starts on a 4-byte boundary.
+        let data_at = out.len() + 2 + entry.name.len();
+        let pad = if entry.method == 0 {
+            (4 - data_at % 4) % 4
+        } else {
+            0
+        };
+        out.extend_from_slice(&(pad as u16).to_le_bytes());
         out.extend_from_slice(&entry.name);
+        out.resize(out.len() + pad, 0);
         out.extend_from_slice(&entry.compressed);
 
         central.extend_from_slice(b"PK\x01\x02");
@@ -142,6 +150,39 @@ pub fn package(template: &[u8], pack: &[u8]) -> Result<Vec<u8>, String> {
     Ok(write_entries(&entries))
 }
 
+/// APK v2 content digest: chunked SHA-256 over entries, central
+/// directory, and EOCD with its directory offset pointing at the
+/// signing block start.
+pub fn content_digest(apk: &[u8]) -> Result<[u8; 32], String> {
+    use sha2::{Digest, Sha256};
+    let eocd = apk
+        .windows(4)
+        .rposition(|w| w == b"PK\x05\x06")
+        .ok_or("not an APK")?;
+    let cd_at = u32::from_le_bytes(apk[eocd + 16..eocd + 20].try_into().unwrap()) as usize;
+    let mut eocd_bytes = apk[eocd..].to_vec();
+    // Directory offset becomes signing-block start (= cd_at here,
+    // before the block is inserted).
+    eocd_bytes[16..20].copy_from_slice(&(cd_at as u32).to_le_bytes());
+    let mut chunks: Vec<[u8; 32]> = Vec::new();
+    for part in [&apk[..cd_at], &apk[cd_at..eocd], &eocd_bytes[..]] {
+        for chunk in part.chunks(1024 * 1024) {
+            let mut h = Sha256::new();
+            h.update([0xa5]);
+            h.update((chunk.len() as u32).to_le_bytes());
+            h.update(chunk);
+            chunks.push(h.finalize().into());
+        }
+    }
+    let mut top = Sha256::new();
+    top.update([0x5a]);
+    top.update((chunks.len() as u32).to_le_bytes());
+    for chunk in chunks {
+        top.update(chunk);
+    }
+    Ok(top.finalize().into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -153,6 +194,23 @@ mod tests {
         assert!(compile(&scene).is_err());
         scene.script = "on start:\n    say hi\n".into();
         assert!(compile(&scene).is_ok());
+    }
+
+    #[test]
+    fn stored_entries_are_aligned_and_digest_changes() {
+        let template = write_entries(&[Entry {
+            name: b"a.txt".to_vec(),
+            method: 0,
+            crc: crc32(b"hi"),
+            compressed: b"hi".to_vec(),
+            size: 2,
+        }]);
+        let data_at = 30 + 5;
+        let pad = u16::from_le_bytes([template[28], template[29]]) as usize;
+        assert_eq!((data_at + pad) % 4, 0);
+        let one = content_digest(&template).unwrap();
+        let two = content_digest(&package(&template, b"x").unwrap()).unwrap();
+        assert_ne!(one, two);
     }
 
     #[test]
