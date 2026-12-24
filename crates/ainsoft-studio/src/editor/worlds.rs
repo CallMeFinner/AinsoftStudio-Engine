@@ -92,7 +92,8 @@ impl EditorState {
 
     /// Saves only if something changed. True when nothing is left unsaved.
     pub(crate) fn autosave(&mut self) -> bool {
-        self.scene == self.saved_scene || self.save()
+        // A game has no world file to keep.
+        self.game || self.scene == self.saved_scene || self.save()
     }
 
     /// Switches to another world, saving the open one first. Stays put if

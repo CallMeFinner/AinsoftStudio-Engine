@@ -170,6 +170,8 @@ pub(crate) struct EditorState {
     pub(crate) rotation_cache: Option<(NodeId, Quat, [f32; 3])>,
     /// Set by the Save button; the app clears it after saving.
     pub(crate) save_requested: bool,
+    /// Exported game: play only, no editor UI or editing.
+    pub(crate) game: bool,
     pub(crate) export_open: bool,
     pub(crate) export: export_dialog::ExportForm,
     /// Rect (egui points) the 3D scene should be drawn into.
@@ -281,6 +283,7 @@ impl Default for EditorState {
             save_blocked: false,
             rotation_cache: None,
             save_requested: false,
+            game: false,
             export_open: false,
             export: Default::default(),
             viewport_rect: egui::Rect::NOTHING,
@@ -373,6 +376,7 @@ impl EditorState {
             saved_scene: scene.clone(),
             last_seen: scene.clone(),
             scene,
+            game: true,
             workspace: Workspace::Model,
             fullscreen: true,
             show_explorer: false,
@@ -381,6 +385,17 @@ impl EditorState {
         };
         state.play();
         Ok(state)
+    }
+
+    /// A game whose pack cannot be read says so. It must never fall
+    /// back to the editor.
+    pub(crate) fn broken_game(error: &str) -> Self {
+        Self {
+            game: true,
+            workspace: Workspace::Model,
+            notice: Some((format!("This game cannot start: {error}"), true)),
+            ..Self::default()
+        }
     }
 
     pub(crate) fn play(&mut self) {
@@ -1053,6 +1068,10 @@ pub(crate) fn show(ctx: &egui::Context, state: &mut EditorState, info: &FrameInf
     } else if state.locked_zoom.take().is_some() {
         ctx.set_zoom_factor(1.0);
     }
+    if state.game {
+        viewport::show_game(ctx, state);
+        return;
+    }
     // Panel order matters: top/bottom, then sides, then the center.
     let was_home = state.workspace == Workspace::Home;
     ctx.root_ui(|ui| {
@@ -1342,8 +1361,43 @@ mod tests {
         let bytes = ainsoft_core::pack::pack(&Scene::starter()).expect("pack");
         let state = EditorState::from_pack(&bytes).expect("runtime");
         assert_eq!(state.run, RunState::Playing);
-        assert!(state.fullscreen);
+        assert!(state.game && state.fullscreen);
         assert!(EditorState::from_pack(b"nope").is_err());
+    }
+
+    #[test]
+    fn exported_game_has_no_editor_ui() {
+        let bytes = ainsoft_core::pack::pack(&Scene::starter()).expect("pack");
+        for mut state in [
+            EditorState::from_pack(&bytes).expect("runtime"),
+            EditorState::broken_game("damaged"),
+        ] {
+            let ctx = egui::Context::default();
+            let info = FrameInfo {
+                fps: 60.0,
+                frame_ms: 16.0,
+                backend_name: "test",
+                adapter_name: "test",
+                surface_px: [1600, 720],
+                native_ppp: 1.0,
+            };
+            for _ in 0..3 {
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1600.0, 720.0),
+                    )),
+                    ..Default::default()
+                };
+                let mut out = ctx.run_pass(input, |ctx| show(ctx, &mut state, &info));
+                out.textures_delta.clear();
+            }
+            // No toolbar or panel: the game owns the whole screen,
+            // and nothing on it can take a tap away from the game.
+            assert_eq!(state.viewport_rect.width(), 1600.0);
+            assert_eq!(state.viewport_rect.height(), 720.0);
+            assert!(state.ui_rects.is_empty());
+        }
     }
 
     #[test]

@@ -47,6 +47,27 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
         });
 }
 
+/// Exported game: the 3D view, the game HUD and script buttons.
+/// Nothing here can stop Play or edit the scene.
+pub(crate) fn show_game(ctx: &egui::Context, st: &mut EditorState) {
+    ctx.root_ui(|ui| {
+        egui::CentralPanel::default()
+            .frame(Frame::new())
+            .show(ui, |ui| {
+                let rect = ui.max_rect();
+                st.viewport_rect = rect;
+                st.ui_rects.clear();
+                hud_overlay(ctx, st, rect);
+                script_hud(ctx, st, rect);
+                if let Some((message, true)) = &st.notice {
+                    if st.physics.is_none() {
+                        ui.centered_and_justified(|ui| ui.label(message));
+                    }
+                }
+            });
+    });
+}
+
 fn tool_bar(ctx: &egui::Context, st: &mut EditorState, pos: Pos2) -> egui::Rect {
     let shown = Area::new(Id::unique("ainsoft_vp_tools"))
         .order(Order::Foreground)

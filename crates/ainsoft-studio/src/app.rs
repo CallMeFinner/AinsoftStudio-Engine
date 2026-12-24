@@ -60,9 +60,9 @@ impl App {
     pub(crate) fn with_pack(data_dir: Option<PathBuf>, pack: Option<Vec<u8>>) -> Self {
         // Exported game: boot straight into Play, no editor storage.
         if let Some(bytes) = &pack {
-            if let Ok(editor) = EditorState::from_pack(bytes) {
-                return Self::build(editor);
-            }
+            let game = EditorState::from_pack(bytes)
+                .unwrap_or_else(|error| EditorState::broken_game(&error));
+            return Self::build(game);
         }
         let mut editor = EditorState::default();
         match data_dir {
@@ -193,7 +193,7 @@ impl App {
                 editor.view_proj = self.camera.view_projection(size.x / size.y);
             }
             editor::show(ctx, editor, &frame_info);
-            if editor.show_diagnostics {
+            if editor.show_diagnostics && !editor.game {
                 checker::show(ctx, &info);
             }
         });
@@ -254,13 +254,20 @@ impl App {
             });
             ids.push(node.id);
         }
+        // A game shows no selection outline or gizmo.
+        let game = self.editor.game;
         let selected_index = self
             .editor
             .selected
+            .filter(|_| !game)
             .and_then(|id| ids.iter().position(|n| *n == id));
         gpu.scene.set_objects(objects);
         gpu.scene.select_index(selected_index);
-        let group = self.editor.targets();
+        let group = if game {
+            Vec::new()
+        } else {
+            self.editor.targets()
+        };
         gpu.scene.set_group(
             ids.iter()
                 .enumerate()
@@ -270,9 +277,10 @@ impl App {
         );
         // Select only selects: no arrows to show or grab.
         gpu.scene.set_gizmo_visible(
-            self.editor.tool != editor::Tool::Select && !self.editor.primary_locked(),
+            !game && self.editor.tool != editor::Tool::Select && !self.editor.primary_locked(),
         );
-        gpu.scene.set_pivot(self.editor.group_pivot());
+        gpu.scene
+            .set_pivot(self.editor.group_pivot().filter(|_| !game));
         gpu.scene.set_gizmo_mode(match self.editor.tool {
             editor::Tool::Rotate => GizmoMode::Rotate,
             editor::Tool::Scale => GizmoMode::Scale,
