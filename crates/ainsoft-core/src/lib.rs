@@ -4,6 +4,7 @@
 //! on any machine without a GPU.
 
 pub mod material;
+pub mod pack;
 pub mod scene;
 pub mod transform;
 
