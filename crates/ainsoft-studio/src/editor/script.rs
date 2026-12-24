@@ -514,7 +514,9 @@ fn blocks_view(ui: &mut egui::Ui, st: &mut EditorState, height: f32) {
                 };
                 let paused = st.debug_line() == Some(placed.line);
                 ui.horizontal(|ui| {
-                    ui.add_space(placed.depth as f32 * 28.0);
+                    let indent = placed.depth as f32 * 28.0;
+                    ui.add_space(indent);
+                    let card_width = (ui.available_width() - 150.0).max(220.0);
                     egui::Frame::new()
                         .fill(theme::PANEL_2)
                         .stroke(egui::Stroke::new(
@@ -524,6 +526,7 @@ fn blocks_view(ui: &mut egui::Ui, st: &mut EditorState, height: f32) {
                         .corner_radius(10.0)
                         .inner_margin(10.0)
                         .show(ui, |ui| {
+                            ui.set_width(card_width);
                             ui.label(RichText::new(kind).size(11.0).strong().color(color));
                             ui.label(
                                 RichText::new(placed.block.label()).font(FontId::monospace(14.0)),
@@ -533,20 +536,20 @@ fn blocks_view(ui: &mut egui::Ui, st: &mut EditorState, height: f32) {
                         insert_action(&mut blocks, index, "say hi");
                         changed = true;
                     }
-                    if ui.button("Up").clicked() {
+                    if ui.button("↑").clicked() {
                         move_block(&mut blocks, index, false);
                         changed = true;
                     }
-                    if ui.button("Down").clicked() {
+                    if ui.button("↓").clicked() {
                         move_block(&mut blocks, index, true);
                         changed = true;
                     }
-                    if ui.button("Delete").clicked() {
+                    if ui.button("✕").clicked() {
                         remove(&mut blocks, index);
                         changed = true;
                     }
                 });
-                ui.add_space(6.0);
+                ui.add_space(8.0);
                 if changed {
                     break;
                 }
