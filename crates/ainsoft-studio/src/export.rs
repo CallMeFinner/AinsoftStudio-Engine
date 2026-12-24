@@ -1,11 +1,15 @@
 //! Ainsoft Compiler: check AE, build `game.pack`, and package it into
-//! a template APK on the phone, then sign it. The template is the
-//! installed editor itself (see `export_job`).
+//! a template APK on the phone, then sign it. The template is the player
+//! app (`ainsoft-player`), carried inside the editor's own APK.
 
 use ainsoft_core::Scene;
 
-/// Package of the editor, which doubles as the game template.
 const EDITOR_PACKAGE: &str = "com.ainsoft.studio";
+/// Package and label in the player's manifest, replaced on export.
+const TEMPLATE_PACKAGE: &str = "com.ainsoft.player";
+const TEMPLATE_LABEL: &str = "Ainsoft Player";
+/// Where the editor APK carries the player.
+const BUNDLED_PLAYER: &[u8] = b"assets/player.apk";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Orientation {
@@ -61,8 +65,8 @@ impl Options {
         if self.package_id.len() > 150 || parts.len() < 2 || !parts.iter().all(valid) {
             return Err("Package must look like com.yourname.game".into());
         }
-        if self.package_id == EDITOR_PACKAGE {
-            return Err("That package belongs to the editor; pick another".into());
+        if self.package_id == EDITOR_PACKAGE || self.package_id == TEMPLATE_PACKAGE {
+            return Err("That package belongs to Ainsoft; pick another".into());
         }
         Ok(())
     }
@@ -222,6 +226,33 @@ fn write_entries(entries: &[Entry]) -> Vec<u8> {
     out.extend_from_slice(&central_at.to_le_bytes());
     out.extend_from_slice(&0u16.to_le_bytes());
     out
+}
+
+impl Entry {
+    /// The entry's contents, inflated if it was stored compressed.
+    fn data(&self) -> Result<Vec<u8>, String> {
+        use std::io::Read;
+        match self.method {
+            0 => Ok(self.compressed.clone()),
+            8 => {
+                let mut out = Vec::new();
+                flate2::read::DeflateDecoder::new(&self.compressed[..])
+                    .read_to_end(&mut out)
+                    .map_err(|e| e.to_string())?;
+                Ok(out)
+            }
+            _ => Err("template APK uses an unknown compression".into()),
+        }
+    }
+}
+
+/// The player APK carried inside the editor APK.
+pub fn bundled_player(editor_apk: &[u8]) -> Result<Vec<u8>, String> {
+    read_entries(editor_apk)?
+        .iter()
+        .find(|e| e.name == BUNDLED_PLAYER)
+        .ok_or("This editor APK has no player inside; install a full build")?
+        .data()
 }
 
 /// Unsigned APK bytes: template with `assets/game.pack` replaced.
@@ -507,6 +538,10 @@ fn attributes(axml: &[u8]) -> Result<Vec<Attribute>, String> {
 /// Give the template manifest the game's identity, version,
 /// orientation, and turn the debug flag off.
 fn game_manifest(axml: &[u8], options: &Options) -> Result<Vec<u8>, String> {
+    // Without this a wrong template would install under its own package.
+    if !pool_strings(axml)?.iter().any(|s| s == TEMPLATE_PACKAGE) {
+        return Err("The game template is not the Ainsoft player".into());
+    }
     let mut version_string = None;
     for attribute in attributes(axml)? {
         if attribute.name == "versionName" {
@@ -515,9 +550,9 @@ fn game_manifest(axml: &[u8], options: &Options) -> Result<Vec<u8>, String> {
     }
     let renamed = rewrite_manifest(
         axml,
-        EDITOR_PACKAGE,
+        TEMPLATE_PACKAGE,
         &options.package_id,
-        "Ainsoft Studio",
+        TEMPLATE_LABEL,
         options.name.trim(),
     )?;
     let mut out = rewrite_pool(&renamed, |i, _| {
@@ -565,17 +600,7 @@ pub fn build_apk(
             continue;
         }
         if entry.name == b"AndroidManifest.xml" {
-            let raw = if entry.method == 8 {
-                use std::io::Read;
-                let mut out = Vec::new();
-                flate2::read::DeflateDecoder::new(&entry.compressed[..])
-                    .read_to_end(&mut out)
-                    .map_err(|e| e.to_string())?;
-                out
-            } else {
-                entry.compressed.clone()
-            };
-            let manifest = game_manifest(&raw, options)?;
+            let manifest = game_manifest(&entry.data()?, options)?;
             entries.push(Entry {
                 name: entry.name,
                 method: 0,
@@ -597,7 +622,7 @@ pub fn build_apk(
         }
     }
     if icon.is_some() && !icon_replaced {
-        return Err("This editor APK has no replaceable icon; choose Default".into());
+        return Err("The player has no replaceable icon; choose Default".into());
     }
     entries.push(Entry {
         name: b"assets/game.pack".to_vec(),
@@ -659,7 +684,11 @@ mod tests {
     #[test]
     fn options_are_validated() {
         assert!(options().validate().is_ok());
-        for bad in ["coinrush", "com.1game", "com..x", "com.a-b", EDITOR_PACKAGE] {
+        let taken = [EDITOR_PACKAGE, TEMPLATE_PACKAGE];
+        for bad in ["coinrush", "com.1game", "com..x", "com.a-b"]
+            .into_iter()
+            .chain(taken)
+        {
             let mut o = options();
             o.package_id = bad.into();
             assert!(o.validate().is_err(), "{bad}");
@@ -678,6 +707,7 @@ mod tests {
             "screenOrientation",
             "debuggable",
             "0.1.0",
+            TEMPLATE_PACKAGE,
         ];
         let mut data = Vec::new();
         let mut offsets = Vec::new();
@@ -718,6 +748,30 @@ mod tests {
         assert_eq!(value("screenOrientation"), 7);
         assert_eq!(value("debuggable"), 0);
         assert_eq!(pool_strings(&out).unwrap()[4], "2.5");
+        assert_eq!(pool_strings(&out).unwrap()[5], "com.kaizen.coinrush");
+    }
+
+    #[test]
+    fn the_player_is_taken_from_the_editor_apk() {
+        use std::io::Write;
+        let player = b"player apk bytes ".repeat(50);
+        let mut deflate =
+            flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+        deflate.write_all(&player).unwrap();
+        let entry = |method, compressed: Vec<u8>| Entry {
+            name: BUNDLED_PLAYER.to_vec(),
+            method,
+            crc: crc32(&player),
+            size: player.len() as u32,
+            compressed,
+        };
+        for editor in [
+            write_entries(&[entry(8, deflate.finish().unwrap())]),
+            write_entries(&[entry(0, player.clone())]),
+        ] {
+            assert_eq!(bundled_player(&editor).unwrap(), player);
+        }
+        assert!(bundled_player(&write_entries(&[])).is_err());
     }
 
     #[test]

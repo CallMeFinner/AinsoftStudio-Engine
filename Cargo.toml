@@ -2,7 +2,9 @@
 resolver = "2"
 members = [
     "crates/ainsoft-core",
+    "crates/ainsoft-player",
     "crates/ainsoft-renderer",
+    "crates/ainsoft-runtime",
     "crates/ainsoft-script",
     "crates/ainsoft-studio",
 ]
@@ -17,6 +19,7 @@ repository = "https://github.com/CallMeFinner/AinsoftStudio-Engine"
 [workspace.dependencies]
 ainsoft-core = { path = "crates/ainsoft-core" }
 ainsoft-renderer = { path = "crates/ainsoft-renderer" }
+ainsoft-runtime = { path = "crates/ainsoft-runtime" }
 ainsoft-script = { path = "crates/ainsoft-script" }
 
 # egui-wgpu 0.38.1 requires wgpu ^30, so wgpu is pinned to the 30 line

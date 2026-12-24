@@ -44,13 +44,8 @@ mod worlds;
 use ainsoft_core::glam::{Quat, Vec3};
 use ainsoft_core::{Node, NodeId, Scene, Transform};
 
-use crate::physics::PhysicsWorld;
 use ainsoft_renderer::scene_renderer::MAX_OBJECTS;
-pub(crate) use snap::base_half;
-
-/// Layout is designed at 1600 x 720 points (landscape phone).
-const DESIGN_W: f32 = 1600.0;
-const DESIGN_H: f32 = 720.0;
+use ainsoft_runtime::play::Play;
 
 /// Per-frame facts the editor shows but does not own.
 pub(crate) struct FrameInfo<'a> {
@@ -153,17 +148,10 @@ pub(crate) struct EditorState {
     pub(crate) tool: Tool,
     pub(crate) left_tab: LeftTab,
     pub(crate) run: RunState,
-    /// Play-mode world. `Some` exactly while `run != Stopped`; Stop drops
-    /// it, which is the whole "restore the scene" story because Play
-    /// never writes to `scene`.
-    physics: Option<PhysicsWorld>,
-    script_runner: Option<ainsoft_script::Runner>,
-    /// Parsed script for the current Play session; events start
-    /// handlers from it.
-    script_program: Option<ainsoft_script::Program>,
-    script_source: String,
-    /// `say_count` already shown in the console.
-    said_seen: u64,
+    /// `Some` exactly while `run != Stopped`; Stop drops it, which is
+    /// the whole "restore the scene" story because Play never writes to
+    /// `scene`.
+    session: Option<Play>,
     /// Set when an unreadable scene file could not be backed up.
     save_blocked: bool,
     /// Last Euler angles typed in the Inspector, so dragging past 90
@@ -171,10 +159,6 @@ pub(crate) struct EditorState {
     pub(crate) rotation_cache: Option<(NodeId, Quat, [f32; 3])>,
     /// Set by the Save button; the app clears it after saving.
     pub(crate) save_requested: bool,
-    /// Exported game: play only, no editor UI or editing.
-    pub(crate) game: bool,
-    /// Exported game only: where progress is kept between launches.
-    game_save: Option<crate::game_save::GameSave>,
     pub(crate) export_open: bool,
     pub(crate) export: export_dialog::ExportForm,
     /// Rect (egui points) the 3D scene should be drawn into.
@@ -182,7 +166,7 @@ pub(crate) struct EditorState {
     /// Camera matrix of this frame, to place particles.
     pub(crate) view_proj: ainsoft_core::glam::Mat4,
     pub(crate) ui_rects: Vec<egui::Rect>,
-    locked_zoom: Option<f32>,
+    zoom: ainsoft_runtime::zoom::ZoomLock,
     pub(crate) show_explorer: bool,
     pub(crate) show_inspector: bool,
     pub(crate) fullscreen: bool,
@@ -237,8 +221,6 @@ pub(crate) struct EditorState {
     saved_scene: Scene,
     /// Latest save/load message and whether it is an error.
     pub(crate) notice: Option<(String, bool)>,
-    /// Surface size the locked zoom was computed for.
-    zoom_surface: [u32; 2],
 }
 
 impl Default for EditorState {
@@ -278,22 +260,16 @@ impl Default for EditorState {
             tool: Tool::Select,
             left_tab: LeftTab::Explorer,
             run: RunState::Stopped,
-            physics: None,
-            script_runner: None,
-            script_program: None,
-            script_source: String::new(),
-            said_seen: 0,
+            session: None,
             save_blocked: false,
             rotation_cache: None,
             save_requested: false,
-            game: false,
-            game_save: None,
             export_open: false,
             export: Default::default(),
             viewport_rect: egui::Rect::NOTHING,
             view_proj: ainsoft_core::glam::Mat4::IDENTITY,
             ui_rects: Vec::new(),
-            locked_zoom: None,
+            zoom: Default::default(),
             show_explorer: true,
             show_inspector: true,
             fullscreen: false,
@@ -342,7 +318,6 @@ impl Default for EditorState {
             current_world: worlds::MAIN_WORLD.to_string(),
             saved_scene: Scene::starter(),
             notice: None,
-            zoom_surface: [0, 0],
         }
     }
 }
@@ -357,8 +332,6 @@ impl EditorState {
         self.run == RunState::Stopped
     }
 
-    /// Play from Stopped builds a fresh world from the current scene;
-    /// from Paused it resumes the existing one.
     pub(crate) fn toggle_fullscreen(&mut self) {
         if self.fullscreen {
             self.fullscreen = false;
@@ -372,79 +345,27 @@ impl EditorState {
         }
     }
 
-    /// Exported-game runtime: load `game.pack`, skip the lobby and
-    /// editor panels, and start Play immediately.
-    pub(crate) fn from_pack(
-        bytes: &[u8],
-        data_dir: Option<std::path::PathBuf>,
-    ) -> Result<Self, String> {
-        let mut scene = ainsoft_core::pack::unpack(bytes)?;
-        let game_save = data_dir.map(crate::game_save::GameSave::open);
-        match &game_save {
-            Some(save) => scene.saved_data.clone_from(save.data()),
-            None => log::warn!("no writable folder; progress will not be kept"),
-        }
-        let mut state = Self {
-            saved_scene: scene.clone(),
-            last_seen: scene.clone(),
-            scene,
-            game: true,
-            game_save,
-            workspace: Workspace::Model,
-            fullscreen: true,
-            show_explorer: false,
-            show_inspector: false,
-            ..Self::default()
-        };
-        state.play();
-        Ok(state)
-    }
-
-    /// A game whose pack cannot be read says so. It must never fall
-    /// back to the editor.
-    pub(crate) fn broken_game(error: &str) -> Self {
-        Self {
-            game: true,
-            workspace: Workspace::Model,
-            notice: Some((format!("This game cannot start: {error}"), true)),
-            ..Self::default()
-        }
-    }
-
+    /// Play from Stopped builds a fresh world from the current scene;
+    /// from Paused it resumes the existing one.
     pub(crate) fn play(&mut self) {
         match self.run {
             RunState::Stopped => {
                 self.settle_rename();
-                self.physics = Some(PhysicsWorld::from_scene(&self.scene));
-                self.script_source = {
-                    let mut all = self.scene.script.clone();
-                    for node in self.scene.nodes() {
-                        if !node.script.trim().is_empty() {
-                            all.push('\n');
-                            all.push_str(&node.script);
-                        }
-                    }
-                    all
-                };
-                match ainsoft_script::parse(&self.script_source.clone()) {
-                    Ok(program) => {
-                        self.script_runner = Some(ainsoft_script::Runner::new(&program));
-                        self.script_program = Some(program);
-                        self.script_error = false;
-                        self.script_console = "playing".to_string();
-                    }
-                    Err(error) => {
-                        self.script_runner = None;
-                        self.script_program = None;
-                        self.script_error = true;
-                        self.script_console = locate_script_error(&self.scene, &error);
-                    }
-                }
-                self.said_seen = 0;
+                self.session = Some(Play::start(&self.scene));
+                self.script_error = false;
                 self.run = RunState::Playing;
+                self.show_messages();
             }
             RunState::Paused => self.run = RunState::Playing,
             RunState::Playing => {}
+        }
+    }
+
+    /// Copies what the running game reported into the console.
+    fn show_messages(&mut self) {
+        if let Some(message) = self.session.as_mut().and_then(Play::take_message) {
+            self.script_console = message.text;
+            self.script_error = message.error;
         }
     }
 
@@ -458,144 +379,89 @@ impl EditorState {
 
     /// Drops the world; the editor scene was never touched.
     pub(crate) fn stop(&mut self) {
-        if let Some(world) = self.physics.take() {
-            self.scene.saved_data = world.saved_data;
+        if let Some(play) = self.session.take() {
+            self.scene.saved_data.clone_from(play.saved_data());
         }
-        self.script_runner = None;
-        self.script_program = None;
         self.run = RunState::Stopped;
-        crate::audio::stop();
+        ainsoft_runtime::audio::stop();
     }
 
-    /// Feeds one frame of real time to physics. Only `Playing` adds
+    /// Feeds one frame of real time to the game. Only `Playing` adds
     /// time, so a Pause contributes nothing and Resume has no burst.
     pub(crate) fn advance_physics(&mut self, dt: f32) {
         if self.run != RunState::Playing {
             return;
         }
-        let mut source = self.scene.script.clone();
-        for node in self.scene.nodes() {
-            if !node.script.trim().is_empty() {
-                source.push('\n');
-                source.push_str(&node.script);
-            }
+        if let Some(play) = self.session.as_mut() {
+            play.advance(&self.scene, dt);
         }
-        if source != self.script_source {
-            self.script_source = source;
-            if let Ok(program) = ainsoft_script::parse(&self.script_source) {
-                self.script_runner = Some(ainsoft_script::Runner::new(&program));
-                self.script_program = Some(program);
-                self.script_error = false;
-                self.script_console = "hot reloaded".to_string();
-            }
-        }
-        if let Some(world) = self.physics.as_mut() {
-            let steps = world.advance(dt);
-            let dt = steps as f32 * crate::physics::STEP;
-            world.hud.advance(dt);
-            let collisions = world.take_collisions();
-            if let (Some(runner), Some(program)) =
-                (self.script_runner.as_mut(), &self.script_program)
-            {
-                for name in collisions {
-                    runner.spawn(program, &ainsoft_script::Event::Collide(name));
-                }
-            }
-            let error = match self.script_runner.as_mut() {
-                Some(runner) => runner.tick(dt, world).err(),
-                None => None,
-            };
-            if let Some(error) = error {
-                self.script_error = true;
-                self.script_console = locate_script_error(&self.scene, &error);
-            } else if world.say_count != self.said_seen && !self.script_error {
-                // An error stays on screen until the next Play.
-                if let Some(said) = world.said.last() {
-                    self.script_console = said.clone();
-                }
-            }
-            self.said_seen = world.say_count;
-            if let Some(save) = self.game_save.as_mut() {
-                save.tick(steps as f32 * crate::physics::STEP, &world.saved_data);
-            }
-        }
-        self.report_dropped_handlers();
+        self.show_messages();
+    }
+
+    /// The running game, if Play or Pause is on.
+    pub(crate) fn session(&self) -> Option<&Play> {
+        self.session.as_ref()
     }
 
     pub(crate) fn debug_paused(&self) -> bool {
-        self.script_runner
-            .as_ref()
-            .is_some_and(|runner| runner.is_paused())
+        self.session.as_ref().is_some_and(Play::is_paused)
     }
 
     pub(crate) fn debug_step(&mut self) {
-        if let Some(runner) = self.script_runner.as_mut() {
-            runner.step();
+        if let Some(play) = self.session.as_mut() {
+            play.step();
         }
     }
 
     pub(crate) fn debug_line(&self) -> Option<usize> {
-        self.script_runner
-            .as_ref()
-            .and_then(|runner| runner.paused_line())
+        self.session.as_ref().and_then(Play::paused_line)
     }
 
     pub(crate) fn debug_resume(&mut self) {
-        if let Some(runner) = self.script_runner.as_mut() {
-            runner.resume();
+        if let Some(play) = self.session.as_mut() {
+            play.resume();
         }
     }
 
     pub(crate) fn debug_variables(&self) -> Vec<(String, String)> {
-        self.script_runner
+        self.session
             .as_ref()
-            .map(|runner| runner.variables())
+            .map(Play::variables)
             .unwrap_or_default()
     }
 
-    fn report_dropped_handlers(&mut self) {
-        let dropped = self
-            .script_runner
-            .as_mut()
-            .is_some_and(|runner| runner.take_dropped());
-        if dropped && !self.script_error {
-            self.script_console = "too many handlers running: event skipped".to_string();
-        }
-    }
-
-    /// Starts the script handlers for an event during Play.
-    fn fire(&mut self, event: ainsoft_script::Event) {
+    /// Sends an input event to the game. Ignored unless it is playing.
+    fn send(&mut self, event: impl FnOnce(&mut Play)) {
         if self.run != RunState::Playing {
             return;
         }
-        if let (Some(runner), Some(program)) = (self.script_runner.as_mut(), &self.script_program) {
-            runner.spawn(program, &event);
+        if let Some(play) = self.session.as_mut() {
+            event(play);
         }
-        self.report_dropped_handlers();
+        self.show_messages();
     }
 
     /// A key press during Play runs its `on key <name>:` block.
     pub(crate) fn key_object(&mut self, key: &str) {
-        self.fire(ainsoft_script::Event::Key(key.to_string()));
+        self.send(|play| play.key(key));
     }
 
     /// A tap on a script button during Play runs `on button <id>:`.
     pub(crate) fn press_button(&mut self, id: &str) {
-        self.fire(ainsoft_script::Event::Button(id.to_string()));
+        self.send(|play| play.button(id));
     }
 
     /// A tap on an object during Play runs its `on tap <name>:` block.
     pub(crate) fn tap_object(&mut self, name: &str) {
-        self.fire(ainsoft_script::Event::Tap(name.to_string()));
+        self.send(|play| play.tap(name));
     }
 
     /// Transform the viewport should draw: simulated while a world
     /// exists and has a body for the node, otherwise the editor value.
     pub(crate) fn display_transform(&self, node: &Node) -> Transform {
-        self.physics
+        self.session
             .as_ref()
-            .and_then(|world| world.transform(node.id))
-            .unwrap_or(node.transform)
+            .map_or(node.transform, |play| play.transform(node))
     }
 
     /// Call on every keystroke of a name field. The name is checked once
@@ -1014,28 +880,6 @@ impl EditorState {
     }
 }
 
-/// Play joins the world script and every node script; this turns a
-/// line of that joined text back into the script it came from.
-fn locate_script_error(scene: &Scene, error: &ainsoft_script::ScriptError) -> String {
-    let mut line = error.line;
-    let mut before = scene.script.split('\n').count();
-    if line <= before {
-        return error.to_string();
-    }
-    line -= before;
-    for node in scene.nodes() {
-        if node.script.trim().is_empty() {
-            continue;
-        }
-        before = node.script.split('\n').count();
-        if line <= before {
-            return format!("{} script, line {line}: {}", node.name, error.message);
-        }
-        line -= before;
-    }
-    error.to_string()
-}
-
 /// Writes `scene` beside `path`, flushes it to disk, then renames it over
 /// the old file.
 fn write_scene(scene: &Scene, path: &std::path::Path) -> std::io::Result<()> {
@@ -1051,42 +895,10 @@ fn write_scene(scene: &Scene, path: &std::path::Path) -> std::io::Result<()> {
 /// Draws the whole editor for one egui pass.
 pub(crate) fn show(ctx: &egui::Context, state: &mut EditorState, info: &FrameInfo) {
     theme::apply_once(ctx);
-    // Fit the 1600 x 720 design to the screen, then hold that zoom so
-    // small surface wobbles (system bars, tool switches) never rescale
-    // the layout. Two rules make the lock safe:
-    // - never lock from an invalid first frame (surface not ready yet),
-    //   or the UI stays at native size forever and the viewport gets
-    //   squeezed between the two side panels;
-    // - re-fit when the screen really changes (rotation, split screen):
-    //   more than 12% away from the wanted zoom.
     if state.fit_layout {
-        let [w, h] = info.surface_px;
-        if w > h && h > 0 && info.native_ppp > 0.0 {
-            let target = (w as f32 / DESIGN_W)
-                .min(h as f32 / DESIGN_H)
-                .clamp(0.5, 4.0);
-            let wanted = target / info.native_ppp;
-            // Re-fit only for a real size change (split screen, fold),
-            // not for small wobbles such as system bars.
-            let refit = state.locked_zoom.is_none_or(|locked| {
-                state.zoom_surface != info.surface_px && (wanted / locked - 1.0).abs() > 0.12
-            });
-            if refit {
-                state.locked_zoom = Some(wanted);
-                state.zoom_surface = info.surface_px;
-            }
-        }
-        if let Some(zoom) = state.locked_zoom {
-            if (ctx.zoom_factor() - zoom).abs() > 0.001 {
-                ctx.set_zoom_factor(zoom);
-            }
-        }
-    } else if state.locked_zoom.take().is_some() {
-        ctx.set_zoom_factor(1.0);
-    }
-    if state.game {
-        viewport::show_game(ctx, state);
-        return;
+        state.zoom.fit(ctx, info.surface_px, info.native_ppp);
+    } else {
+        state.zoom.release(ctx);
     }
     // Panel order matters: top/bottom, then sides, then the center.
     let was_home = state.workspace == Workspace::Home;
@@ -1269,7 +1081,7 @@ mod tests {
         state.play();
         assert_eq!(state.run, RunState::Playing);
         for _ in 0..120 {
-            state.advance_physics(crate::physics::STEP);
+            state.advance_physics(ainsoft_runtime::physics::STEP);
         }
         let node = state.scene.node(id).expect("exists").clone();
         let y = state.display_transform(&node).position.y;
@@ -1288,10 +1100,10 @@ mod tests {
         let mut state = EditorState::default();
         state.scene.script = "on start:\n    say first\n".to_string();
         state.play();
-        state.advance_physics(crate::physics::STEP);
+        state.advance_physics(ainsoft_runtime::physics::STEP);
         state.scene.script = "on start:\n    say second\n".to_string();
-        state.advance_physics(crate::physics::STEP);
-        state.advance_physics(crate::physics::STEP);
+        state.advance_physics(ainsoft_runtime::physics::STEP);
+        state.advance_physics(ainsoft_runtime::physics::STEP);
         assert_eq!(state.script_console, "second");
         state.stop();
     }
@@ -1304,7 +1116,7 @@ mod tests {
             "on start:\n    say start\non tap cube:\n    cube jump 5\n".to_string();
         state.play();
         for _ in 0..30 {
-            state.advance_physics(crate::physics::STEP);
+            state.advance_physics(ainsoft_runtime::physics::STEP);
         }
         let y_before = state
             .display_transform(&state.scene.node(id).unwrap().clone())
@@ -1312,7 +1124,7 @@ mod tests {
             .y;
         state.tap_object("Cube");
         for _ in 0..12 {
-            state.advance_physics(crate::physics::STEP);
+            state.advance_physics(ainsoft_runtime::physics::STEP);
         }
         let y_after = state
             .display_transform(&state.scene.node(id).unwrap().clone())
@@ -1325,7 +1137,7 @@ mod tests {
         // Scene itself untouched, and taps do nothing while stopped.
         state.stop();
         state.tap_object("Cube");
-        assert!(state.script_runner.is_none());
+        assert!(state.session.is_none());
     }
 
     #[test]
@@ -1334,11 +1146,11 @@ mod tests {
         state.scene.script = "on key space:\n    say key\non collide cube:\n    say hit\n".into();
         state.play();
         state.key_object("space");
-        state.advance_physics(crate::physics::STEP);
+        state.advance_physics(ainsoft_runtime::physics::STEP);
         assert_eq!(state.script_console, "key");
         // The cube falls onto the ground (no event) and nothing else.
         for _ in 0..120 {
-            state.advance_physics(crate::physics::STEP);
+            state.advance_physics(ainsoft_runtime::physics::STEP);
         }
         assert_eq!(state.script_console, "key");
         state.stop();
@@ -1349,7 +1161,7 @@ mod tests {
         state.scene.node_mut(id).expect("box").physics = falling.physics;
         state.play();
         for _ in 0..180 {
-            state.advance_physics(crate::physics::STEP);
+            state.advance_physics(ainsoft_runtime::physics::STEP);
         }
         assert_eq!(state.script_console, "hit");
     }
@@ -1358,7 +1170,7 @@ mod tests {
     fn pause_adds_no_time_and_resume_continues() {
         let (mut state, id) = state_with_cube_at_y3();
         state.play();
-        state.advance_physics(crate::physics::STEP * 3.0);
+        state.advance_physics(ainsoft_runtime::physics::STEP * 3.0);
         let y_at = |state: &EditorState| {
             let node = state.scene.node(id).expect("exists").clone();
             state.display_transform(&node).position.y
@@ -1368,52 +1180,8 @@ mod tests {
         state.advance_physics(10.0);
         assert_eq!(y_at(&state), paused_y);
         state.toggle_pause();
-        state.advance_physics(crate::physics::STEP * 2.0);
+        state.advance_physics(ainsoft_runtime::physics::STEP * 2.0);
         assert!(y_at(&state) < paused_y);
-    }
-
-    #[test]
-    fn runtime_loads_pack_and_plays() {
-        let bytes = ainsoft_core::pack::pack(&Scene::starter()).expect("pack");
-        let state = EditorState::from_pack(&bytes, None).expect("runtime");
-        assert_eq!(state.run, RunState::Playing);
-        assert!(state.game && state.fullscreen);
-        assert!(EditorState::from_pack(b"nope", None).is_err());
-    }
-
-    #[test]
-    fn exported_game_has_no_editor_ui() {
-        let bytes = ainsoft_core::pack::pack(&Scene::starter()).expect("pack");
-        for mut state in [
-            EditorState::from_pack(&bytes, None).expect("runtime"),
-            EditorState::broken_game("damaged"),
-        ] {
-            let ctx = egui::Context::default();
-            let info = FrameInfo {
-                fps: 60.0,
-                frame_ms: 16.0,
-                backend_name: "test",
-                adapter_name: "test",
-                surface_px: [1600, 720],
-                native_ppp: 1.0,
-            };
-            for _ in 0..3 {
-                let input = egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(1600.0, 720.0),
-                    )),
-                    ..Default::default()
-                };
-                let mut out = ctx.run_pass(input, |ctx| show(ctx, &mut state, &info));
-                out.textures_delta.clear();
-            }
-            // No toolbar or panel: the game owns the whole screen,
-            // and nothing on it can take a tap away from the game.
-            assert_eq!(state.viewport_rect.width(), 1600.0);
-            assert_eq!(state.viewport_rect.height(), 720.0);
-            assert!(state.ui_rects.is_empty());
-        }
     }
 
     #[test]
@@ -1469,7 +1237,7 @@ mod regression_tests {
 
     fn step(state: &mut EditorState, frames: u32) {
         for _ in 0..frames {
-            state.advance_physics(crate::physics::STEP);
+            state.advance_physics(ainsoft_runtime::physics::STEP);
         }
     }
 
@@ -1489,41 +1257,6 @@ mod regression_tests {
         };
         let mut out = ctx.run_pass(egui::RawInput::default(), |ctx| show(ctx, state, &info));
         out.textures_delta.clear();
-    }
-
-    #[test]
-    fn exported_game_progress_survives_a_restart() {
-        let dir = std::env::temp_dir().join(format!("ainsoft-save-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("dir");
-        let _ = std::fs::remove_file(dir.join("save.json"));
-        let bytes = ainsoft_core::pack::pack(&ainsoft_core::Scene::starter()).expect("pack");
-        let launch = || EditorState::from_pack(&bytes, Some(dir.clone())).expect("game");
-        let saved = |state: &EditorState| {
-            let world = state.physics.as_ref().expect("playing");
-            world.saved_data.get("coins").cloned()
-        };
-        let set = |state: &mut EditorState, value: &str| {
-            let world = state.physics.as_mut().expect("playing");
-            world.saved_data.insert("coins".into(), value.into());
-        };
-
-        let mut game = launch();
-        set(&mut game, "1");
-        step(&mut game, 1);
-        assert_eq!(saved(&launch()).as_deref(), Some("1"));
-
-        // A change inside the write gap is flushed when backgrounded.
-        set(&mut game, "2");
-        step(&mut game, 1);
-        assert_eq!(saved(&launch()).as_deref(), Some("1"));
-        assert!(game.autosave());
-        assert_eq!(saved(&launch()).as_deref(), Some("2"));
-
-        std::fs::write(dir.join("save.json"), "not json").expect("write");
-        assert_eq!(saved(&launch()), None);
-        let kept = std::fs::read_to_string(dir.join("save.damaged")).expect("kept");
-        assert_eq!(kept, "not json");
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

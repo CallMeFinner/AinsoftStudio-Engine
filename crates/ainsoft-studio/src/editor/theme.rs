@@ -2,22 +2,21 @@
 
 use egui::{vec2, Color32, CornerRadius, Stroke};
 
+/// Shared with the game HUD.
+pub(crate) use ainsoft_runtime::draw::{ACCENT, LINE_2, PANEL_2, TEXT_SOFT};
+
 pub(crate) const BG: Color32 = Color32::from_rgb(0x06, 0x0a, 0x13);
 pub(crate) const TOP_BAR: Color32 = Color32::from_rgb(0x09, 0x0e, 0x1a);
 pub(crate) const STATUS_BAR: Color32 = Color32::from_rgb(0x07, 0x0c, 0x15);
 pub(crate) const PANEL: Color32 = Color32::from_rgb(0x0b, 0x11, 0x1e);
-pub(crate) const PANEL_2: Color32 = Color32::from_rgb(0x0f, 0x17, 0x28);
 pub(crate) const BAR_BG: Color32 = Color32::from_rgb(0x08, 0x0d, 0x18);
 pub(crate) const FIELD_BG: Color32 = Color32::from_rgb(0x08, 0x0d, 0x17);
 pub(crate) const LINE: Color32 = Color32::from_rgb(0x1b, 0x27, 0x42);
-pub(crate) const LINE_2: Color32 = Color32::from_rgb(0x26, 0x36, 0x5a);
 pub(crate) const TRACK: Color32 = Color32::from_rgb(0x1e, 0x2a, 0x45);
 
 pub(crate) const TEXT: Color32 = Color32::from_rgb(0xe8, 0xee, 0xfc);
-pub(crate) const TEXT_SOFT: Color32 = Color32::from_rgb(0xc8, 0xd4, 0xf2);
 pub(crate) const MUTED: Color32 = Color32::from_rgb(0x8f, 0xa0, 0xc4);
 
-pub(crate) const ACCENT: Color32 = Color32::from_rgb(0x2f, 0x7b, 0xff);
 pub(crate) const ACCENT_EDGE: Color32 = Color32::from_rgb(0x2f, 0x6f, 0xe0);
 pub(crate) const ACTIVE_BG: Color32 = Color32::from_rgb(0x17, 0x31, 0x5e);
 pub(crate) const CRUMB_BG: Color32 = Color32::from_rgb(0x10, 0x20, 0x3f);

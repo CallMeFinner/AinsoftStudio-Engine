@@ -1,5 +1,6 @@
 //! UI workspace: game HUD canvas editor.
 
+use ainsoft_runtime::draw::draw_element;
 use egui::{vec2, Align2, Color32, FontId, RichText, ScrollArea, Stroke};
 
 use super::widgets;
@@ -306,91 +307,6 @@ fn details(ui: &mut egui::Ui, st: &mut EditorState, sel: &mut usize) {
             *sel = sel.saturating_sub(1);
         }
         _ => {}
-    }
-}
-
-/// Draws one HUD element and returns its bounds. The canvas and Play mode
-/// both use this, so what is edited is what the player sees.
-/// `k` is pixels per unit of the 1604x720 design screen, times the scale.
-pub(crate) fn draw_element(
-    p: &egui::Painter,
-    kind: &str,
-    text: &str,
-    pos: egui::Pos2,
-    k: f32,
-    alpha: f32,
-) -> egui::Rect {
-    let fade = |c: Color32| c.gamma_multiply(alpha);
-    let font = |size: f32| FontId::proportional((size * k).max(1.0));
-    let edge = Stroke::new((1.5 * k).max(1.0), fade(theme::LINE_2));
-    let boxed = |r: egui::Rect, round: f32| {
-        p.rect_filled(r, round * k, fade(theme::PANEL_2));
-        p.rect_stroke(r, round * k, edge, egui::StrokeKind::Inside);
-    };
-    let label = |at: egui::Pos2, align: Align2, size: f32| {
-        p.text(at, align, text, font(size), fade(theme::TEXT_SOFT))
-    };
-    let corner = |w: f32, h: f32| egui::Rect::from_min_size(pos, vec2(w, h) * k);
-    match kind {
-        "Joystick" => {
-            p.circle_filled(pos, 52.0 * k, fade(theme::PANEL_2.gamma_multiply(0.7)));
-            p.circle_stroke(pos, 52.0 * k, Stroke::new(2.0 * k, fade(theme::TEXT_SOFT)));
-            p.circle_filled(pos, 22.0 * k, fade(theme::TEXT_SOFT));
-            egui::Rect::from_center_size(pos, vec2(104.0, 104.0) * k)
-        }
-        "Crosshair" => {
-            for d in [
-                vec2(18.0, 0.0),
-                vec2(-18.0, 0.0),
-                vec2(0.0, 18.0),
-                vec2(0.0, -18.0),
-            ] {
-                p.line_segment(
-                    [pos + d * 0.4 * k, pos + d * k],
-                    Stroke::new(2.0 * k, fade(theme::TEXT_SOFT)),
-                );
-            }
-            egui::Rect::from_center_size(pos, vec2(36.0, 36.0) * k)
-        }
-        k2 if k2.contains("Button") => {
-            let r = egui::Rect::from_center_size(pos, vec2(120.0, 52.0) * k);
-            boxed(r, 26.0);
-            label(pos, Align2::CENTER_CENTER, 17.0);
-            r
-        }
-        "Health Bar" | "Mana Bar" | "Slider" => {
-            let fill = match kind {
-                "Health Bar" => Color32::from_rgb(214, 62, 80),
-                "Mana Bar" => Color32::from_rgb(58, 120, 220),
-                _ => theme::ACCENT,
-            };
-            let r = corner(220.0, 24.0);
-            p.rect_filled(r, 12.0 * k, fade(fill));
-            label(r.center(), Align2::CENTER_CENTER, 14.0);
-            r
-        }
-        "Minimap" => {
-            let r = corner(146.0, 110.0);
-            boxed(r, 12.0);
-            p.circle_filled(r.center(), 5.0 * k, fade(theme::ACCENT));
-            r
-        }
-        "Panel" => {
-            let r = corner(260.0, 120.0);
-            boxed(r, 12.0);
-            label(pos + vec2(14.0, 12.0) * k, Align2::LEFT_TOP, 16.0);
-            r
-        }
-        "Checkbox" => {
-            p.rect_stroke(
-                corner(24.0, 24.0),
-                6.0 * k,
-                Stroke::new(2.0 * k, fade(theme::ACCENT)),
-                egui::StrokeKind::Inside,
-            );
-            label(pos + vec2(34.0, 0.0) * k, Align2::LEFT_TOP, 18.0).union(corner(24.0, 24.0))
-        }
-        _ => label(pos, Align2::LEFT_TOP, 24.0),
     }
 }
 

@@ -45,6 +45,9 @@ wrapper in the repo yet), plus the NDK and cargo-ndk above.
 cargo ndk -t arm64-v8a -t armeabi-v7a \
   -o android/app/src/main/jniLibs \
   build -p ainsoft-studio
+cargo ndk -t arm64-v8a -t armeabi-v7a \
+  -o android/player/src/main/jniLibs \
+  build -p ainsoft-player
 
 # 2. Package the APK. -Pabi selects universal (default),
 #    arm64, or armv7.
@@ -52,7 +55,16 @@ cd android
 gradle assembleDebug -Pabi=arm64 --no-daemon
 ```
 
-The APK lands in `android/app/build/outputs/apk/debug/`. The
-Gradle project under `android/` is a packaging shell only: it
-bundles the manifest + `libainsoft_studio.so` and contains no
-Java/Kotlin app code.
+The editor APK lands in `android/app/build/outputs/apk/debug/`. It
+builds the `:player` module first and carries its APK as
+`assets/player.apk`, so both libraries must be built in step 1 with
+the same ABIs. The Gradle project under `android/` is a packaging
+shell; the only Java is the editor's two file pickers.
+
+## Desktop player (development only)
+
+```sh
+cargo run -p ainsoft-player -- path/to/game.pack
+```
+
+To export on desktop, set `AINSOFT_TEMPLATE_APK` to a player APK.

@@ -44,9 +44,7 @@ fn run(
     options.validate()?;
     export::compile(scene)?;
     step(1, "Reading the game template");
-    let template = template_path()?;
-    let template = std::fs::read(&template)
-        .map_err(|e| format!("Cannot read template {}: {e}", template.display()))?;
+    let template = template()?;
     step(2, "Loading your signing key");
     let (key, cert) = identity(&data_dir.join("export"))?;
     step(2, "Packaging and signing");
@@ -92,19 +90,25 @@ fn base_apk_from_maps(maps: &str) -> Option<PathBuf> {
     })
 }
 
+fn read_apk(path: &Path) -> Result<Vec<u8>, String> {
+    std::fs::read(path).map_err(|e| format!("Cannot read {}: {e}", path.display()))
+}
+
+/// The player APK bundled inside the installed editor.
 #[cfg(target_os = "android")]
-fn template_path() -> Result<PathBuf, String> {
-    std::fs::read_to_string("/proc/self/maps")
+fn template() -> Result<Vec<u8>, String> {
+    let editor = std::fs::read_to_string("/proc/self/maps")
         .ok()
         .and_then(|maps| base_apk_from_maps(&maps))
-        .ok_or_else(|| "Cannot find the installed editor APK".to_string())
+        .ok_or_else(|| "Cannot find the installed editor APK".to_string())?;
+    export::bundled_player(&read_apk(&editor)?)
 }
 
 #[cfg(not(target_os = "android"))]
-fn template_path() -> Result<PathBuf, String> {
-    std::env::var_os("AINSOFT_TEMPLATE_APK")
-        .map(PathBuf::from)
-        .ok_or_else(|| "On desktop, set AINSOFT_TEMPLATE_APK to an editor APK".to_string())
+fn template() -> Result<Vec<u8>, String> {
+    let player = std::env::var_os("AINSOFT_TEMPLATE_APK")
+        .ok_or_else(|| "On desktop, set AINSOFT_TEMPLATE_APK to a player APK".to_string())?;
+    read_apk(Path::new(&player))
 }
 
 #[cfg(target_os = "android")]

@@ -3,20 +3,10 @@
 use super::{EditorState, Tool};
 use ainsoft_core::glam::{Mat3, Vec3};
 use ainsoft_core::{NodeId, NodeKind, Transform};
+use ainsoft_runtime::view::base_half;
 
 pub(crate) const GRID_STEP: f32 = 0.5;
 pub(crate) const ANGLE_STEP: f32 = std::f32::consts::PI / 12.0;
-
-/// Half size of each shape at scale 1.
-pub(crate) fn base_half(kind: NodeKind) -> Vec3 {
-    match kind {
-        NodeKind::Cylinder | NodeKind::Cone => Vec3::new(0.4, 0.5, 0.4),
-        NodeKind::Plane => Vec3::new(0.5, 0.02, 0.5),
-        NodeKind::Capsule => Vec3::new(0.35, 0.65, 0.35),
-        NodeKind::Torus => Vec3::new(0.48, 0.16, 0.48),
-        _ => Vec3::splat(0.5),
-    }
-}
 
 /// World-axis box around a node (slightly generous for round shapes).
 pub(super) fn bounds(kind: NodeKind, t: Transform) -> (Vec3, Vec3) {

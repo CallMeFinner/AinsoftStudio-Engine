@@ -10,17 +10,17 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use ainsoft_renderer::camera::OrbitCamera;
-use ainsoft_renderer::scene_renderer::{GizmoMode, ObjectKind, SceneObject};
+use ainsoft_renderer::scene_renderer::GizmoMode;
 use ainsoft_renderer::FpsCounter;
+use ainsoft_runtime::gpu::Gpu;
+use ainsoft_runtime::view::{key_name, scene_objects};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent};
 use winit::event_loop::ActiveEventLoop;
-use winit::keyboard::{Key, NamedKey};
 use winit::window::{Window, WindowId};
 
 use crate::checker::{self, CheckerInfo};
 use crate::editor::{self, EditorState, FrameInfo};
-use crate::gpu::{Gpu, CLEAR_COLOR};
 
 pub(crate) struct App {
     window: Option<Arc<Window>>,
@@ -54,25 +54,11 @@ impl Default for App {
 impl App {
     /// `data_dir` is the app's writable folder; worlds are stored in it.
     pub(crate) fn new(data_dir: Option<PathBuf>) -> Self {
-        Self::with_pack(data_dir, None)
-    }
-
-    pub(crate) fn with_pack(data_dir: Option<PathBuf>, pack: Option<Vec<u8>>) -> Self {
-        // Exported game: boot straight into Play, no editor storage.
-        if let Some(bytes) = &pack {
-            let game = EditorState::from_pack(bytes, data_dir)
-                .unwrap_or_else(|error| EditorState::broken_game(&error));
-            return Self::build(game);
-        }
         let mut editor = EditorState::default();
         match data_dir {
             Some(dir) => editor.open_storage(dir),
             None => log::warn!("no writable folder; nothing can be saved"),
         }
-        Self::build(editor)
-    }
-
-    fn build(editor: EditorState) -> Self {
         Self {
             window: None,
             gpu: None,
@@ -127,33 +113,9 @@ impl App {
         self.fps.tick(frame_dt);
         self.last_frame = now;
 
-        let window_size = window.inner_size();
-        if window_size.width > 0
-            && window_size.height > 0
-            && (window_size.width != gpu.config.width || window_size.height != gpu.config.height)
-        {
-            gpu.resize(window_size.width, window_size.height);
-        }
-
-        let frame = match gpu.surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(frame)
-            | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
-            wgpu::CurrentSurfaceTexture::Outdated => {
-                let size = window.inner_size();
-                gpu.resize(size.width, size.height);
-                return;
-            }
-            wgpu::CurrentSurfaceTexture::Lost => {
-                gpu.recreate_surface(window);
-                return;
-            }
-            // Timeout/Occluded/Validation: skip this frame,
-            // the loop will ask for another redraw.
-            _ => return,
+        let Some(frame) = gpu.next_frame(&window) else {
+            return;
         };
-        let view = frame
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor::default());
 
         // Transparent diagnostics text, bottom-right (Step 6).
         let raw_input = egui_state.take_egui_input(&window);
@@ -193,7 +155,7 @@ impl App {
                 editor.view_proj = self.camera.view_projection(size.x / size.y);
             }
             editor::show(ctx, editor, &frame_info);
-            if editor.show_diagnostics && !editor.game {
+            if editor.show_diagnostics {
                 checker::show(ctx, &info);
             }
         });
@@ -215,59 +177,14 @@ impl App {
             self.editor.save();
         }
         let srgb_surface = gpu.config.format.is_srgb();
-        // Dynamic objects: every visible non-ground node is a
-        // renderer object; shape from its stored kind, not its name.
-        let mut objects = Vec::new();
-        let mut ids = Vec::new();
-        for node in self.editor.scene.nodes() {
-            if !node.visible
-                || matches!(
-                    node.kind,
-                    ainsoft_core::NodeKind::Ground | ainsoft_core::NodeKind::Group
-                )
-            {
-                continue;
-            }
-            let kind = match node.kind {
-                ainsoft_core::NodeKind::Sphere => ObjectKind::Sphere,
-                ainsoft_core::NodeKind::Cylinder => ObjectKind::Cylinder,
-                ainsoft_core::NodeKind::Plane => ObjectKind::Plane,
-                ainsoft_core::NodeKind::Cone => ObjectKind::Cone,
-                ainsoft_core::NodeKind::Capsule => ObjectKind::Capsule,
-                ainsoft_core::NodeKind::Torus => ObjectKind::Torus,
-                _ => ObjectKind::Cube,
-            };
-            let half = editor::base_half(node.kind);
-            let transform = self.editor.display_transform(node);
-            objects.push(SceneObject {
-                kind,
-                center: transform.position,
-                half,
-                rotation: transform.rotation,
-                scale: transform.scale,
-                tint: tint(node.material.base_color, 1.0, srgb_surface),
-                surface: [
-                    1.0 - node.material.roughness,
-                    node.material.metallic,
-                    node.material.emission,
-                ],
-            });
-            ids.push(node.id);
-        }
-        // A game shows no selection outline or gizmo.
-        let game = self.editor.game;
+        let (objects, ids) = scene_objects(&self.editor.scene, self.editor.session(), srgb_surface);
         let selected_index = self
             .editor
             .selected
-            .filter(|_| !game)
             .and_then(|id| ids.iter().position(|n| *n == id));
         gpu.scene.set_objects(objects);
         gpu.scene.select_index(selected_index);
-        let group = if game {
-            Vec::new()
-        } else {
-            self.editor.targets()
-        };
+        let group = self.editor.targets();
         gpu.scene.set_group(
             ids.iter()
                 .enumerate()
@@ -277,10 +194,9 @@ impl App {
         );
         // Select only selects: no arrows to show or grab.
         gpu.scene.set_gizmo_visible(
-            !game && self.editor.tool != editor::Tool::Select && !self.editor.primary_locked(),
+            self.editor.tool != editor::Tool::Select && !self.editor.primary_locked(),
         );
-        gpu.scene
-            .set_pivot(self.editor.group_pivot().filter(|_| !game));
+        gpu.scene.set_pivot(self.editor.group_pivot());
         gpu.scene.set_gizmo_mode(match self.editor.tool {
             editor::Tool::Rotate => GizmoMode::Rotate,
             editor::Tool::Scale => GizmoMode::Scale,
@@ -298,127 +214,16 @@ impl App {
         );
         egui_state.handle_platform_output(&window, full_output.platform_output);
 
-        let paint_jobs = self
-            .egui_ctx
-            .tessellate(full_output.shapes, full_output.pixels_per_point);
-        let screen = egui_wgpu::ScreenDescriptor {
-            size_in_pixels: [gpu.config.width, gpu.config.height],
-            pixels_per_point: full_output.pixels_per_point,
-        };
-
-        for (id, deltas) in &full_output.textures_delta.set {
-            for delta in deltas {
-                gpu.egui_renderer
-                    .update_texture(&gpu.device, &gpu.queue, *id, delta);
-            }
-        }
-
-        let mut encoder = gpu
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("ainsoft frame"),
-            });
-        let user_buffers = gpu.egui_renderer.update_buffers(
-            &gpu.device,
-            &gpu.queue,
-            &mut encoder,
-            &paint_jobs,
-            &screen,
+        gpu.draw(
+            frame,
+            &self.egui_ctx,
+            full_output.shapes,
+            full_output.textures_delta,
+            full_output.pixels_per_point,
+            self.viewport_px,
+            &self.camera,
         );
-        {
-            let mut pass = encoder
-                .begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("ainsoft clear + overlay"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &view,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(CLEAR_COLOR),
-                            store: wgpu::StoreOp::Store,
-                        },
-                        depth_slice: None,
-                    })],
-                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                        view: &gpu.depth_view,
-                        // Depth is never read after this pass, so
-                        // discard it: tile-based mobile GPUs then skip
-                        // writing it back to memory.
-                        depth_ops: Some(wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(1.0),
-                            store: wgpu::StoreOp::Discard,
-                        }),
-                        stencil_ops: None,
-                    }),
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                })
-                .forget_lifetime();
-            // Step 4: cube under the orbit camera, full-screen
-            // viewport; egui overlay draws after it.
-            let (vx, vy, vw, vh) = self.viewport_px;
-            let (sw, sh) = (gpu.config.width as f32, gpu.config.height as f32);
-            let vx = vx.clamp(0.0, (sw - 1.0).max(0.0));
-            let vy = vy.clamp(0.0, (sh - 1.0).max(0.0));
-            let vw = vw.clamp(1.0, (sw - vx).max(1.0));
-            let vh = vh.clamp(1.0, (sh - vy).max(1.0));
-            pass.set_viewport(vx, vy, vw, vh, 0.0, 1.0);
-            pass.set_scissor_rect(vx.max(0.0) as u32, vy.max(0.0) as u32, vw as u32, vh as u32);
-            gpu.scene.update(&gpu.queue, &self.camera, vw / vh);
-            gpu.scene.draw(&mut pass);
-            // egui draws full-screen again.
-            pass.set_viewport(
-                0.0,
-                0.0,
-                gpu.config.width as f32,
-                gpu.config.height as f32,
-                0.0,
-                1.0,
-            );
-            pass.set_scissor_rect(0, 0, gpu.config.width, gpu.config.height);
-            gpu.egui_renderer.render(&mut pass, &paint_jobs, &screen);
-        }
-        gpu.queue.submit(
-            user_buffers
-                .into_iter()
-                .chain(std::iter::once(encoder.finish())),
-        );
-        gpu.queue.present(frame);
-
-        for id in &full_output.textures_delta.free {
-            gpu.egui_renderer.free_texture(id);
-        }
     }
-}
-
-/// The script name of a key: `a`, `1`, `space`, `up`, `enter`, ...
-fn key_name(key: &Key) -> Option<String> {
-    match key {
-        Key::Character(text) => Some(text.to_lowercase()),
-        Key::Named(NamedKey::Space) => Some("space".into()),
-        Key::Named(NamedKey::Enter) => Some("enter".into()),
-        Key::Named(NamedKey::ArrowUp) => Some("up".into()),
-        Key::Named(NamedKey::ArrowDown) => Some("down".into()),
-        Key::Named(NamedKey::ArrowLeft) => Some("left".into()),
-        Key::Named(NamedKey::ArrowRight) => Some("right".into()),
-        _ => None,
-    }
-}
-
-/// Vertex color for a linear material color. An sRGB surface encodes on
-/// write; any other surface needs the value encoded here, or the object
-/// comes out much darker than its Inspector swatch.
-fn tint(base: [f32; 4], shine: f32, srgb_surface: bool) -> [f32; 3] {
-    [base[0], base[1], base[2]].map(|channel| {
-        let linear = (channel * shine).clamp(0.0, 1.0);
-        if srgb_surface {
-            linear
-        } else if linear <= 0.003_130_8 {
-            linear * 12.92
-        } else {
-            1.055 * linear.powf(1.0 / 2.4) - 0.055
-        }
-    })
 }
 
 impl ApplicationHandler for App {
@@ -458,7 +263,7 @@ impl ApplicationHandler for App {
     }
 
     fn suspended(&mut self, _event_loop: &ActiveEventLoop) {
-        crate::audio::stop();
+        ainsoft_runtime::audio::stop();
         // A backgrounded app can be killed at any time.
         self.editor.autosave();
         // Android is taking the window; drop the GPU surface so the

@@ -1,0 +1,23 @@
+[package]
+name = "ainsoft-runtime"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+description = "Game runtime shared by the editor's Play mode and the exported player"
+
+[dependencies]
+ainsoft-core.workspace = true
+ainsoft-renderer.workspace = true
+ainsoft-script.workspace = true
+wgpu.workspace = true
+winit.workspace = true
+egui.workspace = true
+egui-wgpu.workspace = true
+pollster.workspace = true
+log.workspace = true
+raw-window-handle.workspace = true
+rapier3d.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+ndk = { version = "0.9", features = ["audio", "api-level-28"] }

@@ -92,13 +92,6 @@ impl EditorState {
 
     /// Saves only if something changed. True when nothing is left unsaved.
     pub(crate) fn autosave(&mut self) -> bool {
-        // A game has no world file; only its progress is kept.
-        if self.game {
-            return match (self.game_save.as_mut(), self.physics.as_ref()) {
-                (Some(save), Some(world)) => save.flush(&world.saved_data),
-                _ => true,
-            };
-        }
         self.scene == self.saved_scene || self.save()
     }
 

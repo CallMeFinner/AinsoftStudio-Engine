@@ -67,6 +67,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "ainsoft-player"
+version = "0.1.0"
+dependencies = [
+ "ainsoft-core",
+ "ainsoft-renderer",
+ "ainsoft-runtime",
+ "egui",
+ "egui-winit",
+ "log",
+ "serde_json",
+ "winit",
+]
+
+[[package]]
 name = "ainsoft-renderer"
 version = "0.1.0"
 dependencies = [
@@ -74,6 +88,24 @@ dependencies = [
  "glam 0.34.3",
  "serde",
  "wgpu",
+]
+
+[[package]]
+name = "ainsoft-runtime"
+version = "0.1.0"
+dependencies = [
+ "ainsoft-core",
+ "ainsoft-renderer",
+ "ainsoft-script",
+ "egui",
+ "egui-wgpu",
+ "log",
+ "ndk",
+ "pollster",
+ "rapier3d",
+ "raw-window-handle",
+ "wgpu",
+ "winit",
 ]
 
 [[package]]
@@ -90,6 +122,7 @@ version = "0.1.0"
 dependencies = [
  "ainsoft-core",
  "ainsoft-renderer",
+ "ainsoft-runtime",
  "ainsoft-script",
  "argon2",
  "chacha20poly1305",
@@ -99,11 +132,8 @@ dependencies = [
  "flate2",
  "jni",
  "log",
- "ndk",
  "pollster",
  "rand",
- "rapier3d",
- "raw-window-handle",
  "rcgen",
  "rsa",
  "serde_json",

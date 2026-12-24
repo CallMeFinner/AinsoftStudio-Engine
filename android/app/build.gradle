@@ -75,6 +75,17 @@ tasks.register("generateLauncherIcon") {
     }
 }
 
+// Export builds games from the player APK, so the editor carries it as
+// assets/player.apk. -Pabi applies to both modules, so the ABIs match.
+def playerAssets = layout.buildDirectory.dir("generated/playerAssets")
+tasks.register("bundlePlayer", Copy) {
+    dependsOn ":player:assembleDebug"
+    from project(":player").layout.buildDirectory.file("outputs/apk/debug/player-debug.apk")
+    into playerAssets
+    rename { "player.apk" }
+}
+android.sourceSets.main.assets.srcDir playerAssets.get().asFile
+
 tasks.named("preBuild") {
-    dependsOn "generateLauncherIcon"
+    dependsOn "generateLauncherIcon", "bundlePlayer"
 }
