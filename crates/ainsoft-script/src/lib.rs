@@ -275,6 +275,29 @@ pub trait ScriptHost {
     fn grounded(&self, name: &str) -> bool {
         self.position(name).is_some_and(|p| p.y <= 0.6)
     }
+    /// Nearest object center within 1m of the ray, or empty text.
+    fn raycast(&self, origin: glam::Vec3, dir: glam::Vec3, max: f32) -> String {
+        let dir = dir.normalize_or_zero();
+        if dir == glam::Vec3::ZERO {
+            return String::new();
+        }
+        let mut best: Option<(f32, String)> = None;
+        for name in self.object_names() {
+            let Some(pos) = self.position(&name) else {
+                continue;
+            };
+            let to = pos - origin;
+            let along = to.dot(dir);
+            if !(0.0..=max).contains(&along) {
+                continue;
+            }
+            if (to - dir * along).length() <= 1.0 && best.as_ref().is_none_or(|(at, _)| along < *at)
+            {
+                best = Some((along, name));
+            }
+        }
+        best.map(|(_, name)| name).unwrap_or_default()
+    }
 }
 
 /// Unused `let`/`lock` names, as editor warnings.
