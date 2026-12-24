@@ -277,6 +277,30 @@ pub trait ScriptHost {
     }
 }
 
+/// Unused `let`/`lock` names, as editor warnings.
+pub fn warnings(source: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for (number, line) in source.lines().enumerate() {
+        let text = line.trim();
+        let rest = text
+            .strip_prefix("let ")
+            .or_else(|| text.strip_prefix("lock "));
+        let Some(rest) = rest else { continue };
+        let Some((name, _)) = rest.split_once('=') else {
+            continue;
+        };
+        let name = name.split(':').next().unwrap_or("").trim();
+        let used = source
+            .lines()
+            .enumerate()
+            .any(|(at, other)| at != number && other.contains(name));
+        if !name.is_empty() && !used {
+            out.push(format!("line {}: '{name}' is never used", number + 1));
+        }
+    }
+    out
+}
+
 /// Runs one block to the end with instant waits (preview/tests).
 pub fn run_block(
     program: &Program,
