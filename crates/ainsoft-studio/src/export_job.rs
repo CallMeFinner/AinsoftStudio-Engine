@@ -8,6 +8,8 @@ use ainsoft_core::Scene;
 
 use crate::export::{self, Options};
 
+mod verify;
+
 pub(crate) enum Update {
     Step(usize, &'static str),
     Done { location: String, bytes: usize },
@@ -49,6 +51,7 @@ fn run(
     step(2, "Packaging and signing");
     let apk = export::build_apk(scene, &template, options, &key, &cert)?;
     step(4, "Verifying");
+    verify::check_signature(&apk)?;
     export::verify_apk(&apk)?;
     step(4, "Saving");
     let location = save(data_dir, &options.file_name(), &apk)?;
