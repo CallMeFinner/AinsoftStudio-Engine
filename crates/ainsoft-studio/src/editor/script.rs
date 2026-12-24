@@ -491,11 +491,15 @@ fn blocks_view(ui: &mut egui::Ui, st: &mut EditorState, height: f32) {
                     Block::Action(_) => ("ACTION", Color32::from_rgb(80, 170, 255)),
                     Block::Code(_) => ("CODE", theme::MUTED),
                 };
+                let paused = st.debug_line() == Some(placed.line);
                 ui.horizontal(|ui| {
                     ui.add_space(placed.depth as f32 * 28.0);
                     egui::Frame::new()
                         .fill(theme::PANEL_2)
-                        .stroke(egui::Stroke::new(1.0, theme::LINE))
+                        .stroke(egui::Stroke::new(
+                            if paused { 2.0 } else { 1.0 },
+                            if paused { theme::ACCENT } else { theme::LINE },
+                        ))
                         .corner_radius(10.0)
                         .inner_margin(10.0)
                         .show(ui, |ui| {
