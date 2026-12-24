@@ -22,6 +22,7 @@ mod export_job;
 mod frame_rate;
 mod gpu;
 mod hud;
+pub mod icon;
 mod physics;
 
 use winit::event_loop::{ControlFlow, EventLoop};

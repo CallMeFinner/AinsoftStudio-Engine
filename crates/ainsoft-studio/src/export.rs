@@ -34,6 +34,8 @@ pub struct Options {
     pub version_name: String,
     pub version_code: u32,
     pub orientation: Orientation,
+    /// `None` keeps the editor's icon.
+    pub icon: Option<crate::icon::Icon>,
 }
 
 impl Options {
@@ -100,7 +102,7 @@ pub fn compile(scene: &Scene) -> Result<Vec<u8>, String> {
     ainsoft_core::pack::pack(scene)
 }
 
-fn crc32(data: &[u8]) -> u32 {
+pub(crate) fn crc32(data: &[u8]) -> u32 {
     let mut crc = 0xffff_ffffu32;
     for &byte in data {
         crc ^= u32::from(byte);
@@ -532,6 +534,10 @@ fn game_manifest(axml: &[u8], options: &Options) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+fn is_launcher_icon(name: &[u8]) -> bool {
+    name.starts_with(b"res/drawable") && name.ends_with(b"/ic_launcher_foreground.png")
+}
+
 /// Full export: check + compile + package + manifest + align + sign.
 pub fn build_apk(
     scene: &ainsoft_core::Scene,
@@ -542,6 +548,8 @@ pub fn build_apk(
 ) -> Result<Vec<u8>, String> {
     options.validate()?;
     let pack = compile(scene)?;
+    let icon = options.icon.map(|icon| icon.png()).transpose()?;
+    let mut icon_replaced = false;
     let mut entries: Vec<Entry> = Vec::new();
     for entry in read_entries(template)? {
         if entry.name == b"assets/game.pack" || entry.name.starts_with(b"META-INF/") {
@@ -566,9 +574,21 @@ pub fn build_apk(
                 size: manifest.len() as u32,
                 compressed: manifest,
             });
+        } else if let Some(png) = icon.as_ref().filter(|_| is_launcher_icon(&entry.name)) {
+            icon_replaced = true;
+            entries.push(Entry {
+                name: entry.name,
+                method: 0,
+                crc: crc32(png),
+                size: png.len() as u32,
+                compressed: png.clone(),
+            });
         } else {
             entries.push(entry);
         }
+    }
+    if icon.is_some() && !icon_replaced {
+        return Err("This editor APK has no replaceable icon; choose Default".into());
     }
     entries.push(Entry {
         name: b"assets/game.pack".to_vec(),
@@ -614,6 +634,7 @@ mod tests {
             version_name: "2.5".into(),
             version_code: 7,
             orientation: Orientation::Portrait,
+            icon: None,
         }
     }
 

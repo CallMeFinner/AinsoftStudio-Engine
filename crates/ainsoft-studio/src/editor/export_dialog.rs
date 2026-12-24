@@ -11,6 +11,7 @@ use super::icons::Icon;
 use super::{theme, widgets, EditorState};
 use crate::export::{Options, Orientation};
 use crate::export_job::{self, Update};
+use crate::icon::{Icon as GameIcon, Symbol, COLORS, SIZE};
 
 #[derive(Default)]
 pub(crate) struct ExportForm {
@@ -20,6 +21,9 @@ pub(crate) struct ExportForm {
     version: String,
     code: u32,
     orientation: Orientation,
+    icon: Option<Symbol>,
+    color: usize,
+    preview: Option<(GameIcon, egui::TextureHandle)>,
     status: String,
     stage: usize,
     failed: bool,
@@ -48,7 +52,15 @@ impl ExportForm {
             version_name: self.version.trim().to_string(),
             version_code: self.code,
             orientation: self.orientation,
+            icon: self.game_icon(),
         }
+    }
+
+    fn game_icon(&self) -> Option<GameIcon> {
+        self.icon.map(|symbol| GameIcon {
+            symbol,
+            color: self.color,
+        })
     }
 
     /// One value per line, in the order `store` writes them.
@@ -64,12 +76,23 @@ impl ExportForm {
             "Auto" => Orientation::Auto,
             _ => Orientation::Landscape,
         };
+        // Missing in settings from before icons: keep the default.
+        let symbol = next();
+        self.icon = Symbol::ALL.into_iter().find(|s| format!("{s:?}") == symbol);
+        self.color = next().parse().unwrap_or(0).min(COLORS.len() - 1);
     }
 
     fn store(&self) -> String {
         format!(
-            "{}\n{}\n{}\n{}\n{:?}\n",
-            self.name, self.package, self.version, self.code, self.orientation
+            "{}\n{}\n{}\n{}\n{:?}\n{}\n{}\n",
+            self.name,
+            self.package,
+            self.version,
+            self.code,
+            self.orientation,
+            self.icon
+                .map_or("Default".to_string(), |s| format!("{s:?}")),
+            self.color
         )
     }
 
@@ -198,6 +221,8 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
                         ui.label(RichText::new("Version code").size(13.0).color(theme::MUTED));
                     });
                 });
+                ui.add_space(4.0);
+                export_icon(ui, form);
             });
 
             ui.add_space(10.0);
@@ -316,6 +341,64 @@ fn export_field(ui: &mut egui::Ui, label: &str, text: &mut String, hint: &str, w
         };
         ui.painter()
             .rect_stroke(rect, 10.0, Stroke::new(1.0, edge), StrokeKind::Inside);
+    });
+}
+
+/// Icon row: preview, symbol, and color.
+fn export_icon(ui: &mut egui::Ui, form: &mut ExportForm) {
+    ui.horizontal(|ui| {
+        let (rect, _) = ui.allocate_exact_size(vec2(56.0, 56.0), Sense::hover());
+        match form.game_icon() {
+            Some(icon) => {
+                if form
+                    .preview
+                    .as_ref()
+                    .is_none_or(|(drawn, _)| *drawn != icon)
+                {
+                    let image =
+                        egui::ColorImage::from_rgba_unmultiplied([SIZE, SIZE], &icon.rgba());
+                    let texture =
+                        ui.ctx()
+                            .load_texture("export_icon", image, egui::TextureOptions::LINEAR);
+                    form.preview = Some((icon, texture));
+                }
+                if let Some((_, texture)) = &form.preview {
+                    egui::Image::new(texture).paint_at(ui, rect);
+                }
+            }
+            None => {
+                ui.painter().rect_filled(rect, 12.0, theme::FIELD_BG);
+                Icon::Cube.paint(ui.painter(), rect.center(), 28.0, Color32::WHITE);
+            }
+        }
+        ui.vertical(|ui| {
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut form.icon, None, "Default");
+                for symbol in Symbol::ALL {
+                    ui.selectable_value(&mut form.icon, Some(symbol), format!("{symbol:?}"));
+                }
+            });
+            ui.add_enabled_ui(form.icon.is_some(), |ui| {
+                ui.horizontal(|ui| {
+                    for (index, [r, g, b]) in COLORS.into_iter().enumerate() {
+                        let (dot, response) =
+                            ui.allocate_exact_size(vec2(30.0, 26.0), Sense::click());
+                        ui.painter()
+                            .circle_filled(dot.center(), 10.0, Color32::from_rgb(r, g, b));
+                        if form.color == index {
+                            ui.painter().circle_stroke(
+                                dot.center(),
+                                12.0,
+                                Stroke::new(2.0, Color32::WHITE),
+                            );
+                        }
+                        if response.clicked() {
+                            form.color = index;
+                        }
+                    }
+                });
+            });
+        });
     });
 }
 
