@@ -14,6 +14,7 @@ struct Console {
     errors_only: bool,
     search: String,
     command: String,
+    blocks: bool,
 }
 
 impl Console {
@@ -54,6 +55,8 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
                     ui.label(RichText::new("main.ae").size(15.0).strong());
                     let count = format!("{} lines", st.scene.script.split('\n').count());
                     ui.label(RichText::new(count).size(12.0).color(theme::MUTED));
+                    ui.selectable_value(&mut c.blocks, false, "Code");
+                    ui.selectable_value(&mut c.blocks, true, "Blocks");
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let run = egui::Button::new(RichText::new("Run").color(Color32::WHITE))
                             .fill(theme::ACCENT)
@@ -64,7 +67,11 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
                     });
                 });
                 ui.separator();
-                editor(ui, st, height);
+                if c.blocks {
+                    blocks_view(ui, st, height);
+                } else {
+                    editor(ui, st, height);
+                }
             });
 
             if st.show_console {
@@ -427,6 +434,39 @@ fn highlight(text: &str) -> egui::text::LayoutJob {
         }
     }
     job
+}
+
+fn blocks_view(ui: &mut egui::Ui, st: &EditorState, height: f32) {
+    use ainsoft_script::blocks::{from_script, Block};
+    ScrollArea::vertical()
+        .id_salt("blocks")
+        .max_height(height)
+        .min_scrolled_height(height)
+        .auto_shrink(false)
+        .show(ui, |ui| {
+            for placed in from_script(&st.scene.script) {
+                let (kind, color) = match placed.block {
+                    Block::Event(_) => ("EVENT", theme::ACCENT),
+                    Block::Action(_) => ("ACTION", Color32::from_rgb(80, 170, 255)),
+                    Block::Code(_) => ("CODE", theme::MUTED),
+                };
+                ui.horizontal(|ui| {
+                    ui.add_space(placed.depth as f32 * 28.0);
+                    egui::Frame::new()
+                        .fill(theme::PANEL_2)
+                        .stroke(egui::Stroke::new(1.0, theme::LINE))
+                        .corner_radius(10.0)
+                        .inner_margin(10.0)
+                        .show(ui, |ui| {
+                            ui.label(RichText::new(kind).size(11.0).strong().color(color));
+                            ui.label(
+                                RichText::new(placed.block.label()).font(FontId::monospace(14.0)),
+                            );
+                        });
+                });
+                ui.add_space(6.0);
+            }
+        });
 }
 
 #[cfg(test)]
