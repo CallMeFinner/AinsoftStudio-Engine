@@ -14,6 +14,7 @@ pub(crate) enum Type {
     Bool,
     List,
     Map,
+    Vec3,
 }
 
 impl Type {
@@ -25,6 +26,7 @@ impl Type {
             "bool" => Self::Bool,
             "list" => Self::List,
             "map" => Self::Map,
+            "vec3" => Self::Vec3,
             "any" => return Ok(None),
             other => {
                 return Err(err(
@@ -42,6 +44,7 @@ impl Type {
             Self::Bool => "bool",
             Self::List => "list",
             Self::Map => "map",
+            Self::Vec3 => "vec3",
         }
     }
 
@@ -63,6 +66,14 @@ impl Type {
     }
 
     pub(crate) fn check(self, value: &Value, what: &str, line: usize) -> Result<(), ScriptError> {
+        if self == Self::Vec3 {
+            let ok = matches!(value, Value::Map(map) if ["x", "y", "z"].iter().all(|key| matches!(map.get(*key), Some(Value::Number(_)))));
+            return if ok {
+                Ok(())
+            } else {
+                Err(err(line, format!("'{what}' must be vec3")))
+            };
+        }
         let found = Self::of(value);
         if found == self {
             Ok(())
@@ -134,6 +145,7 @@ pub(crate) fn infer(
             Lib::Count | Lib::Average | Lib::Wrap | Lib::Remap => Type::Number,
             Lib::Smooth | Lib::Speed => Type::Number,
             Lib::Values => Type::List,
+            Lib::Vec3 => Type::Vec3,
             Lib::Nearest => Type::Text,
             Lib::Pick | Lib::Slice | Lib::Reverse | Lib::Load => return None,
         },
@@ -301,6 +313,11 @@ mod tests {
         assert!(parse("on start:\n    while \"x\":\n        say hi\n").is_err());
         assert!(parse("on start:\n    lock MAX = 10\n    say {MAX}\n").is_ok());
         assert!(parse("on start:\n    lock MAX = 10\n    MAX = 11\n").is_err());
+        assert_eq!(
+            play("on start:\n    let pos: vec3 = vec3(1, 2, 3)\n    say {pos.y}\n").unwrap(),
+            ["2"]
+        );
+        assert!(parse("on start:\n    let pos: vec3 = 5\n").is_err());
     }
 
     #[test]
