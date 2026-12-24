@@ -263,6 +263,7 @@ struct Compiler<'a> {
     types: HashMap<String, Type>,
     returns: &'a [Option<Type>],
     result: Option<Type>,
+    locks: std::collections::HashSet<String>,
 }
 
 /// Cursor over one expression's tokens.
@@ -901,8 +902,9 @@ impl Compiler<'_> {
                 self.emit(line, Op::Return);
                 return Ok(());
             }
-            "let" => {
-                let (name, value) = text[3..]
+            "let" | "lock" => {
+                let locked = lower.starts_with("lock");
+                let (name, value) = text[if locked { 4 } else { 3 }..]
                     .split_once('=')
                     .ok_or_else(|| err(line, "expected 'let <name> = <value>'"))?;
                 let (name, _) = types::annotated(name, line)?;
@@ -910,6 +912,9 @@ impl Compiler<'_> {
                 self.expression(value, line)?;
                 let want = self.types.get(&name).copied();
                 self.check(line, want, &name)?;
+                if locked {
+                    self.locks.insert(name.clone());
+                }
                 self.emit(line, Op::Declare(name));
                 return Ok(());
             }
@@ -1011,6 +1016,9 @@ impl Compiler<'_> {
             return Ok(true);
         }
         let name = variable(target, line)?;
+        if self.locks.contains(&name) {
+            return Err(err(line, format!("'{name}' is locked and cannot change")));
+        }
         if compound.is_some() {
             self.emit(line, Op::Load(name.clone()));
         }
@@ -1334,6 +1342,7 @@ pub fn parse(source: &str) -> Result<Program, ScriptError> {
             types: globals.clone(),
             returns: &returns,
             result: None,
+            locks: Default::default(),
         };
         if let Some(f) = function {
             types::locals(&mut compiler.types, &f.params, &f.header, &f.lines)?;
