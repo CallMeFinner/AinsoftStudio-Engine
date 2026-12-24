@@ -85,6 +85,32 @@ pub fn to_script(blocks: &[Placed]) -> String {
     out
 }
 
+/// Inserts an action after `at` (or at the end), at the same depth.
+pub fn insert_action(blocks: &mut Vec<Placed>, at: usize, text: &str) {
+    let depth = blocks.get(at).map_or(1, |placed| placed.depth.max(1));
+    let index = (at + 1).min(blocks.len());
+    blocks.insert(
+        index,
+        Placed {
+            block: Block::Action(text.to_string()),
+            depth,
+        },
+    );
+}
+
+pub fn remove(blocks: &mut Vec<Placed>, at: usize) {
+    if at < blocks.len() {
+        blocks.remove(at);
+    }
+}
+
+pub fn move_block(blocks: &mut [Placed], at: usize, down: bool) {
+    let other = if down { at + 1 } else { at.wrapping_sub(1) };
+    if at < blocks.len() && other < blocks.len() {
+        blocks.swap(at, other);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -98,6 +124,21 @@ mod tests {
         assert_eq!(blocks[1].depth, 1);
         assert_eq!(to_script(&blocks), source);
         crate::parse(&to_script(&blocks)).unwrap();
+    }
+
+    #[test]
+    fn editing_ops_round_trip() {
+        let mut blocks = from_script("on start:\n    score = 0\n");
+        insert_action(&mut blocks, 1, "score += 1");
+        move_block(&mut blocks, 2, false);
+        assert_eq!(
+            to_script(&blocks),
+            "on start:\n    score += 1\n    score = 0\n"
+        );
+        remove(&mut blocks, 1);
+        assert_eq!(to_script(&blocks), "on start:\n    score = 0\n");
+        remove(&mut blocks, 99);
+        move_block(&mut blocks, 0, false);
     }
 
     #[test]
