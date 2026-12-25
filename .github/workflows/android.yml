@@ -16,7 +16,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  NDK_VERSION: 27.2.12479018
+  NDK_VERSION: 28.2.13676358
 
 jobs:
   checks:
@@ -63,9 +63,6 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      # No setup-android action: the runner image already ships the
-      # Android SDK, and that action fails on the retired 'tools'
-      # package. Install the exact packages we pin instead.
       - name: Install Android packages
         run: |
           SDK_ROOT="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
@@ -95,15 +92,40 @@ jobs:
         with:
           gradle-version: "8.11.1"
 
-      - name: Build Rust library (release, debug-signed APK)
+      - name: Build Rust library
         run: |
           cargo ndk -P 28 ${{ matrix.targets }} \
             -o android/app/src/main/jniLibs \
             build -p ainsoft-studio --release
+          cargo ndk -P 28 ${{ matrix.targets }} \
+            -o android/player/src/main/jniLibs \
+            build -p ainsoft-player --release
+
+      - name: Decode keystore
+        run: echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > "$RUNNER_TEMP/ainsoft.jks"
 
       - name: Build debug APK
         working-directory: android
+        env:
+          KEYSTORE_PATH: ${{ runner.temp }}/ainsoft.jks
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: gradle assembleDebug -Pabi=${{ matrix.variant }} --no-daemon
+
+      - name: Check the APKs
+        run: |
+          unzip -p android/app/build/outputs/apk/debug/app-debug.apk assets/player.apk > "$RUNNER_TEMP/player.apk"
+          READELF="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          for apk in android/app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/player.apk"; do
+            out="$(mktemp -d)"
+            unzip -q "$apk" 'lib/*' -d "$out"
+            test "$(find "$out" -name 'libainsoft_*.so' | wc -l)" -gt 0
+            find "$out" -path '*arm64-v8a*' -name '*.so' | while read -r lib; do
+              "$READELF" -lW "$lib" | awk -v lib="$lib" \
+                '$1 == "LOAD" && $NF != "0x4000" && $NF != "0x10000" { print lib " is not 16 KB aligned"; bad = 1 } END { exit bad }'
+            done
+          done
 
       - name: Rename APK
         run: cp android/app/build/outputs/apk/debug/app-debug.apk Ainsoft-${{ matrix.variant }}-debug.apk
