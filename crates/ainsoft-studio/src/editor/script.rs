@@ -4,36 +4,9 @@ use egui::{vec2, Color32, FontId, RichText, ScrollArea, TextEdit};
 
 use crate::clipboard;
 
+use super::icons::Icon;
+use super::widgets::{icon_button, Pill, PillStyle, Tone};
 use super::{script_tools, theme, EditorState};
-
-const RED: Color32 = Color32::from_rgb(240, 82, 107);
-// Script workspace palette: flat graphite with blue and amber accents.
-const BASE: Color32 = Color32::from_rgb(0x15, 0x15, 0x15);
-const SURFACE: Color32 = Color32::from_rgb(0x24, 0x24, 0x24);
-const RAISED: Color32 = Color32::from_rgb(0x38, 0x38, 0x38);
-const EDGE: Color32 = Color32::from_rgb(0x0a, 0x0a, 0x0a);
-const BLUE: Color32 = Color32::from_rgb(0x00, 0x70, 0xe0);
-const AMBER: Color32 = Color32::from_rgb(0xe8, 0x9b, 0x2c);
-
-fn graphite(ui: &mut egui::Ui) {
-    let v = ui.visuals_mut();
-    v.extreme_bg_color = BASE;
-    v.selection.bg_fill = BLUE;
-    let w = &mut v.widgets;
-    for state in [
-        &mut w.noninteractive,
-        &mut w.inactive,
-        &mut w.hovered,
-        &mut w.active,
-        &mut w.open,
-    ] {
-        state.corner_radius = 3.into();
-        state.bg_stroke = egui::Stroke::new(1.0, EDGE);
-        state.bg_fill = RAISED;
-        state.weak_bg_fill = RAISED;
-    }
-    w.active.weak_bg_fill = BLUE;
-}
 
 #[derive(Clone, Default)]
 struct Console {
@@ -44,6 +17,8 @@ struct Console {
     search: String,
     command: String,
     blocks: bool,
+    /// Height of the log, set by dragging the console's top edge.
+    height: Option<f32>,
 }
 
 impl Console {
@@ -57,19 +32,41 @@ impl Console {
 
 fn card() -> egui::Frame {
     egui::Frame::new()
-        .fill(SURFACE)
-        .stroke(egui::Stroke::new(1.0, EDGE))
-        .corner_radius(3.0)
-        .inner_margin(10.0)
+        .fill(theme::PANEL)
+        .stroke(egui::Stroke::new(1.0, theme::LINE))
+        .corner_radius(10.0)
+        .inner_margin(8.0)
+}
+
+const GAP: f32 = 8.0;
+const LOG_DEFAULT: f32 = 56.0;
+/// Card margins, drag handle and tab row.
+const CONSOLE_CLOSED: f32 = 76.0;
+/// The above plus the command line.
+const CONSOLE_CHROME: f32 = 122.0;
+/// Space the code card always keeps.
+const CODE_MIN: f32 = 200.0;
+
+/// Log height and total console height that fit in `available`.
+/// A log height of zero means only the tabs show.
+fn console_size(wanted: f32, available: f32, typing: bool) -> (f32, f32) {
+    let room = (available - CODE_MIN - CONSOLE_CHROME - GAP).max(0.0);
+    let log = if typing { 0.0 } else { wanted.min(room) };
+    if log < 20.0 {
+        (0.0, CONSOLE_CLOSED)
+    } else {
+        (log, CONSOLE_CHROME + log)
+    }
 }
 
 pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
     egui::CentralPanel::default()
-        .frame(egui::Frame::new().fill(BASE).inner_margin(8.0))
+        .frame(egui::Frame::new().fill(theme::BG).inner_margin(GAP))
         .show(ui, |ui| {
-            graphite(ui);
             let id = egui::Id::unique("ae_console");
+            let assist_id = egui::Id::unique("ae_assist");
             let mut c: Console = ui.data_mut(|d| d.get_temp(id)).unwrap_or_default();
+            let mut assist: Assist = ui.data_mut(|d| d.get_temp(assist_id)).unwrap_or_default();
             let now = ui.input(|i| i.time);
             // Pick up messages written by other parts of the editor.
             if c.seen != st.script_console {
@@ -77,64 +74,156 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState) {
                 c.push(now, st.script_error, c.seen.clone());
             }
 
-            let console_height = if st.show_console { 174.0 } else { 0.0 };
-            let height = (ui.available_height() - console_height - 205.0).max(120.0);
-            card().show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    let tab = ui.label(RichText::new("  main.ae  ").size(15.0).strong());
-                    ui.painter().hline(
-                        tab.rect.x_range(),
-                        tab.rect.top() - 2.0,
-                        egui::Stroke::new(3.0, AMBER),
-                    );
-                    let count = format!("{} lines", st.scene.script.split('\n').count());
-                    ui.label(RichText::new(count).size(12.0).color(theme::MUTED));
-                    ui.selectable_value(&mut c.blocks, false, "Code");
-                    ui.selectable_value(&mut c.blocks, true, "Blocks");
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let ok = ainsoft_script::parse(&st.scene.script).is_ok();
-                        let (label, fill) = if ok {
-                            ("✔ Compile", Color32::from_rgb(0x1f, 0x7a, 0x45))
-                        } else {
-                            ("✖ Compile", Color32::from_rgb(0x8a, 0x2a, 0x30))
-                        };
-                        let run = egui::Button::new(RichText::new(label).color(Color32::WHITE))
-                            .fill(fill)
-                            .min_size(vec2(88.0, 32.0));
-                        if ui.add(run).clicked() {
-                            run_check(st, &mut c, now);
-                        }
-                    });
-                });
-                ui.separator();
-                if c.blocks {
-                    blocks_view(ui, st, height);
-                } else {
-                    editor(ui, st, height);
-                }
-            });
+            let full = ui.available_rect_before_wrap();
+            // The console folds away while typing, to leave room for the
+            // code above the on-screen keyboard.
+            let typing =
+                ui.memory(|m| m.has_focus(egui::Id::unique("ae_code"))) || assist.pending.is_some();
+            let wanted = c.height.unwrap_or(LOG_DEFAULT);
+            let (log, console_height) = if st.show_console {
+                console_size(wanted, full.height(), typing)
+            } else {
+                (0.0, -GAP)
+            };
+            let split = full.bottom() - console_height;
+            let code_rect =
+                egui::Rect::from_min_max(full.min, egui::pos2(full.right(), split - GAP));
 
+            ui.scope_builder(egui::UiBuilder::new().max_rect(code_rect), |ui| {
+                card().show(ui, |ui| {
+                    header(ui, st, &mut c, &mut assist, now);
+                    ui.separator();
+                    let height = ui.available_height();
+                    if c.blocks {
+                        blocks_view(ui, st, height);
+                    } else {
+                        editor(ui, st, &mut assist, height);
+                    }
+                });
+            });
             if st.show_console {
-                ui.add_space(8.0);
-                card().show(ui, |ui| console(ui, st, &mut c, now));
+                let rect = egui::Rect::from_min_max(egui::pos2(full.left(), split), full.max);
+                ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                    card().show(ui, |ui| console(ui, st, &mut c, log, now));
+                });
             }
-            ui.data_mut(|d| d.insert_temp(id, c));
+            ui.data_mut(|d| {
+                d.insert_temp(id, c);
+                d.insert_temp(assist_id, assist);
+            });
         });
 }
 
-fn console(ui: &mut egui::Ui, st: &mut EditorState, c: &mut Console, now: f64) {
+/// File name, view switch and the script-wide actions.
+fn header(ui: &mut egui::Ui, st: &mut EditorState, c: &mut Console, assist: &mut Assist, now: f64) {
+    ui.horizontal(|ui| {
+        let tab = Pill::new("main.ae")
+            .icon(Icon::File)
+            .style(PillStyle::Outlined)
+            .show(ui);
+        ui.painter().hline(
+            tab.rect.shrink(8.0).x_range(),
+            tab.rect.bottom() - 1.5,
+            egui::Stroke::new(2.0, theme::ACCENT),
+        );
+        ui.add_space(6.0);
+        for (label, icon, blocks) in [("Code", Icon::Code, false), ("Blocks", Icon::Layers, true)] {
+            let pill = Pill::new(label)
+                .icon(icon)
+                .style(PillStyle::Tab)
+                .selected(c.blocks == blocks);
+            if pill.show(ui).clicked() {
+                c.blocks = blocks;
+            }
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let ok = ainsoft_script::parse(&st.scene.script).is_ok();
+            if compile_button(ui, ok).clicked() {
+                run_check(st, c, now);
+            }
+            if c.blocks || !st.is_editing() {
+                return;
+            }
+            let find = Pill::new("Find").icon(Icon::Search).selected(assist.find);
+            if find.show(ui).clicked() {
+                assist.find = !assist.find;
+            }
+            if Pill::new("Snippets").icon(Icon::Plus).show(ui).clicked() {
+                assist.snippets = true;
+            }
+            if Pill::new("Format").icon(Icon::Sliders).show(ui).clicked() {
+                st.scene.script = script_tools::format_script(&st.scene.script);
+            }
+        });
+    });
+}
+
+fn compile_button(ui: &mut egui::Ui, ok: bool) -> egui::Response {
+    let (fill, edge, icon) = if ok {
+        (theme::GREEN_BG, theme::GREEN_EDGE, Icon::Check)
+    } else {
+        (theme::RED_BG, theme::RED_EDGE, Icon::Close)
+    };
+    let (rect, response) = ui.allocate_exact_size(vec2(112.0, 34.0), egui::Sense::click());
+    let painter = ui.painter();
+    painter.rect_filled(rect, 9.0, fill);
+    painter.rect_stroke(
+        rect,
+        9.0,
+        egui::Stroke::new(1.0, edge),
+        egui::StrokeKind::Inside,
+    );
+    icon.paint(
+        painter,
+        egui::pos2(rect.left() + 21.0, rect.center().y),
+        17.0,
+        Color32::WHITE,
+    );
+    painter.text(
+        egui::pos2(rect.left() + 38.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        "Compile",
+        FontId::proportional(15.0),
+        Color32::WHITE,
+    );
+    response
+}
+
+fn console(ui: &mut egui::Ui, st: &mut EditorState, c: &mut Console, log: f32, now: f64) {
+    let (bar, handle) = ui.allocate_exact_size(
+        vec2(ui.available_width(), 14.0),
+        egui::Sense::click_and_drag(),
+    );
+    let handle = handle.on_hover_cursor(egui::CursorIcon::ResizeVertical);
+    let grip = if handle.dragged() || handle.hovered() {
+        theme::ACCENT
+    } else {
+        theme::LINE_2
+    };
+    ui.painter().rect_filled(
+        egui::Rect::from_center_size(bar.center(), vec2(64.0, 5.0)),
+        3.0,
+        grip,
+    );
+    if handle.drag_started() {
+        c.height = Some(log);
+    }
+    if handle.dragged() {
+        let height = c.height.unwrap_or(log) - handle.drag_delta().y;
+        c.height = Some(height.clamp(0.0, 600.0));
+    }
     let problem = ainsoft_script::parse(&st.scene.script)
         .err()
         .map(|e| e.to_string());
     ui.horizontal(|ui| {
         let dot = if problem.is_some() || st.script_error {
-            RED
+            theme::RED
         } else {
             theme::GREEN
         };
         let (rect, _) = ui.allocate_exact_size(vec2(10.0, 10.0), egui::Sense::hover());
         ui.painter().circle_filled(rect.center(), 4.0, dot);
-        ui.selectable_value(&mut c.tab, 0, "Compiler Results");
+        ui.selectable_value(&mut c.tab, 0, "Output");
         let warnings = ainsoft_script::warnings(&st.scene.script);
         let label = format!(
             "Problems ({})",
@@ -143,10 +232,19 @@ fn console(ui: &mut egui::Ui, st: &mut EditorState, c: &mut Console, now: f64) {
         ui.selectable_value(&mut c.tab, 1, label);
         ui.selectable_value(&mut c.tab, 2, "Variables");
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.button("Clear").clicked() {
+            let size = vec2(34.0, 34.0);
+            let fold = if log > 0.0 {
+                Icon::ChevDown
+            } else {
+                Icon::ArrowUp
+            };
+            if icon_button(ui, fold, size, Tone::Plain, false, true).clicked() {
+                c.height = Some(if log > 0.0 { 0.0 } else { 120.0 });
+            }
+            if icon_button(ui, Icon::Trash, size, Tone::Plain, false, true).clicked() {
                 c.log.clear();
             }
-            if ui.button("Copy").clicked() {
+            if icon_button(ui, Icon::Duplicate, size, Tone::Plain, false, true).clicked() {
                 let all: Vec<&str> = c.log.iter().map(|l| l.2.as_str()).collect();
                 ui.ctx().copy_text(all.join("\n"));
             }
@@ -158,11 +256,13 @@ fn console(ui: &mut egui::Ui, st: &mut EditorState, c: &mut Console, now: f64) {
             );
         });
     });
-    ui.separator();
+    if log <= 0.0 {
+        return;
+    }
     ScrollArea::vertical()
         .id_salt("log")
-        .max_height(64.0)
-        .min_scrolled_height(64.0)
+        .max_height(log)
+        .min_scrolled_height(log)
         .auto_shrink(false)
         .stick_to_bottom(true)
         .show(ui, |ui| {
@@ -204,7 +304,7 @@ fn console(ui: &mut egui::Ui, st: &mut EditorState, c: &mut Console, now: f64) {
             }
             if c.tab == 1 {
                 if let Some(p) = &problem {
-                    ui.label(mono(p.clone(), RED));
+                    ui.label(mono(p.clone(), theme::RED));
                 }
                 for warning in ainsoft_script::warnings(&st.scene.script) {
                     ui.label(mono(warning, theme::ACCENT));
@@ -219,7 +319,7 @@ fn console(ui: &mut egui::Ui, st: &mut EditorState, c: &mut Console, now: f64) {
                 if (c.errors_only && !error) || !text.to_lowercase().contains(&needle) {
                     continue;
                 }
-                let color = if *error { RED } else { theme::TEXT_SOFT };
+                let color = if *error { theme::RED } else { theme::TEXT_SOFT };
                 ui.label(mono(format!("{time:>7.1}s  > {text}"), color));
             }
         });
@@ -308,6 +408,9 @@ struct Assist {
     anchor: Option<(usize, usize)>,
     /// The floating selection bar is showing.
     bar: bool,
+    /// The selection as of the last frame the code field had focus. egui
+    /// drops it as soon as a button takes focus, so actions restore it.
+    range: (usize, usize),
     snippets: bool,
     chosen: usize,
     goto: Option<usize>,
@@ -367,11 +470,12 @@ fn find_all(text: &str, query: &str) -> Vec<usize> {
         .collect()
 }
 
-fn apply(ctx: &egui::Context, st: &mut EditorState, id: egui::Id, act: Act) {
+fn apply(ctx: &egui::Context, st: &mut EditorState, id: egui::Id, act: Act, range: (usize, usize)) {
     ctx.memory_mut(|m| m.request_focus(id));
     let script = &mut st.scene.script;
     let length = script.chars().count();
-    let (a, b) = selection(ctx, id, length);
+    let (a, b) = (range.0.min(length), range.1.min(length));
+    select(ctx, id, a, b);
     match act {
         // The text field keeps its own history; send it the shortcut.
         Act::Undo | Act::Redo => {
@@ -454,42 +558,76 @@ fn apply(ctx: &egui::Context, st: &mut EditorState, id: egui::Id, act: Act) {
 fn key_bar(ui: &mut egui::Ui, assist: &mut Assist, id: egui::Id) {
     ScrollArea::horizontal().id_salt("keys").show(ui, |ui| {
         ui.horizontal(|ui| {
-            let mut key = |ui: &mut egui::Ui, label: &str, act: Act| {
-                let button = egui::Button::new(label).min_size(vec2(38.0, 32.0));
-                if ui.add(button).clicked() {
-                    assist.pending = Some(act);
-                    ui.memory_mut(|m| m.request_focus(id));
-                }
+            let mut run = |ui: &mut egui::Ui, act: Act| {
+                assist.pending = Some(act);
+                ui.memory_mut(|m| m.request_focus(id));
             };
-            key(ui, "Undo", Act::Undo);
-            key(ui, "Redo", Act::Redo);
-            ui.separator();
-            key(ui, "Tab", Act::Indent);
-            key(ui, "Untab", Act::Outdent);
-            key(ui, "( )", Act::Pair("(", ")"));
-            key(ui, "{ }", Act::Pair("{", "}"));
-            key(ui, "\" \"", Act::Pair("\"", "\""));
-            key(ui, "=", Act::Insert("="));
-            key(ui, ":", Act::Insert(":"));
-            key(ui, "#", Act::Comment);
-            key(ui, "on", Act::Insert("on "));
-            key(ui, "if", Act::Insert("if "));
-            key(ui, "say", Act::Insert("say "));
-            ui.separator();
-            key(ui, "Select all", Act::All);
-            key(ui, "Copy all", Act::CopyAll);
-            key(ui, "Copy", Act::Copy);
-            key(ui, "Cut", Act::Cut);
-            key(ui, "Paste", Act::Paste);
-            ui.separator();
-            ui.toggle_value(&mut assist.snippets, "＋ Snippets");
-            ui.toggle_value(&mut assist.find, "Find");
-            if ui.button("Hide keys").clicked() {
+            group(ui, |ui| {
+                for (icon, act) in [(Icon::Undo, Act::Undo), (Icon::Redo, Act::Redo)] {
+                    let size = vec2(34.0, 34.0);
+                    if icon_button(ui, icon, size, Tone::Plain, false, true).clicked() {
+                        run(ui, act);
+                    }
+                }
+            });
+            group(ui, |ui| {
+                for (label, icon, act) in [
+                    ("Select all", Icon::Cursor, Act::All),
+                    ("Copy", Icon::Duplicate, Act::Copy),
+                    ("Cut", Icon::Cut, Act::Cut),
+                    ("Paste", Icon::Paste, Act::Paste),
+                    ("Copy all", Icon::File, Act::CopyAll),
+                ] {
+                    if Pill::new(label).icon(icon).show(ui).clicked() {
+                        run(ui, act);
+                    }
+                }
+            });
+            group(ui, |ui| {
+                for (label, act) in [
+                    ("Tab", Act::Indent),
+                    ("Untab", Act::Outdent),
+                    ("( )", Act::Pair("(", ")")),
+                    ("{ }", Act::Pair("{", "}")),
+                    ("\" \"", Act::Pair("\"", "\"")),
+                    ("=", Act::Insert("=")),
+                    (":", Act::Insert(":")),
+                    ("#", Act::Comment),
+                    ("on", Act::Insert("on ")),
+                    ("if", Act::Insert("if ")),
+                    ("say", Act::Insert("say ")),
+                ] {
+                    if Pill::new(label).show(ui).clicked() {
+                        run(ui, act);
+                    }
+                }
+            });
+            if Pill::new("Hide keyboard")
+                .icon(Icon::ChevDown)
+                .style(PillStyle::Outlined)
+                .show(ui)
+                .clicked()
+            {
                 assist.bar = false;
                 ui.memory_mut(|m| m.surrender_focus(id));
             }
         });
     });
+}
+
+/// A rounded tray that keeps related keys together.
+fn group(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::new()
+        .fill(theme::BAR_BG)
+        .stroke(egui::Stroke::new(1.0, theme::LINE))
+        .corner_radius(10.0)
+        .inner_margin(3.0)
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                add(ui);
+            });
+        });
 }
 
 fn find_bar(ui: &mut egui::Ui, assist: &mut Assist, script: &str) {
@@ -513,7 +651,7 @@ fn find_bar(ui: &mut egui::Ui, assist: &mut Assist, script: &str) {
         }
         let shown = if count == 0 { 0 } else { assist.hit + 1 };
         ui.label(RichText::new(format!("{shown}/{count}")).color(theme::MUTED));
-        if ui.button("✕").clicked() {
+        if icon_button(ui, Icon::Close, vec2(30.0, 30.0), Tone::Plain, false, true).clicked() {
             assist.find = false;
         }
     });
@@ -597,26 +735,39 @@ fn touch_select(
             ui.memory_mut(|m| m.request_focus(id));
         }
     }
-    if let (Some((from, to)), Some(at)) = (assist.anchor, under_finger) {
-        select(ui.ctx(), id, from.min(at), to.max(at));
+    if let Some((from, to)) = assist.anchor {
+        if let Some(at) = under_finger {
+            select(ui.ctx(), id, from.min(at), to.max(at));
+        }
         assist.bar = true;
+        // Lifting a finger also removes the pointer position, so this
+        // cannot depend on knowing where the finger was.
         if !ui.input(|i| i.pointer.any_down()) {
             assist.anchor = None;
         }
         ui.ctx().request_repaint();
     }
     let length = text.chars().count();
-    let (a, b) = selection(ui.ctx(), id, length);
+    let focused = ui.memory(|m| m.has_focus(id));
+    if focused {
+        assist.range = selection(ui.ctx(), id, length);
+    }
+    let (a, b) = (assist.range.0.min(length), assist.range.1.min(length));
     if a == b {
         assist.bar = false;
-    } else if output.response.has_focus() {
+    } else if focused {
         assist.bar = true;
     }
     if !assist.bar || assist.anchor.is_some() {
         return;
     }
     let start = output.galley.pos_from_cursor(egui::text::CCursor::new(a));
-    let at = output.galley_pos + start.min.to_vec2() - vec2(0.0, 48.0);
+    let mut at = output.galley_pos + start.min.to_vec2() - vec2(0.0, 52.0);
+    // Near the first line it would cover the key bar, so go below instead.
+    if at.y < ui.clip_rect().top() {
+        let end = output.galley.pos_from_cursor(egui::text::CCursor::new(b));
+        at.y = output.galley_pos.y + end.max.y + 8.0;
+    }
     egui::Area::new(egui::Id::unique("ae_selbar"))
         .order(egui::Order::Foreground)
         .fixed_pos(at)
@@ -640,6 +791,10 @@ fn touch_select(
                 });
             });
         });
+    if !focused && assist.pending.is_none() && ui.input(|i| i.pointer.any_click()) {
+        assist.bar = false;
+        assist.range = (a, a);
+    }
 }
 
 /// The word around `at`, or the single character there.
@@ -665,8 +820,8 @@ fn outline(ui: &mut egui::Ui, script: &str, height: f32, id: egui::Id, assist: &
         ui.vertical(|ui| {
             ui.set_width(170.0);
             ui.label(
-                RichText::new("OUTLINE")
-                    .size(11.0)
+                RichText::new("Outline")
+                    .size(13.0)
                     .strong()
                     .color(theme::MUTED),
             );
@@ -679,8 +834,11 @@ fn outline(ui: &mut egui::Ui, script: &str, height: f32, id: egui::Id, assist: &
                     for (n, line) in script.split('\n').enumerate() {
                         let head = ["on ", "every ", "after ", "function ", "node "];
                         if head.iter().any(|h| line.starts_with(h)) {
-                            let name = format!("◆ {}", line.trim_end_matches(':'));
-                            if ui.add(egui::Button::new(name).truncate()).clicked() {
+                            let name = line.trim_end_matches(':');
+                            let button = egui::Button::new(name)
+                                .truncate()
+                                .min_size(vec2(160.0, 32.0));
+                            if ui.add(button).clicked() {
                                 select(ui.ctx(), id, from, from);
                                 assist.goto = Some(n + 1);
                             }
@@ -694,10 +852,10 @@ fn outline(ui: &mut egui::Ui, script: &str, height: f32, id: egui::Id, assist: &
 
 fn category(name: &str) -> &'static str {
     match name {
-        "Sound" | "Button" | "UI" => "UI & SOUND",
-        "On tap" | "On key" | "Every" | "After" | "Message" => "EVENTS",
-        "Glide" => "MOTION",
-        _ => "LOGIC & DATA",
+        "Sound" | "Button" | "UI" => "UI and sound",
+        "On tap" | "On key" | "Every" | "After" | "Message" => "Events",
+        "Glide" => "Motion",
+        _ => "Logic and data",
     }
 }
 
@@ -709,7 +867,6 @@ fn snippet_browser(ctx: &egui::Context, assist: &mut Assist) {
     let screen = ctx.content_rect().size();
     let size = vec2((screen.x - 48.0).min(620.0), (screen.y - 120.0).min(360.0));
     let modal = egui::Modal::new(egui::Id::unique("ae_snippets")).show(ctx, |ui| {
-        graphite(ui);
         ui.set_width(size.x);
         ui.label(RichText::new("Add Snippet").size(16.0).strong());
         ui.separator();
@@ -720,8 +877,13 @@ fn snippet_browser(ctx: &egui::Context, assist: &mut Assist) {
                 .show(ui, |ui| {
                     ui.vertical(|ui| {
                         ui.set_width(180.0);
-                        for group in ["EVENTS", "LOGIC & DATA", "MOTION", "UI & SOUND"] {
-                            ui.label(RichText::new(group).size(11.0).strong().color(AMBER));
+                        for group in ["Events", "Logic and data", "Motion", "UI and sound"] {
+                            ui.label(
+                                RichText::new(group)
+                                    .size(11.0)
+                                    .strong()
+                                    .color(theme::ACCENT),
+                            );
                             for (index, (name, _)) in script_tools::SNIPPETS.iter().enumerate() {
                                 if category(name) != group {
                                     continue;
@@ -746,7 +908,7 @@ fn snippet_browser(ctx: &egui::Context, assist: &mut Assist) {
                         ui.label(highlight(code));
                     });
                 let insert = egui::Button::new(RichText::new("Insert").color(Color32::WHITE))
-                    .fill(BLUE)
+                    .fill(theme::TAB_BLUE)
                     .min_size(vec2(120.0, 36.0));
                 if ui.add(insert).clicked() {
                     assist.pending = Some(Act::Snippet(code));
@@ -764,25 +926,24 @@ fn snippet_browser(ctx: &egui::Context, assist: &mut Assist) {
 /// The code view: key bar, gutter, current and error line bars, indent
 /// guides, completion popup and a status line. Everything is painted from
 /// the text's own rows, so it all stays aligned.
-fn editor(ui: &mut egui::Ui, st: &mut EditorState, height: f32) {
+fn editor(ui: &mut egui::Ui, st: &mut EditorState, assist: &mut Assist, height: f32) {
     let id = egui::Id::unique("ae_code");
-    let assist_id = egui::Id::unique("ae_assist");
-    let mut assist: Assist = ui.data_mut(|d| d.get_temp(assist_id)).unwrap_or_default();
     let editing = st.is_editing();
-    let mut used = 0.0;
+    // The status line below the code.
+    let mut used = 46.0;
     if editing {
         if ui.memory(|m| m.has_focus(id)) {
-            popup_keys(ui, &mut assist);
+            popup_keys(ui, assist);
         }
         if let Some(act) = assist.pending.take() {
             assist.open_at = None;
-            apply(ui.ctx(), st, id, act);
+            apply(ui.ctx(), st, id, act, assist.range);
         }
-        key_bar(ui, &mut assist, id);
-        used += 40.0;
+        key_bar(ui, assist, id);
+        used += 50.0;
         if assist.find {
-            find_bar(ui, &mut assist, &st.scene.script);
-            used += 30.0;
+            find_bar(ui, assist, &st.scene.script);
+            used += 40.0;
         }
     }
     let height = (height - used).max(80.0);
@@ -801,7 +962,7 @@ fn editor(ui: &mut egui::Ui, st: &mut EditorState, height: f32) {
     let mut popup_at = None;
     ui.horizontal_top(|ui| {
         if ui.available_width() > 640.0 {
-            outline(ui, &st.scene.script, height, id, &mut assist);
+            outline(ui, &st.scene.script, height, id, assist);
         }
         ScrollArea::vertical()
             .id_salt("code")
@@ -832,7 +993,7 @@ fn editor(ui: &mut egui::Ui, st: &mut EditorState, height: f32) {
                         .show(ui);
                     typed_now = output.response.changed();
                     if editing {
-                        touch_select(ui, &output, &st.scene.script, id, &mut assist);
+                        touch_select(ui, &output, &st.scene.script, id, assist);
                     }
                     let focused = output.response.has_focus();
                     // The stored cursor keeps the popup in place while it is tapped.
@@ -877,11 +1038,11 @@ fn editor(ui: &mut egui::Ui, st: &mut EditorState, height: f32) {
                             shapes.push(egui::Shape::rect_filled(
                                 band,
                                 4.0,
-                                RED.gamma_multiply(0.2),
+                                theme::RED.gamma_multiply(0.2),
                             ));
                             let mark =
                                 egui::Rect::from_x_y_ranges(gutter.left()..=gutter.left() + 3.0, y);
-                            shapes.push(egui::Shape::rect_filled(mark, 1.0, RED));
+                            shapes.push(egui::Shape::rect_filled(mark, 1.0, theme::RED));
                             if let Some(problem) = &problem {
                                 let (column, length) = problem.span(&st.scene.script);
                                 let x = left + (column - 1) as f32 * char_width;
@@ -890,7 +1051,7 @@ fn editor(ui: &mut egui::Ui, st: &mut EditorState, height: f32) {
                                         egui::pos2(x, y.max - 2.0),
                                         egui::pos2(x + length as f32 * char_width, y.max - 2.0),
                                     ],
-                                    egui::Stroke::new(2.0, RED),
+                                    egui::Stroke::new(2.0, theme::RED),
                                 ));
                                 // The message, after the end of the bad line.
                                 let end = text.chars().count().max(column + length);
@@ -899,10 +1060,10 @@ fn editor(ui: &mut egui::Ui, st: &mut EditorState, height: f32) {
                                     egui::Align2::LEFT_CENTER,
                                     &problem.message,
                                     FontId::monospace(12.0),
-                                    RED,
+                                    theme::RED,
                                 );
                             }
-                            RED
+                            theme::RED
                         } else if current {
                             let tint = theme::ACCENT.gamma_multiply(0.14);
                             shapes.push(egui::Shape::rect_filled(band, 4.0, tint));
@@ -975,7 +1136,7 @@ fn editor(ui: &mut egui::Ui, st: &mut EditorState, height: f32) {
             });
     });
     if editing {
-        snippet_browser(ui.ctx(), &mut assist);
+        snippet_browser(ui.ctx(), assist);
         if typed_now {
             assist.open_at = cursor_at;
             assist.pick = 0;
@@ -987,23 +1148,22 @@ fn editor(ui: &mut egui::Ui, st: &mut EditorState, height: f32) {
             let objects: Vec<String> = st.scene.nodes().iter().map(|n| n.name.clone()).collect();
             assist.words = script_tools::completions(&typed, &objects);
             if let Some(pos) = popup_at.filter(|_| !assist.words.is_empty()) {
-                popup(ui.ctx(), &mut assist, pos, &objects);
+                popup(ui.ctx(), assist, pos, &objects);
             }
         }
     }
     ui.separator();
     ui.horizontal(|ui| {
-        ui.spacing_mut().interact_size.y = 28.0;
-        if ui.button("Format").clicked() {
-            st.scene.script = script_tools::format_script(&st.scene.script);
-        }
-        match &problem {
-            Some(error) => ui.label(RichText::new(error.to_string()).size(13.0).color(RED)),
-            None => ui.label(RichText::new("No problems").size(13.0).color(theme::GREEN)),
+        let (text, color) = match &problem {
+            Some(error) => (error.to_string(), theme::RED),
+            None => ("No problems".to_string(), theme::GREEN),
         };
+        let (dot, _) = ui.allocate_exact_size(vec2(10.0, 10.0), egui::Sense::hover());
+        ui.painter().circle_filled(dot.center(), 4.0, color);
+        ui.label(RichText::new(text).size(13.0).color(color));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let text = format!(
-                "Ln {}, Col {}  ·  Spaces: 4  ·  {} lines  ·  AE",
+                "Line {}, column {}    {} lines    4 spaces",
                 position.0,
                 position.1,
                 st.scene.script.split('\n').count()
@@ -1011,7 +1171,6 @@ fn editor(ui: &mut egui::Ui, st: &mut EditorState, height: f32) {
             ui.label(RichText::new(text).size(12.0).color(theme::MUTED));
         });
     });
-    ui.data_mut(|d| d.insert_temp(assist_id, assist));
 }
 
 /// Called after Enter: keeps the previous line's indent, one step deeper
@@ -1046,7 +1205,7 @@ fn word_color(word: &str, rest: &str) -> Color32 {
             Color32::from_rgb(96, 165, 250)
         }
         "up" | "down" | "left" | "right" | "forward" | "back" => Color32::from_rgb(94, 234, 212),
-        "breakpoint" | "bp" => RED,
+        "breakpoint" | "bp" => theme::RED,
         "true" | "false" => Color32::from_rgb(251, 146, 60),
         w if w.starts_with(|c: char| c.is_ascii_digit()) => Color32::from_rgb(251, 146, 60),
         _ if rest.starts_with('(') => Color32::from_rgb(250, 204, 21),
@@ -1124,7 +1283,8 @@ fn blocks_view(ui: &mut egui::Ui, st: &mut EditorState, height: f32) {
                 ui.horizontal(|ui| {
                     let indent = placed.depth as f32 * 28.0;
                     ui.add_space(indent);
-                    let card_width = (ui.available_width() - 150.0).max(220.0);
+                    // Four buttons, their gaps and the card's own margins.
+                    let card_width = (ui.available_width() - 198.0).max(160.0);
                     egui::Frame::new()
                         .fill(theme::PANEL_2)
                         .stroke(egui::Stroke::new(
@@ -1140,20 +1300,22 @@ fn blocks_view(ui: &mut egui::Ui, st: &mut EditorState, height: f32) {
                                 RichText::new(placed.block.label()).font(FontId::monospace(14.0)),
                             );
                         });
-                    if ui.button("+").clicked() {
-                        insert_action(&mut blocks, index, "say hi");
-                        changed = true;
-                    }
-                    if ui.button("↑").clicked() {
-                        move_block(&mut blocks, index, false);
-                        changed = true;
-                    }
-                    if ui.button("↓").clicked() {
-                        move_block(&mut blocks, index, true);
-                        changed = true;
-                    }
-                    if ui.button("✕").clicked() {
-                        remove(&mut blocks, index);
+                    for (icon, tone) in [
+                        (Icon::Plus, Tone::Plain),
+                        (Icon::ArrowUp, Tone::Plain),
+                        (Icon::ArrowDown, Tone::Plain),
+                        (Icon::Trash, Tone::Red),
+                    ] {
+                        let size = vec2(34.0, 34.0);
+                        if !icon_button(ui, icon, size, tone, false, true).clicked() {
+                            continue;
+                        }
+                        match icon {
+                            Icon::Plus => insert_action(&mut blocks, index, "say hi"),
+                            Icon::ArrowUp => move_block(&mut blocks, index, false),
+                            Icon::ArrowDown => move_block(&mut blocks, index, true),
+                            _ => remove(&mut blocks, index),
+                        }
                         changed = true;
                     }
                 });
@@ -1170,6 +1332,14 @@ fn blocks_view(ui: &mut egui::Ui, st: &mut EditorState, height: f32) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn console_folds_while_typing_and_leaves_room_for_code() {
+        assert_eq!(super::console_size(56.0, 600.0, false), (56.0, 178.0));
+        assert_eq!(super::console_size(56.0, 600.0, true), (0.0, 76.0));
+        assert_eq!(super::console_size(900.0, 600.0, false).0, 270.0);
+        assert_eq!(super::console_size(200.0, 300.0, false), (0.0, 76.0));
+    }
+
     #[test]
     fn long_press_picks_the_whole_word() {
         assert_eq!(super::word_at("say héllo_1 !", 6), (4, 11));

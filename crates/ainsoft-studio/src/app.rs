@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
+use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 
 use ainsoft_renderer::camera::OrbitCamera;
 use ainsoft_renderer::scene_renderer::GizmoMode;
@@ -31,6 +32,8 @@ pub(crate) struct App {
     gpu: Option<Gpu>,
     egui_ctx: egui::Context,
     egui_state: Option<egui_winit::State>,
+    /// Modifier keys held on a hardware keyboard (Android only).
+    modifiers: ModifiersState,
     fps: FpsCounter,
     last_frame: Instant,
     camera: OrbitCamera,
@@ -70,6 +73,7 @@ impl App {
             gpu: None,
             egui_ctx: egui::Context::default(),
             egui_state: None,
+            modifiers: ModifiersState::empty(),
             fps: FpsCounter::new(),
             last_frame: Instant::now(),
             camera: OrbitCamera::starter(),
@@ -246,6 +250,15 @@ impl App {
             (rect.width() * ppp).max(1.0),
             (rect.height() * ppp).max(1.0),
         );
+        // egui-winit's Android clipboard stays inside the app, so hand
+        // copied text to the system as well.
+        if cfg!(target_os = "android") {
+            for command in &full_output.platform_output.commands {
+                if let egui::OutputCommand::CopyText(text) = command {
+                    crate::clipboard::set(&self.egui_ctx, text);
+                }
+            }
+        }
         egui_state.handle_platform_output(&window, full_output.platform_output);
 
         gpu.draw(
@@ -258,6 +271,21 @@ impl App {
             &self.camera,
         );
     }
+}
+
+/// Updates `held` for a modifier key. False for every other key.
+fn track_modifier(held: &mut ModifiersState, key: PhysicalKey, pressed: bool) -> bool {
+    let PhysicalKey::Code(code) = key else {
+        return false;
+    };
+    let modifier = match code {
+        KeyCode::ControlLeft | KeyCode::ControlRight => ModifiersState::CONTROL,
+        KeyCode::ShiftLeft | KeyCode::ShiftRight => ModifiersState::SHIFT,
+        KeyCode::AltLeft | KeyCode::AltRight => ModifiersState::ALT,
+        _ => return false,
+    };
+    held.set(modifier, pressed);
+    true
 }
 
 impl ApplicationHandler for App {
@@ -308,6 +336,7 @@ impl ApplicationHandler for App {
         // egui context must start over too or the UI renders blank.
         self.egui_ctx = egui::Context::default();
         self.egui_state = None;
+        self.modifiers = ModifiersState::empty();
         // Fingers lifted while suspended never send Ended; stale
         // touches would make one finger look like a pinch.
         self.touches.clear();
@@ -327,6 +356,31 @@ impl ApplicationHandler for App {
         event: WindowEvent,
     ) {
         if let (Some(window), Some(state)) = (self.window.clone(), self.egui_state.as_mut()) {
+            // winit's Android backend never reports Ctrl or Shift, which
+            // leaves a hardware keyboard without any shortcuts.
+            if cfg!(target_os = "android") {
+                match &event {
+                    WindowEvent::KeyboardInput { event: key, .. } => {
+                        let pressed = key.state == ElementState::Pressed;
+                        if track_modifier(&mut self.modifiers, key.physical_key, pressed) {
+                            let changed = WindowEvent::ModifiersChanged(self.modifiers.into());
+                            let _ = state.on_window_event(&window, &changed);
+                        } else if pressed
+                            && self.modifiers.control_key()
+                            && key.physical_key == PhysicalKey::Code(KeyCode::KeyV)
+                        {
+                            state.set_clipboard_text(crate::clipboard::get(&self.egui_ctx));
+                        }
+                    }
+                    // A key released elsewhere must not stay held.
+                    WindowEvent::Focused(false) => {
+                        self.modifiers = ModifiersState::empty();
+                        let changed = WindowEvent::ModifiersChanged(self.modifiers.into());
+                        let _ = state.on_window_event(&window, &changed);
+                    }
+                    _ => {}
+                }
+            }
             let _ = state.on_window_event(&window, &event);
         }
         match event {
@@ -718,5 +772,22 @@ impl ApplicationHandler for App {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ctrl_is_held_between_press_and_release() {
+        let mut held = ModifiersState::empty();
+        let ctrl = PhysicalKey::Code(KeyCode::ControlLeft);
+        assert!(track_modifier(&mut held, ctrl, true));
+        assert!(held.control_key());
+        let v = PhysicalKey::Code(KeyCode::KeyV);
+        assert!(!track_modifier(&mut held, v, true));
+        assert!(track_modifier(&mut held, ctrl, false));
+        assert!(held.is_empty());
     }
 }
