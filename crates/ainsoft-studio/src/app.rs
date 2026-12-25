@@ -8,10 +8,14 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
+use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 
 use ainsoft_renderer::camera::OrbitCamera;
-use ainsoft_renderer::scene_renderer::{GizmoMode, ObjectKind, SceneObject};
+use ainsoft_renderer::scene_renderer::GizmoMode;
 use ainsoft_renderer::FpsCounter;
+use ainsoft_runtime::controls::{Controls, Press};
+use ainsoft_runtime::gpu::Gpu;
+use ainsoft_runtime::view::{key_name, scene_objects};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent};
 use winit::event_loop::ActiveEventLoop;
@@ -19,16 +23,17 @@ use winit::window::{Window, WindowId};
 
 use crate::checker::{self, CheckerInfo};
 use crate::editor::{self, EditorState, FrameInfo};
-use crate::gpu::{Gpu, CLEAR_COLOR};
 
-/// File name of the saved scene inside the app's data folder.
-const SCENE_FILE: &str = "scene.ainsoft.json";
+/// The mouse's touch id in the canvas controls.
+const MOUSE: u64 = u64::MAX;
 
 pub(crate) struct App {
     window: Option<Arc<Window>>,
     gpu: Option<Gpu>,
     egui_ctx: egui::Context,
     egui_state: Option<egui_winit::State>,
+    /// Modifier keys held on a hardware keyboard (Android only).
+    modifiers: ModifiersState,
     fps: FpsCounter,
     last_frame: Instant,
     camera: OrbitCamera,
@@ -36,6 +41,8 @@ pub(crate) struct App {
     touches: HashMap<u64, (f64, f64)>,
     touch_start: HashMap<u64, ((f64, f64), Instant)>,
     gizmo_drag: Option<(u64, usize)>,
+    /// Canvas joystick and buttons during Play.
+    controls: Controls,
     /// Touch that is spinning the selected object directly (Rotate tool).
     free_drag: Option<u64>,
     pinch_distance: Option<f64>,
@@ -45,8 +52,6 @@ pub(crate) struct App {
     object_ids: Vec<ainsoft_core::NodeId>,
     /// 3D viewport in physical pixels (x, y, w, h).
     viewport_px: (f32, f32, f32, f32),
-    /// Where the Save button writes the scene (None: no writable folder).
-    scene_path: Option<PathBuf>,
 }
 
 impl Default for App {
@@ -56,18 +61,19 @@ impl Default for App {
 }
 
 impl App {
-    /// `data_dir` is the app's writable folder; the scene is stored in it.
+    /// `data_dir` is the app's writable folder; worlds are stored in it.
     pub(crate) fn new(data_dir: Option<PathBuf>) -> Self {
-        let scene_path = data_dir.map(|dir| dir.join(SCENE_FILE));
         let mut editor = EditorState::default();
-        if let Some(path) = &scene_path {
-            editor.load_scene_file(path);
+        match data_dir {
+            Some(dir) => editor.open_storage(dir),
+            None => log::warn!("no writable folder; nothing can be saved"),
         }
         Self {
             window: None,
             gpu: None,
             egui_ctx: egui::Context::default(),
             egui_state: None,
+            modifiers: ModifiersState::empty(),
             fps: FpsCounter::new(),
             last_frame: Instant::now(),
             camera: OrbitCamera::starter(),
@@ -75,18 +81,55 @@ impl App {
             touches: HashMap::new(),
             touch_start: HashMap::new(),
             gizmo_drag: None,
+            controls: Controls::default(),
             free_drag: None,
             pinch_distance: None,
             mouse_drag: None,
             cursor: (0.0, 0.0),
             object_ids: Vec::new(),
             viewport_px: (0.0, 0.0, 1.0, 1.0),
-            scene_path,
         }
     }
 }
 
 impl App {
+    /// True when the mouse is over a panel, popup or floating bar.
+    fn over_ui(&self) -> bool {
+        let ppp = self.egui_ctx.pixels_per_point();
+        let point = egui::pos2(self.cursor.0 as f32 / ppp, self.cursor.1 as f32 / ppp);
+        let (vx, vy, vw, vh) = self.viewport_px;
+        let (x, y) = (self.cursor.0 as f32, self.cursor.1 as f32);
+        x < vx
+            || y < vy
+            || x > vx + vw
+            || y > vy + vh
+            || self
+                .egui_ctx
+                .layer_id_at(point)
+                .is_some_and(|layer| layer.order != egui::Order::Background)
+            || self.editor.ui_rects.iter().any(|r| r.contains(point))
+    }
+
+    /// Gives a press to the game's canvas controls. True if they took it.
+    fn press_control(&mut self, touch: u64, pos: (f64, f64)) -> bool {
+        if self.editor.is_editing() {
+            return false;
+        }
+        let (_, _, width, height) = self.viewport_px;
+        let pos = (pos.0 as f32, pos.1 as f32);
+        match self
+            .controls
+            .press(&self.editor.scene, touch, pos, (width, height))
+        {
+            Press::None => false,
+            Press::Button(id) => {
+                self.editor.press_button(&id);
+                true
+            }
+            Press::Stick => true,
+        }
+    }
+
     fn render(&mut self) {
         let (Some(window), Some(gpu), Some(egui_state)) = (
             self.window.clone(),
@@ -97,32 +140,13 @@ impl App {
         };
 
         let now = Instant::now();
-        self.fps.tick(now.duration_since(self.last_frame));
+        let frame_dt = now.duration_since(self.last_frame);
+        self.fps.tick(frame_dt);
         self.last_frame = now;
 
-        let window_size = window.inner_size();
-        if window_size.width > 0
-            && window_size.height > 0
-            && (window_size.width != gpu.config.width || window_size.height != gpu.config.height)
-        {
-            gpu.resize(window_size.width, window_size.height);
-        }
-
-        let frame = match gpu.surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(frame)
-            | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
-            wgpu::CurrentSurfaceTexture::Outdated => {
-                let size = window.inner_size();
-                gpu.resize(size.width, size.height);
-                return;
-            }
-            // Timeout/Occluded/Lost/Validation: skip this frame,
-            // the loop will ask for another redraw.
-            _ => return,
+        let Some(frame) = gpu.next_frame(&window) else {
+            return;
         };
-        let view = frame
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor::default());
 
         // Transparent diagnostics text, bottom-right (Step 6).
         let raw_input = egui_state.take_egui_input(&window);
@@ -142,59 +166,75 @@ impl App {
             surface_px: [gpu.config.width, gpu.config.height],
             native_ppp: window.scale_factor() as f32,
         };
+        if let Some((yaw, pitch)) = self.editor.view_request.take() {
+            self.camera.yaw = yaw;
+            self.camera.pitch = pitch;
+        }
+        if let Some((center, radius)) = self.editor.focus_request.take() {
+            self.camera.focus(center, radius);
+        }
+        // Capped so a stalled frame cannot throw the camera far away.
+        let step = self.editor.fly_input * 6.0 * frame_dt.as_secs_f32().min(0.1);
+        self.camera.fly(step);
         self.editor.camera_yaw = self.camera.yaw;
         self.editor.camera_pitch = self.camera.pitch;
+        self.editor.gizmo_held = self.gizmo_drag.is_some();
         let editor = &mut self.editor;
         let full_output = self.egui_ctx.run_pass(raw_input, |ctx| {
+            let size = editor.viewport_rect.size();
+            if size.x > 0.0 && size.y > 0.0 {
+                editor.view_proj = self.camera.view_projection(size.x / size.y);
+            }
             editor::show(ctx, editor, &frame_info);
             if editor.show_diagnostics {
                 checker::show(ctx, &info);
             }
         });
+        if self.editor.is_editing() || !self.editor.viewport_active() {
+            self.controls.clear();
+        }
+        let dt = frame_dt.as_secs_f32().min(0.1);
+        for key in self.controls.tick(dt, self.viewport_px.3) {
+            self.editor.key_object(key);
+        }
+        // Physics runs after the UI pass so a Play press this frame already
+        // counts; only `Playing` feeds time in (Pause adds none).
+        self.editor.advance_physics(frame_dt.as_secs_f32());
+        if !self.editor.viewport_active() {
+            // Fingers on the 3D view before the tab changed stop here.
+            self.touches.clear();
+            self.touch_start.clear();
+            self.gizmo_drag = None;
+            self.mouse_drag = None;
+        }
+        if !self.editor.is_editing() {
+            // A drag that began before Play must not keep editing.
+            self.gizmo_drag = None;
+        }
         if std::mem::take(&mut self.editor.save_requested) {
-            match &self.scene_path {
-                Some(path) => self.editor.save_scene_file(path),
-                None => log::warn!("save requested but no writable folder is available"),
-            }
+            self.editor.save();
         }
-        // Dynamic objects: every visible non-ground node is a
-        // renderer object; shape from its stored kind, not its name.
-        let mut objects = Vec::new();
-        let mut ids = Vec::new();
-        for node in self.editor.scene.nodes() {
-            if !node.visible || node.kind == ainsoft_core::NodeKind::Ground {
-                continue;
-            }
-            let (kind, half) = match node.kind {
-                ainsoft_core::NodeKind::Sphere => {
-                    (ObjectKind::Sphere, ainsoft_core::glam::Vec3::splat(0.5))
-                }
-                ainsoft_core::NodeKind::Cylinder => (
-                    ObjectKind::Cylinder,
-                    ainsoft_core::glam::Vec3::new(0.4, 0.5, 0.4),
-                ),
-                _ => (ObjectKind::Cube, ainsoft_core::glam::Vec3::splat(0.5)),
-            };
-            objects.push(SceneObject {
-                kind,
-                center: node.transform.position,
-                half,
-                rotation: node.transform.rotation,
-                scale: node.transform.scale,
-                tint: [
-                    node.material.base_color[0].powf(2.2),
-                    node.material.base_color[1].powf(2.2),
-                    node.material.base_color[2].powf(2.2),
-                ],
-            });
-            ids.push(node.id);
-        }
+        let srgb_surface = gpu.config.format.is_srgb();
+        let (objects, ids) = scene_objects(&self.editor.scene, self.editor.session(), srgb_surface);
         let selected_index = self
             .editor
             .selected
             .and_then(|id| ids.iter().position(|n| *n == id));
         gpu.scene.set_objects(objects);
         gpu.scene.select_index(selected_index);
+        let group = self.editor.targets();
+        gpu.scene.set_group(
+            ids.iter()
+                .enumerate()
+                .filter(|(i, id)| Some(*i) != selected_index && group.contains(id))
+                .map(|(i, _)| i)
+                .collect(),
+        );
+        // Select only selects: no arrows to show or grab.
+        gpu.scene.set_gizmo_visible(
+            self.editor.tool != editor::Tool::Select && !self.editor.primary_locked(),
+        );
+        gpu.scene.set_pivot(self.editor.group_pivot());
         gpu.scene.set_gizmo_mode(match self.editor.tool {
             editor::Tool::Rotate => GizmoMode::Rotate,
             editor::Tool::Scale => GizmoMode::Scale,
@@ -210,99 +250,42 @@ impl App {
             (rect.width() * ppp).max(1.0),
             (rect.height() * ppp).max(1.0),
         );
-        egui_state.handle_platform_output(&window, full_output.platform_output);
-
-        let paint_jobs = self
-            .egui_ctx
-            .tessellate(full_output.shapes, full_output.pixels_per_point);
-        let screen = egui_wgpu::ScreenDescriptor {
-            size_in_pixels: [gpu.config.width, gpu.config.height],
-            pixels_per_point: full_output.pixels_per_point,
-        };
-
-        for (id, deltas) in &full_output.textures_delta.set {
-            for delta in deltas {
-                gpu.egui_renderer
-                    .update_texture(&gpu.device, &gpu.queue, *id, delta);
+        // egui-winit's Android clipboard stays inside the app, so hand
+        // copied text to the system as well.
+        if cfg!(target_os = "android") {
+            for command in &full_output.platform_output.commands {
+                if let egui::OutputCommand::CopyText(text) = command {
+                    crate::clipboard::set(&self.egui_ctx, text);
+                }
             }
         }
+        egui_state.handle_platform_output(&window, full_output.platform_output);
 
-        let mut encoder = gpu
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("ainsoft frame"),
-            });
-        let user_buffers = gpu.egui_renderer.update_buffers(
-            &gpu.device,
-            &gpu.queue,
-            &mut encoder,
-            &paint_jobs,
-            &screen,
+        gpu.draw(
+            frame,
+            &self.egui_ctx,
+            full_output.shapes,
+            full_output.textures_delta,
+            full_output.pixels_per_point,
+            self.viewport_px,
+            &self.camera,
         );
-        {
-            let mut pass = encoder
-                .begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("ainsoft clear + overlay"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &view,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(CLEAR_COLOR),
-                            store: wgpu::StoreOp::Store,
-                        },
-                        depth_slice: None,
-                    })],
-                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                        view: &gpu.depth_view,
-                        // Depth is never read after this pass, so
-                        // discard it: tile-based mobile GPUs then skip
-                        // writing it back to memory.
-                        depth_ops: Some(wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(1.0),
-                            store: wgpu::StoreOp::Discard,
-                        }),
-                        stencil_ops: None,
-                    }),
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                })
-                .forget_lifetime();
-            // Step 4: cube under the orbit camera, full-screen
-            // viewport; egui overlay draws after it.
-            let (vx, vy, vw, vh) = self.viewport_px;
-            let (sw, sh) = (gpu.config.width as f32, gpu.config.height as f32);
-            let vx = vx.clamp(0.0, (sw - 1.0).max(0.0));
-            let vy = vy.clamp(0.0, (sh - 1.0).max(0.0));
-            let vw = vw.clamp(1.0, (sw - vx).max(1.0));
-            let vh = vh.clamp(1.0, (sh - vy).max(1.0));
-            pass.set_viewport(vx, vy, vw, vh, 0.0, 1.0);
-            pass.set_scissor_rect(vx.max(0.0) as u32, vy.max(0.0) as u32, vw as u32, vh as u32);
-            gpu.scene.update(&gpu.queue, &self.camera, vw / vh);
-            gpu.scene.draw(&mut pass);
-            // egui draws full-screen again.
-            pass.set_viewport(
-                0.0,
-                0.0,
-                gpu.config.width as f32,
-                gpu.config.height as f32,
-                0.0,
-                1.0,
-            );
-            pass.set_scissor_rect(0, 0, gpu.config.width, gpu.config.height);
-            gpu.egui_renderer.render(&mut pass, &paint_jobs, &screen);
-        }
-        gpu.queue.submit(
-            user_buffers
-                .into_iter()
-                .chain(std::iter::once(encoder.finish())),
-        );
-        gpu.queue.present(frame);
-
-        for id in &full_output.textures_delta.free {
-            gpu.egui_renderer.free_texture(id);
-        }
     }
+}
+
+/// Updates `held` for a modifier key. False for every other key.
+fn track_modifier(held: &mut ModifiersState, key: PhysicalKey, pressed: bool) -> bool {
+    let PhysicalKey::Code(code) = key else {
+        return false;
+    };
+    let modifier = match code {
+        KeyCode::ControlLeft | KeyCode::ControlRight => ModifiersState::CONTROL,
+        KeyCode::ShiftLeft | KeyCode::ShiftRight => ModifiersState::SHIFT,
+        KeyCode::AltLeft | KeyCode::AltRight => ModifiersState::ALT,
+        _ => return false,
+    };
+    held.set(modifier, pressed);
+    true
 }
 
 impl ApplicationHandler for App {
@@ -342,6 +325,9 @@ impl ApplicationHandler for App {
     }
 
     fn suspended(&mut self, _event_loop: &ActiveEventLoop) {
+        ainsoft_runtime::audio::stop();
+        // A backgrounded app can be killed at any time.
+        self.editor.autosave();
         // Android is taking the window; drop the GPU surface so the
         // next resume recreates it cleanly instead of crashing.
         self.gpu = None;
@@ -350,14 +336,17 @@ impl ApplicationHandler for App {
         // egui context must start over too or the UI renders blank.
         self.egui_ctx = egui::Context::default();
         self.egui_state = None;
+        self.modifiers = ModifiersState::empty();
         // Fingers lifted while suspended never send Ended; stale
         // touches would make one finger look like a pinch.
         self.touches.clear();
         self.touch_start.clear();
         self.gizmo_drag = None;
+        self.controls.clear();
         self.pinch_distance = None;
         self.mouse_drag = None;
         self.free_drag = None;
+        self.editor.fly_input = ainsoft_core::glam::Vec3::ZERO;
     }
 
     fn window_event(
@@ -367,10 +356,48 @@ impl ApplicationHandler for App {
         event: WindowEvent,
     ) {
         if let (Some(window), Some(state)) = (self.window.clone(), self.egui_state.as_mut()) {
+            // winit's Android backend never reports Ctrl or Shift, which
+            // leaves a hardware keyboard without any shortcuts.
+            if cfg!(target_os = "android") {
+                match &event {
+                    WindowEvent::KeyboardInput { event: key, .. } => {
+                        let pressed = key.state == ElementState::Pressed;
+                        if track_modifier(&mut self.modifiers, key.physical_key, pressed) {
+                            let changed = WindowEvent::ModifiersChanged(self.modifiers.into());
+                            let _ = state.on_window_event(&window, &changed);
+                        } else if pressed
+                            && self.modifiers.control_key()
+                            && key.physical_key == PhysicalKey::Code(KeyCode::KeyV)
+                        {
+                            state.set_clipboard_text(crate::clipboard::get(&self.egui_ctx));
+                        }
+                    }
+                    // A key released elsewhere must not stay held.
+                    WindowEvent::Focused(false) => {
+                        self.modifiers = ModifiersState::empty();
+                        let changed = WindowEvent::ModifiersChanged(self.modifiers.into());
+                        let _ = state.on_window_event(&window, &changed);
+                    }
+                    _ => {}
+                }
+            }
             let _ = state.on_window_event(&window, &event);
         }
         match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::CloseRequested => {
+                self.editor.autosave();
+                event_loop.exit();
+            }
+            // Hardware keyboard: `on key <name>:` blocks during Play.
+            WindowEvent::KeyboardInput { event, .. }
+                if event.state == ElementState::Pressed
+                    && !event.repeat
+                    && !self.egui_ctx.egui_wants_keyboard_input() =>
+            {
+                if let Some(name) = key_name(&event.logical_key) {
+                    self.editor.key_object(&name);
+                }
+            }
             WindowEvent::Resized(size) => {
                 if let Some(gpu) = self.gpu.as_mut() {
                     gpu.resize(size.width, size.height);
@@ -391,7 +418,8 @@ impl ApplicationHandler for App {
                         // Outside the 3D viewport = panel/bar UI.
                         // egui_wants_pointer_input lags one event, so
                         // test the rect directly or tool taps deselect.
-                        if pos.0 < 0.0
+                        if !self.editor.viewport_active()
+                            || pos.0 < 0.0
                             || pos.1 < 0.0
                             || pos.0 > width as f64
                             || pos.1 > height as f64
@@ -405,7 +433,12 @@ impl ApplicationHandler for App {
                             touch.location.x as f32 / ppp,
                             touch.location.y as f32 / ppp,
                         );
-                        if self.editor.ui_rects.iter().any(|r| r.contains(point)) {
+                        // Popups (color picker, menus) float over the view too.
+                        let on_popup = self
+                            .egui_ctx
+                            .layer_id_at(point)
+                            .is_some_and(|layer| layer.order != egui::Order::Background);
+                        if on_popup || self.editor.ui_rects.iter().any(|r| r.contains(point)) {
                             return;
                         }
                         // The panel resize grab zone reaches into the viewport;
@@ -416,6 +449,9 @@ impl ApplicationHandler for App {
                         {
                             return;
                         }
+                        if self.press_control(touch.id, pos) {
+                            return;
+                        }
                         self.touches.insert(touch.id, pos);
                         self.touch_start.insert(touch.id, (pos, Instant::now()));
                         self.pinch_distance = None;
@@ -424,7 +460,7 @@ impl ApplicationHandler for App {
                             self.touch_start.clear();
                         }
                         // Grab a gizmo arrow before orbiting.
-                        if self.touches.len() == 1 {
+                        if self.touches.len() == 1 && self.editor.is_editing() {
                             if let Some(gpu) = self.gpu.as_ref() {
                                 if let Some(axis) = gpu.scene.gizmo_grab(
                                     &self.camera,
@@ -434,11 +470,33 @@ impl ApplicationHandler for App {
                                     height,
                                 ) {
                                     self.gizmo_drag = Some((touch.id, axis));
+                                    self.editor.begin_drag();
+                                }
+                                if self.gizmo_drag.is_none()
+                                    && !self.editor.fly_mode
+                                    && self.editor.tool == editor::Tool::Rotate
+                                    && !self.editor.primary_locked()
+                                    && gpu.scene.selected_hit(
+                                        &self.camera,
+                                        pos.0 as f32,
+                                        pos.1 as f32,
+                                        width,
+                                        height,
+                                    )
+                                {
+                                    self.free_drag = Some(touch.id);
                                 }
                             }
                         }
                     }
                     TouchPhase::Moved => {
+                        if self.controls.moved(touch.id, (pos.0 as f32, pos.1 as f32)) {
+                            return;
+                        }
+                        // Fingers that began on a panel are never tracked.
+                        if !self.touches.contains_key(&touch.id) {
+                            return;
+                        }
                         if let Some(previous) = self.touches.insert(touch.id, pos) {
                             if let Some((drag_id, axis)) = self.gizmo_drag {
                                 if drag_id == touch.id && self.touches.len() == 1 {
@@ -446,9 +504,11 @@ impl ApplicationHandler for App {
                                         .gpu
                                         .as_ref()
                                         .and_then(|gpu| {
-                                            gpu.scene
-                                                .selected()
-                                                .and_then(|i| gpu.scene.object_center(i))
+                                            gpu.scene.pivot().or_else(|| {
+                                                gpu.scene
+                                                    .selected()
+                                                    .and_then(|i| gpu.scene.object_center(i))
+                                            })
                                         })
                                         .unwrap_or_default();
                                     let axis_dir = {
@@ -459,7 +519,9 @@ impl ApplicationHandler for App {
                                             .map(|(_, rotation, _)| rotation)
                                             .unwrap_or(ainsoft_core::glam::Quat::IDENTITY);
                                         let local = ainsoft_core::glam::Vec3::AXES[axis];
-                                        if self.editor.tool == editor::Tool::Scale {
+                                        if self.editor.tool == editor::Tool::Scale
+                                            && self.editor.group_pivot().is_none()
+                                        {
                                             rotation * local
                                         } else {
                                             local
@@ -491,7 +553,21 @@ impl ApplicationHandler for App {
                                             height,
                                         )
                                     };
-                                    if let Some(gpu) = self.gpu.as_mut() {
+                                    let amount = self.editor.snap_amount(axis, amount);
+                                    if amount == 0.0 {
+                                        return;
+                                    }
+                                    if self.editor.group_pivot().is_some() {
+                                        self.editor.transform_group(axis, amount);
+                                        if axis != 1
+                                            && matches!(
+                                                self.editor.tool,
+                                                editor::Tool::Move | editor::Tool::Select
+                                            )
+                                        {
+                                            self.editor.settle_on_surface();
+                                        }
+                                    } else if let Some(gpu) = self.gpu.as_mut() {
                                         match self.editor.tool {
                                             editor::Tool::Rotate => {
                                                 gpu.scene.rotate_selected(axis, amount)
@@ -504,16 +580,39 @@ impl ApplicationHandler for App {
                                         if let Some((center, rotation, scale)) =
                                             gpu.scene.selected_transform()
                                         {
-                                            if let Some(node) = self
-                                                .editor
-                                                .selected
-                                                .and_then(|id| self.editor.scene.node_mut(id))
+                                            self.editor.transform_primary(
+                                                ainsoft_core::Transform {
+                                                    position: ainsoft_core::clamp_position(center),
+                                                    rotation,
+                                                    scale,
+                                                },
+                                            );
+                                            if axis != 1
+                                                && matches!(
+                                                    self.editor.tool,
+                                                    editor::Tool::Move | editor::Tool::Select
+                                                )
                                             {
-                                                node.transform.position = center;
-                                                node.transform.rotation = rotation;
-                                                node.transform.scale = scale;
+                                                self.editor.settle_on_surface();
                                             }
                                         }
+                                    }
+                                }
+                            } else if self.free_drag == Some(touch.id) {
+                                if let Some(gpu) = self.gpu.as_mut() {
+                                    gpu.scene.rotate_selected_free(
+                                        &self.camera,
+                                        (pos.0 - previous.0) as f32,
+                                        (pos.1 - previous.1) as f32,
+                                    );
+                                    if let Some((center, rotation, scale)) =
+                                        gpu.scene.selected_transform()
+                                    {
+                                        self.editor.transform_primary(ainsoft_core::Transform {
+                                            position: center,
+                                            rotation,
+                                            scale,
+                                        });
                                     }
                                 }
                             } else if self.touches.len() == 1 {
@@ -528,12 +627,19 @@ impl ApplicationHandler for App {
                                     })
                                     .unwrap_or(0.0);
                                 if moved > 10.0 {
-                                    self.camera.orbit(
-                                        (pos.0 - previous.0) as f32,
-                                        (pos.1 - previous.1) as f32,
-                                    );
+                                    let dx = (pos.0 - previous.0) as f32;
+                                    let dy = (pos.1 - previous.1) as f32;
+                                    if self.editor.fly_mode {
+                                        self.camera.look(dx, dy);
+                                    } else {
+                                        self.camera.orbit(dx, dy);
+                                    }
                                 }
                             } else if self.touches.len() == 2 {
+                                self.camera.pan(
+                                    (pos.0 - previous.0) as f32 * 0.5,
+                                    (pos.1 - previous.1) as f32 * 0.5,
+                                );
                                 let points: Vec<_> = self.touches.values().collect();
                                 let distance = ((points[0].0 - points[1].0).powi(2)
                                     + (points[0].1 - points[1].1).powi(2))
@@ -548,6 +654,7 @@ impl ApplicationHandler for App {
                         }
                     }
                     TouchPhase::Ended | TouchPhase::Cancelled => {
+                        self.controls.release(touch.id);
                         if self.free_drag == Some(touch.id) {
                             self.free_drag = None;
                         }
@@ -566,6 +673,7 @@ impl ApplicationHandler for App {
                                     ((pos.0 - start.0).powi(2) + (pos.1 - start.1).powi(2)).sqrt();
                                 if moved < 24.0 && when.elapsed().as_millis() < 350 {
                                     if let Some(gpu) = self.gpu.as_mut() {
+                                        let previous = gpu.scene.selected();
                                         gpu.scene.tap(
                                             &self.camera,
                                             pos.0 as f32,
@@ -573,10 +681,23 @@ impl ApplicationHandler for App {
                                             width,
                                             height,
                                         );
-                                        self.editor.selected = gpu
+                                        let tapped = gpu
                                             .scene
                                             .selected()
                                             .and_then(|i| self.object_ids.get(i).copied());
+                                        if self.editor.is_editing() {
+                                            self.editor.pick(tapped);
+                                        } else {
+                                            // Play tap = script event, not a
+                                            // selection change.
+                                            gpu.scene.select_index(previous);
+                                            if let Some(name) = tapped
+                                                .and_then(|id| self.editor.scene.node(id))
+                                                .map(|node| node.name.clone())
+                                            {
+                                                self.editor.tap_object(&name);
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -599,24 +720,40 @@ impl ApplicationHandler for App {
                             && cy >= vy as f64
                             && cx <= (vx + vw) as f64
                             && cy <= (vy + vh) as f64;
-                        inside.then_some(self.cursor)
+                        let pos = (cx - f64::from(vx), cy - f64::from(vy));
+                        let free = inside
+                            && self.editor.viewport_active()
+                            && !self.over_ui()
+                            && !self.press_control(MOUSE, pos);
+                        free.then_some(self.cursor)
                     }
-                    ElementState::Released => None,
+                    ElementState::Released => {
+                        self.controls.release(MOUSE);
+                        None
+                    }
                 };
             }
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor = (position.x, position.y);
+                let (vx, vy, ..) = self.viewport_px;
+                self.controls
+                    .moved(MOUSE, (position.x as f32 - vx, position.y as f32 - vy));
                 if let Some(previous) = self.mouse_drag {
-                    self.camera.orbit(
-                        (position.x - previous.0) as f32,
-                        (position.y - previous.1) as f32,
-                    );
+                    let dx = (position.x - previous.0) as f32;
+                    let dy = (position.y - previous.1) as f32;
+                    if self.editor.fly_mode {
+                        self.camera.look(dx, dy);
+                    } else {
+                        self.camera.orbit(dx, dy);
+                    }
                 }
                 if self.mouse_drag.is_some() {
                     self.mouse_drag = Some((position.x, position.y));
                 }
             }
-            WindowEvent::MouseWheel { delta, .. } => {
+            WindowEvent::MouseWheel { delta, .. }
+                if self.editor.viewport_active() && !self.over_ui() =>
+            {
                 let lines = match delta {
                     MouseScrollDelta::LineDelta(_, y) => y,
                     MouseScrollDelta::PixelDelta(pos) => pos.y as f32 * 0.01,
@@ -635,5 +772,22 @@ impl ApplicationHandler for App {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ctrl_is_held_between_press_and_release() {
+        let mut held = ModifiersState::empty();
+        let ctrl = PhysicalKey::Code(KeyCode::ControlLeft);
+        assert!(track_modifier(&mut held, ctrl, true));
+        assert!(held.control_key());
+        let v = PhysicalKey::Code(KeyCode::KeyV);
+        assert!(!track_modifier(&mut held, v, true));
+        assert!(track_modifier(&mut held, ctrl, false));
+        assert!(held.is_empty());
     }
 }

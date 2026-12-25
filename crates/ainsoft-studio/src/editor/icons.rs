@@ -3,9 +3,9 @@
 
 use std::f32::consts::{PI, TAU};
 
-use egui::{pos2, Color32, Painter, Pos2, Rect, Shape, Stroke, StrokeKind};
+use egui::{pos2, Color32, CornerRadius, Painter, Pos2, Rect, Shape, Stroke, StrokeKind};
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub(crate) enum Icon {
     Undo,
     Redo,
@@ -15,6 +15,17 @@ pub(crate) enum Icon {
     Layout,
     Code,
     Play,
+    Expand,
+    Minimize,
+    Compress,
+    Lock,
+    Sun,
+    Ungroup,
+    Unlock,
+    Cone,
+    Capsule,
+    Torus,
+    Plane,
     Pause,
     Stop,
     Menu,
@@ -37,6 +48,15 @@ pub(crate) enum Icon {
     Grid,
     Check,
     Layers,
+    Folder,
+    File,
+    Globe,
+    Pencil,
+    ArrowUp,
+    ArrowDown,
+    Close,
+    Cut,
+    Paste,
 }
 
 /// Points on an ellipse arc, in unit-box coordinates.
@@ -53,7 +73,7 @@ impl Icon {
     /// Paints the icon centered on `c`, fitting a `size` x `size` box.
     pub(crate) fn paint(self, p: &Painter, c: Pos2, size: f32, color: Color32) {
         let q = |x: f32, y: f32| pos2(c.x + x * size, c.y + y * size);
-        let st = Stroke::new(1.6, color);
+        let st = Stroke::new(if self == Icon::Expand { 3.2 } else { 1.6 }, color);
         let add = |s: Shape| {
             p.add(s);
         };
@@ -249,6 +269,95 @@ impl Icon {
                 add(path(&[(-0.1, 0.4), (-0.42, 0.4), (-0.42, 0.08)]));
                 add(path(&[(-0.42, 0.4), (-0.05, 0.05)]));
             }
+            Icon::Expand => {
+                // Four arrows pointing out, like the reference icon.
+                add(path(&[(0.0, -0.42), (0.0, -0.12)]));
+                add(path(&[(-0.14, -0.30), (0.0, -0.44), (0.14, -0.30)]));
+                add(path(&[(0.0, 0.42), (0.0, 0.12)]));
+                add(path(&[(-0.14, 0.30), (0.0, 0.44), (0.14, 0.30)]));
+                add(path(&[(-0.42, 0.0), (-0.12, 0.0)]));
+                add(path(&[(-0.30, -0.14), (-0.44, 0.0), (-0.30, 0.14)]));
+                add(path(&[(0.42, 0.0), (0.12, 0.0)]));
+                add(path(&[(0.30, -0.14), (0.44, 0.0), (0.30, 0.14)]));
+            }
+            Icon::Compress => {
+                // Four arrows pointing in.
+                add(path(&[(0.0, -0.42), (0.0, -0.16)]));
+                add(path(&[(-0.14, -0.28), (0.0, -0.14), (0.14, -0.28)]));
+                add(path(&[(0.0, 0.42), (0.0, 0.16)]));
+                add(path(&[(-0.14, 0.28), (0.0, 0.14), (0.14, 0.28)]));
+                add(path(&[(-0.42, 0.0), (-0.16, 0.0)]));
+                add(path(&[(-0.28, -0.14), (-0.14, 0.0), (-0.28, 0.14)]));
+                add(path(&[(0.42, 0.0), (0.16, 0.0)]));
+                add(path(&[(0.28, -0.14), (0.14, 0.0), (0.28, 0.14)]));
+            }
+            Icon::Cone => {
+                add(closed(&[(0.0, -0.42), (0.36, 0.34), (-0.36, 0.34)]));
+                add(path(&arc(0.0, 0.34, 0.36, 0.10, 0.0, PI, 12)));
+            }
+            Icon::Capsule => {
+                add(path(&arc(0.0, -0.18, 0.24, 0.24, PI, TAU, 12)));
+                add(path(&arc(0.0, 0.18, 0.24, 0.24, 0.0, PI, 12)));
+                add(path(&[(-0.24, -0.18), (-0.24, 0.18)]));
+                add(path(&[(0.24, -0.18), (0.24, 0.18)]));
+            }
+            Icon::Torus => {
+                add(path(&arc(0.0, 0.0, 0.42, 0.42, 0.0, TAU, 24)));
+                add(path(&arc(0.0, 0.0, 0.18, 0.18, 0.0, TAU, 16)));
+            }
+            Icon::Plane => {
+                add(closed(&[
+                    (-0.42, 0.22),
+                    (-0.12, -0.22),
+                    (0.42, -0.22),
+                    (0.12, 0.22),
+                ]));
+            }
+            Icon::Lock => {
+                add(Shape::rect_stroke(
+                    rect(-0.34, -0.02, 0.34, 0.42),
+                    CornerRadius::same(2),
+                    st,
+                    StrokeKind::Inside,
+                ));
+                add(path(&arc(0.0, -0.02, 0.22, 0.30, PI, TAU, 12)));
+                add(Shape::circle_filled(q(0.0, 0.20), size * 0.07, color));
+            }
+            Icon::Unlock => {
+                add(Shape::rect_stroke(
+                    rect(-0.34, -0.02, 0.34, 0.42),
+                    CornerRadius::same(2),
+                    st,
+                    StrokeKind::Inside,
+                ));
+                // Shackle swung open to the side.
+                add(path(&arc(0.30, -0.20, 0.20, 0.24, PI, TAU, 12)));
+                add(path(&[(0.10, -0.20), (0.10, -0.02)]));
+                add(Shape::circle_filled(q(0.0, 0.20), size * 0.07, color));
+            }
+            Icon::Sun => {
+                add(path(&arc(0.0, 0.0, 0.18, 0.18, 0.0, TAU, 16)));
+                for i in 0..8 {
+                    let (sin, cos) = (i as f32 * TAU / 8.0).sin_cos();
+                    add(path(&[(0.30 * cos, 0.30 * sin), (0.44 * cos, 0.44 * sin)]));
+                }
+            }
+            Icon::Ungroup => {
+                // An open-topped folder with its contents lifting out.
+                add(path(&[
+                    (-0.2, -0.12),
+                    (-0.45, -0.12),
+                    (-0.45, 0.44),
+                    (0.45, 0.44),
+                    (0.45, -0.12),
+                    (0.2, -0.12),
+                ]));
+                add(path(&[(0.0, 0.22), (0.0, -0.44)]));
+                add(path(&[(-0.18, -0.26), (0.0, -0.44), (0.18, -0.26)]));
+            }
+            Icon::Minimize => {
+                add(path(&[(-0.4, 0.18), (0.4, 0.18)]));
+            }
             Icon::Plus => {
                 add(path(&[(0.0, -0.4), (0.0, 0.4)]));
                 add(path(&[(-0.4, 0.0), (0.4, 0.0)]));
@@ -308,6 +417,73 @@ impl Icon {
                     StrokeKind::Inside,
                 ));
                 add(path(&[(-0.2, 0.0), (-0.05, 0.16), (0.22, -0.14)]));
+            }
+            Icon::Folder => add(closed(&[
+                (-0.45, -0.32),
+                (-0.14, -0.32),
+                (-0.02, -0.18),
+                (0.45, -0.18),
+                (0.45, 0.34),
+                (-0.45, 0.34),
+            ])),
+            Icon::File => {
+                add(closed(&[
+                    (-0.32, -0.45),
+                    (0.1, -0.45),
+                    (0.34, -0.2),
+                    (0.34, 0.45),
+                    (-0.32, 0.45),
+                ]));
+                add(path(&[(0.1, -0.45), (0.1, -0.2), (0.34, -0.2)]));
+            }
+            Icon::Globe => {
+                add(closed(&arc(0.0, 0.0, 0.45, 0.45, 0.0, TAU, 24)));
+                add(closed(&arc(0.0, 0.0, 0.2, 0.45, 0.0, TAU, 20)));
+                add(path(&[(-0.45, 0.0), (0.45, 0.0)]));
+            }
+            Icon::Pencil => {
+                add(closed(&[
+                    (-0.42, 0.42),
+                    (-0.34, 0.18),
+                    (0.22, -0.38),
+                    (0.38, -0.22),
+                    (-0.18, 0.34),
+                ]));
+                add(path(&[(0.1, -0.26), (0.26, -0.1)]));
+            }
+            Icon::ArrowUp => {
+                add(path(&[(0.0, 0.38), (0.0, -0.36)]));
+                add(path(&[(-0.28, -0.08), (0.0, -0.36), (0.28, -0.08)]));
+            }
+            Icon::ArrowDown => {
+                add(path(&[(0.0, -0.38), (0.0, 0.36)]));
+                add(path(&[(-0.28, 0.08), (0.0, 0.36), (0.28, 0.08)]));
+            }
+            Icon::Close => {
+                add(path(&[(-0.28, -0.28), (0.28, 0.28)]));
+                add(path(&[(-0.28, 0.28), (0.28, -0.28)]));
+            }
+            Icon::Cut => {
+                add(closed(&arc(-0.24, 0.26, 0.14, 0.14, 0.0, TAU, 14)));
+                add(closed(&arc(0.24, 0.26, 0.14, 0.14, 0.0, TAU, 14)));
+                add(path(&[(-0.15, 0.15), (0.28, -0.42)]));
+                add(path(&[(0.15, 0.15), (-0.28, -0.42)]));
+            }
+            Icon::Paste => {
+                add(closed(&[
+                    (-0.34, -0.3),
+                    (0.34, -0.3),
+                    (0.34, 0.44),
+                    (-0.34, 0.44),
+                ]));
+                add(closed(&[
+                    (-0.16, -0.44),
+                    (0.16, -0.44),
+                    (0.16, -0.2),
+                    (-0.16, -0.2),
+                ]));
+                add(path(&[(-0.16, 0.06), (0.16, 0.06)]));
+                add(path(&[(-0.16, 0.24), (0.16, 0.24)]));
             }
             Icon::Layers => {
                 add(closed(&[

@@ -23,6 +23,36 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState, info: &FrameInfo) {
                 brand(ui);
                 ui.add_space(10.0);
 
+                // Back to lobby, like the reference: arrow + world name.
+                let world = st.current_world.clone();
+                let (rect, resp) = ui.allocate_exact_size(vec2(190.0, 40.0), egui::Sense::click());
+                ui.painter().rect_filled(
+                    rect,
+                    egui::CornerRadius::same(9),
+                    if resp.hovered() {
+                        theme::HOVER
+                    } else {
+                        theme::PANEL
+                    },
+                );
+                ui.painter().rect_stroke(
+                    rect,
+                    egui::CornerRadius::same(9),
+                    Stroke::new(1.0, theme::LINE_2),
+                    egui::StrokeKind::Inside,
+                );
+                ui.painter().text(
+                    egui::pos2(rect.left() + 16.0, rect.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    format!("<-  {world}"),
+                    egui::FontId::proportional(16.0),
+                    theme::TEXT,
+                );
+                if resp.clicked() {
+                    st.workspace = Workspace::Home;
+                }
+                ui.add_space(10.0);
+
                 let btn = vec2(40.0, 40.0);
                 if widgets::icon_button(ui, Icon::Undo, btn, Tone::Plain, false, st.can_undo())
                     .clicked()
@@ -55,12 +85,32 @@ pub(crate) fn show(ui: &mut egui::Ui, st: &mut EditorState, info: &FrameInfo) {
                     ui.ctx().request_repaint();
                 }
 
+                if Pill::new("Export")
+                    .style(PillStyle::Outlined)
+                    .height(40.0)
+                    .show(ui)
+                    .clicked()
+                {
+                    st.export_open = true;
+                }
                 ui.add_space((ui.available_width() - RUN_W - RIGHT_W - 40.0).max(8.0));
                 run_controls(ui, st);
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.add_space(14.0);
-                    widgets::icon_button(ui, Icon::Menu, btn, Tone::Plain, false, true);
+                    let menu = widgets::icon_button(ui, Icon::Menu, btn, Tone::Plain, false, true);
+                    egui::Popup::menu(&menu).show(|ui| {
+                        ui.set_min_width(170.0);
+                        if ui.button("Save").clicked() {
+                            st.save_requested = true;
+                        }
+                        if ui.button("Fullscreen").clicked() {
+                            st.toggle_fullscreen();
+                        }
+                        ui.checkbox(&mut st.show_explorer, "Explorer");
+                        ui.checkbox(&mut st.show_inspector, "Inspector");
+                        ui.checkbox(&mut st.show_console, "Console");
+                    });
                     fps_chip(ui, info.fps);
                 });
             });
@@ -141,7 +191,7 @@ fn run_controls(ui: &mut egui::Ui, st: &mut EditorState) {
     )
     .clicked()
     {
-        st.run = RunState::Playing;
+        st.play();
     }
     if widgets::icon_button(
         ui,
@@ -153,14 +203,10 @@ fn run_controls(ui: &mut egui::Ui, st: &mut EditorState) {
     )
     .clicked()
     {
-        st.run = match st.run {
-            RunState::Playing => RunState::Paused,
-            RunState::Paused => RunState::Playing,
-            RunState::Stopped => RunState::Stopped,
-        };
+        st.toggle_pause();
     }
     if widgets::icon_button(ui, Icon::Stop, size, Tone::Red, false, true).clicked() {
-        st.run = RunState::Stopped;
+        st.stop();
     }
 }
 
@@ -179,7 +225,7 @@ fn fps_chip(ui: &mut egui::Ui, fps: f32) {
     );
 }
 
-fn decode_b64(input: &str) -> Vec<u8> {
+pub(crate) fn decode_b64(input: &str) -> Vec<u8> {
     let mut out = Vec::new();
     let mut acc = 0u32;
     let mut bits = 0;

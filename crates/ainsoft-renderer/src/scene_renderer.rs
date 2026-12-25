@@ -10,6 +10,7 @@ use wgpu::util::DeviceExt;
 use crate::camera::OrbitCamera;
 use crate::mesh::{cube_indices, cube_vertices, Vertex};
 use crate::primitives::{self, MeshData};
+use std::collections::BTreeMap;
 
 /// Depth format shared by the pipeline and the studio surface.
 pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -31,8 +32,13 @@ pub struct SceneRenderer {
     gizmo_pipeline: wgpu::RenderPipeline,
     objects: Vec<SceneObject>,
     selected: Option<usize>,
+    /// Other members of a multi-selection: outlined, no gizmo.
+    group: Vec<usize>,
+    gizmo_visible: bool,
     scene_dirty: bool,
     gizmo_mode: GizmoMode,
+    /// Shared gizmo position while several objects are selected.
+    pivot: Option<Vec3>,
 }
 
 /// One selectable primitive: kind, center, half extents.
@@ -44,6 +50,8 @@ pub struct SceneObject {
     pub rotation: Quat,
     pub scale: Vec3,
     pub tint: [f32; 3],
+    /// Gloss, metallic, emission.
+    pub surface: [f32; 3],
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -58,6 +66,10 @@ pub enum ObjectKind {
     Cube,
     Sphere,
     Cylinder,
+    Plane,
+    Cone,
+    Capsule,
+    Torus,
 }
 
 /// Gizmo arrow length in meters.
@@ -66,14 +78,15 @@ pub const GIZMO_LENGTH: f32 = 0.75;
 /// Overlay buffer layout: depth-tested outline first, gizmo after.
 /// Writing past the buffer is a wgpu validation error, which aborts
 /// the app on release builds, so every part is truncated to its cap.
-pub const MAX_OBJECTS: usize = 64;
-const OUTLINE_MAX_VERTICES: usize = 1536;
+pub const MAX_OBJECTS: usize = 512;
+const OUTLINE_MAX_VERTICES: usize = 65_536;
 /// Rotate mode is the largest gizmo: 3 rings x CIRCLE_SEGMENTS thick lines.
 /// (It used to be 512, which cut the Z ring off: 3 * 32 * 6 = 576.)
 const GIZMO_MAX_VERTICES: usize = 3 * CIRCLE_SEGMENTS * VERTS_PER_THICK_LINE;
 const OVERLAY_MAX_VERTICES: usize = OUTLINE_MAX_VERTICES + GIZMO_MAX_VERTICES;
 const CIRCLE_SEGMENTS: usize = 32;
-const OUTLINE_PAD: f32 = 1.0; // exact object size (user rule)
+/// Faces meeting at a sharper angle than this (cos 40) form a drawn edge.
+const CREASE_COS: f32 = 0.766;
 /// Meters per pixel per meter of camera distance.
 const PIXEL_PER_UNIT: f32 = 0.0010;
 /// Extra strands on each side of a line (2 gives 5 in total).
@@ -93,7 +106,8 @@ impl SceneRenderer {
         });
         let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("ainsoft scene mvp uniform"),
-            size: std::mem::size_of::<Mat4>() as u64,
+            // View-projection matrix, then the camera position.
+            size: (std::mem::size_of::<Mat4>() + 16) as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -101,7 +115,7 @@ impl SceneRenderer {
             label: Some("ainsoft scene bind group layout"),
             entries: &[wgpu::BindGroupLayoutEntry {
                 binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
                     has_dynamic_offset: false,
@@ -133,7 +147,7 @@ impl SceneRenderer {
                 buffers: &[Some(wgpu::VertexBufferLayout {
                     array_stride: std::mem::size_of::<Vertex>() as u64,
                     step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3],
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Float32x3],
                 })],
             },
             fragment: Some(wgpu::FragmentState {
@@ -177,7 +191,7 @@ impl SceneRenderer {
             "ainsoft gizmo pipeline",
             wgpu::CompareFunction::Always,
         );
-        let (vertices, indices) = build_scene(&starter_objects());
+        let (_vertices, indices) = build_scene(&starter_objects());
         let index_count = indices.len() as u32;
         let grid_vertices = primitives::grid(10);
         let grid_count = grid_vertices.len() as u32;
@@ -188,8 +202,9 @@ impl SceneRenderer {
         });
         // Capacity for MAX_OBJECTS spheres (largest primitive), so
         // add/duplicate/delete never reallocates GPU buffers.
-        let max_vertices = vertices.len() * MAX_OBJECTS;
-        let max_indices = indices.len() * MAX_OBJECTS;
+        let sphere = primitives::sphere(0.5, [1.0; 3]);
+        let max_vertices = sphere.vertices.len() * MAX_OBJECTS;
+        let max_indices = sphere.indices.len() * MAX_OBJECTS;
         let vertex_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("ainsoft scene vertices"),
             size: (max_vertices * std::mem::size_of::<Vertex>()) as u64,
@@ -224,8 +239,11 @@ impl SceneRenderer {
             gizmo_pipeline,
             objects: starter_objects(),
             selected: None,
+            group: Vec::new(),
+            gizmo_visible: true,
             scene_dirty: true,
             gizmo_mode: GizmoMode::Move,
+            pivot: None,
         }
     }
 
@@ -237,6 +255,12 @@ impl SceneRenderer {
             &self.uniform_buffer,
             0,
             bytemuck::bytes_of(&mvp.to_cols_array()),
+        );
+        let eye = camera.position().extend(1.0).to_array();
+        queue.write_buffer(
+            &self.uniform_buffer,
+            std::mem::size_of::<Mat4>() as u64,
+            bytemuck::bytes_of(&eye),
         );
         if self.scene_dirty {
             let (vertices, indices) = build_scene(&self.objects);
@@ -283,8 +307,25 @@ impl SceneRenderer {
         }
     }
 
+    pub fn set_group(&mut self, group: Vec<usize>) {
+        self.group = group;
+    }
+
+    /// Hidden for locked objects, which also cannot be grabbed.
+    pub fn set_gizmo_visible(&mut self, visible: bool) {
+        self.gizmo_visible = visible;
+    }
+
     pub fn selected(&self) -> Option<usize> {
         self.selected
+    }
+
+    pub fn set_pivot(&mut self, pivot: Option<Vec3>) {
+        self.pivot = pivot;
+    }
+
+    pub fn pivot(&self) -> Option<Vec3> {
+        self.pivot
     }
 
     pub fn object_center(&self, index: usize) -> Option<Vec3> {
@@ -296,16 +337,26 @@ impl SceneRenderer {
         let (origin, dir) = crate::picking::screen_ray(camera, x, y, width, height);
         let mut best: Option<(usize, f32)> = None;
         for (index, object) in self.objects.iter().enumerate() {
-            if let Some(distance) = crate::picking::ray_obb(
-                origin,
-                dir,
-                object.center,
-                object.half,
-                object.rotation,
-                object.scale,
-            ) {
-                if best.is_none_or(|(_, d)| distance < d) {
-                    best = Some((index, distance));
+            let precise = match object.kind {
+                ObjectKind::Sphere => {
+                    let to_center = object.center - origin;
+                    let along = to_center.dot(dir);
+                    along > 0.0 && (to_center - dir * along).length() <= 0.5 * object.scale.x
+                }
+                _ => true,
+            };
+            if precise {
+                if let Some(distance) = crate::picking::ray_obb(
+                    origin,
+                    dir,
+                    object.center,
+                    object.half,
+                    object.rotation,
+                    object.scale,
+                ) {
+                    if best.is_none_or(|(_, d)| distance < d) {
+                        best = Some((index, distance));
+                    }
                 }
             }
         }
@@ -321,7 +372,10 @@ impl SceneRenderer {
         width: f32,
         height: f32,
     ) -> Option<usize> {
-        let center = self.object_center(self.selected?)?;
+        if !self.gizmo_visible {
+            return None;
+        }
+        let center = self.pivot.or_else(|| self.object_center(self.selected?))?;
         let (origin, dir) = crate::picking::screen_ray(camera, x, y, width, height);
         let threshold = (camera.distance * 0.04).max(0.12);
         match self.gizmo_mode {
@@ -336,6 +390,7 @@ impl SceneRenderer {
                 let rotation = self
                     .selected
                     .and_then(|i| self.objects.get(i))
+                    .filter(|_| self.pivot.is_none())
                     .map(|o| o.rotation)
                     .unwrap_or(Quat::IDENTITY);
                 crate::picking::gizmo_axis_dirs(
@@ -377,7 +432,7 @@ impl SceneRenderer {
         if let Some(object) = self.selected.and_then(|i| self.objects.get_mut(i)) {
             // Drag amount arrives in meters; convert gently and
             // clamp per event so one swipe cannot spin many turns.
-            let step = radians.clamp(-0.25, 0.25);
+            let step = radians.clamp(-0.3, 0.3);
             object.rotation =
                 (Quat::from_axis_angle(Vec3::AXES[axis], step) * object.rotation).normalize();
             self.scene_dirty = true;
@@ -441,7 +496,7 @@ impl SceneRenderer {
         }
         if let Some(object) = self.selected.and_then(|i| self.objects.get_mut(i)) {
             let factor = amount.clamp(-0.5, 0.5).exp();
-            object.scale[axis] = (object.scale[axis] * factor).clamp(0.1, 10.0);
+            object.scale = scaled_along_axis(object.kind, object.scale, axis, factor);
             self.scene_dirty = true;
         }
     }
@@ -458,105 +513,17 @@ impl SceneRenderer {
         let Some(object) = self.selected.and_then(|i| self.objects.get(i)) else {
             return (Vec::new(), Vec::new());
         };
-        let mut outline = Vec::new();
-        let c = object.center;
-        let h = object.half * object.scale * OUTLINE_PAD;
-        let rot = object.rotation;
-        let color = OUTLINE_COLOR;
-        match object.kind {
-            ObjectKind::Cube => {
-                let corner =
-                    |sx: f32, sy: f32, sz: f32| c + rot * Vec3::new(sx * h.x, sy * h.y, sz * h.z);
-                let edges = [
-                    ((-1., -1., -1.), (1., -1., -1.)),
-                    ((-1., 1., -1.), (1., 1., -1.)),
-                    ((-1., -1., 1.), (1., -1., 1.)),
-                    ((-1., 1., 1.), (1., 1., 1.)),
-                    ((-1., -1., -1.), (-1., 1., -1.)),
-                    ((1., -1., -1.), (1., 1., -1.)),
-                    ((-1., -1., 1.), (-1., 1., 1.)),
-                    ((1., -1., 1.), (1., 1., 1.)),
-                    ((-1., -1., -1.), (-1., -1., 1.)),
-                    ((1., -1., -1.), (1., -1., 1.)),
-                    ((-1., 1., -1.), (-1., 1., 1.)),
-                    ((1., 1., -1.), (1., 1., 1.)),
-                ];
-                for (a, b) in edges {
-                    push_thick_line(
-                        &mut outline,
-                        corner(a.0, a.1, a.2),
-                        corner(b.0, b.1, b.2),
-                        color,
-                        eye,
-                        OUTLINE_LIFT,
-                    );
-                }
-            }
-            ObjectKind::Sphere => {
-                // Exact silhouette, non-uniform scale included:
-                // unit-sphere tangent circle mapped back to world.
-                let radii = (object.half * object.scale).max(Vec3::splat(1e-4));
-                let eye_unit = (rot.inverse() * (eye - c)) / radii;
-                let d = eye_unit.length();
-                if d > 1.02 {
-                    let view = eye_unit / d;
-                    let ring_center = view / d;
-                    let ring_radius = (1.0 - 1.0 / (d * d)).sqrt() * OUTLINE_PAD;
-                    let mut u = view.cross(Vec3::Y);
-                    if u.length_squared() < 1e-6 {
-                        u = view.cross(Vec3::X);
-                    }
-                    let u = u.normalize_or_zero();
-                    let v = view.cross(u).normalize_or_zero();
-                    let to_world = |p: Vec3| rot * (p * radii);
-                    push_ellipse(
-                        &mut outline,
-                        c + to_world(ring_center),
-                        to_world(u * ring_radius),
-                        to_world(v * ring_radius),
-                        color,
-                        eye,
-                        OUTLINE_LIFT,
-                    );
-                }
-            }
-            ObjectKind::Cylinder => {
-                let (x, z) = (rot * (Vec3::X * h.x), rot * (Vec3::Z * h.z));
-                let top = c + rot * (Vec3::Y * h.y);
-                let bottom = c - rot * (Vec3::Y * h.y);
-                push_ellipse(&mut outline, top, x, z, color, eye, OUTLINE_LIFT);
-                push_ellipse(&mut outline, bottom, x, z, color, eye, OUTLINE_LIFT);
-                // Two side lines at the silhouette, no seam in the middle.
-                let local_eye = rot.inverse() * (eye - c);
-                // Treat the oval cross-section as a unit circle.
-                let flat = Vec3::new(local_eye.x / h.x, 0.0, local_eye.z / h.z);
-                let d = flat.length();
-                if d > 1.05 {
-                    let dir = flat / d;
-                    let perp = Vec3::new(-dir.z, 0.0, dir.x);
-                    let cos = 1.0 / d;
-                    let sin = (1.0 - cos * cos).sqrt();
-                    for sign in [1.0, -1.0] {
-                        let p = dir * cos + perp * sin * sign;
-                        let offset = rot * Vec3::new(p.x * h.x, 0.0, p.z * h.z);
-                        push_thick_line(
-                            &mut outline,
-                            top + offset,
-                            bottom + offset,
-                            color,
-                            eye,
-                            OUTLINE_LIFT,
-                        );
-                    }
-                }
-            }
+        let c = self.pivot.unwrap_or(object.center);
+        let mut outline = mesh_outline(object, eye);
+        for other in self.group.iter().filter_map(|i| self.objects.get(*i)) {
+            outline.extend(mesh_outline(other, eye));
         }
         // Gizmo by tool: arrows (move), rings (rotate), cube tips (scale).
         let mut gizmo = Vec::new();
         let axis_colors = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.2, 1.0]];
         for (axis, arrow_color) in axis_colors.iter().enumerate() {
             let arrow_color = *arrow_color;
-            let dir = if self.gizmo_mode == GizmoMode::Scale {
+            let dir = if self.gizmo_mode == GizmoMode::Scale && self.pivot.is_none() {
                 object.rotation * Vec3::AXES[axis]
             } else {
                 Vec3::AXES[axis]
@@ -609,6 +576,9 @@ impl SceneRenderer {
                 }
             }
         }
+        if !self.gizmo_visible {
+            gizmo.clear();
+        }
         (outline, gizmo)
     }
 
@@ -633,9 +603,28 @@ impl SceneRenderer {
     }
 }
 
+/// Scale after dragging one gizmo axis by `factor`, keeping the shape
+/// invariants the scene format and the physics colliders rely on
+/// (`Scene::validate`, Inspector): a sphere stays uniform, a cylinder
+/// keeps X == Z. Without this, the Scale gizmo could turn a sphere into
+/// a flat disc while its collider (a ball) stayed round.
+pub fn scaled_along_axis(kind: ObjectKind, scale: Vec3, axis: usize, factor: f32) -> Vec3 {
+    let grown = (scale[axis] * factor).clamp(0.1, 10.0);
+    match kind {
+        ObjectKind::Sphere => Vec3::splat(grown),
+        ObjectKind::Cylinder if axis != 1 => Vec3::new(grown, scale.y, grown),
+        _ => {
+            let mut out = scale;
+            out[axis] = grown;
+            out
+        }
+    }
+}
+
 fn starter_objects() -> Vec<SceneObject> {
     vec![
         SceneObject {
+            surface: [0.0; 3],
             kind: ObjectKind::Cube,
             center: Vec3::new(0.0, 0.5, 0.0),
             half: Vec3::splat(0.5),
@@ -644,6 +633,7 @@ fn starter_objects() -> Vec<SceneObject> {
             tint: [1.0, 1.0, 1.0],
         },
         SceneObject {
+            surface: [0.0; 3],
             kind: ObjectKind::Sphere,
             center: Vec3::new(1.7, 0.5, 0.0),
             half: Vec3::splat(0.5),
@@ -652,6 +642,7 @@ fn starter_objects() -> Vec<SceneObject> {
             tint: [1.0, 1.0, 1.0],
         },
         SceneObject {
+            surface: [0.0; 3],
             kind: ObjectKind::Cylinder,
             center: Vec3::new(-1.7, 0.5, 0.0),
             half: Vec3::new(0.4, 0.5, 0.4),
@@ -662,18 +653,69 @@ fn starter_objects() -> Vec<SceneObject> {
     ]
 }
 
+fn object_mesh(kind: ObjectKind) -> MeshData {
+    match kind {
+        ObjectKind::Cube => MeshData {
+            vertices: cube_vertices().to_vec(),
+            indices: cube_indices().iter().map(|&i| i as u32).collect(),
+        },
+        ObjectKind::Sphere => primitives::sphere(0.5, [1.0, 1.0, 1.0]),
+        ObjectKind::Cylinder => primitives::cylinder(0.4, 1.0, [1.0, 1.0, 1.0]),
+        ObjectKind::Plane => primitives::plane(1.0, [1.0, 1.0, 1.0]),
+        ObjectKind::Cone => primitives::cone([1.0, 1.0, 1.0]),
+        ObjectKind::Capsule => primitives::capsule([1.0, 1.0, 1.0]),
+        ObjectKind::Torus => primitives::torus([1.0, 1.0, 1.0]),
+    }
+}
+
+/// Selection outline: the silhouette from the camera plus the visible
+/// sharp edges, so it always sits exactly on the drawn mesh.
+fn mesh_outline(object: &SceneObject, eye: Vec3) -> Vec<Vertex> {
+    let mesh = object_mesh(object.kind);
+    let points: Vec<Vec3> = mesh
+        .vertices
+        .iter()
+        .map(|v| object.center + object.rotation * (Vec3::from_array(v.position) * object.scale))
+        .collect();
+    // Seam and hard-edge vertices are duplicated, so match by position.
+    let key = |p: Vec3| (p * 10_000.0).round().as_ivec3().to_array();
+    let mut edges = BTreeMap::new();
+    for tri in mesh.indices.chunks(3) {
+        let p = [0, 1, 2].map(|i| points[tri[i] as usize]);
+        let normal = (p[1] - p[0]).cross(p[2] - p[0]).normalize_or_zero();
+        if normal == Vec3::ZERO {
+            continue;
+        }
+        let front = normal.dot(eye - p[0]) > 0.0;
+        for (a, b) in [(p[0], p[1]), (p[1], p[2]), (p[2], p[0])] {
+            let (ka, kb) = (key(a), key(b));
+            if ka == kb {
+                continue;
+            }
+            edges
+                .entry((ka.min(kb), ka.max(kb)))
+                .or_insert_with(|| (a, b, Vec::new()))
+                .2
+                .push((normal, front));
+        }
+    }
+    let mut out = Vec::new();
+    for (a, b, faces) in edges.into_values() {
+        let front = faces.iter().any(|f| f.1);
+        let back = faces.iter().any(|f| !f.1);
+        let sharp = faces.iter().any(|f| f.0.dot(faces[0].0) < CREASE_COS);
+        if front && (back || sharp) {
+            push_thick_line(&mut out, a, b, OUTLINE_COLOR, eye, OUTLINE_LIFT);
+        }
+    }
+    out
+}
+
 fn build_scene(objects: &[SceneObject]) -> (Vec<Vertex>, Vec<u32>) {
     let mut vertices = Vec::new();
     let mut indices = Vec::new();
     for object in objects {
-        let mesh = match object.kind {
-            ObjectKind::Cube => MeshData {
-                vertices: cube_vertices().to_vec(),
-                indices: cube_indices().iter().map(|&i| i as u32).collect(),
-            },
-            ObjectKind::Sphere => primitives::sphere(0.5, [1.0, 1.0, 1.0]),
-            ObjectKind::Cylinder => primitives::cylinder(0.4, 1.0, [1.0, 1.0, 1.0]),
-        };
+        let mesh = object_mesh(object.kind);
         let base = vertices.len() as u32;
         for vertex in mesh.vertices {
             vertices.push(Vertex {
@@ -683,6 +725,7 @@ fn build_scene(objects: &[SceneObject]) -> (Vec<Vertex>, Vec<u32>) {
                 // Material base color replaces the mesh color, so
                 // white really is white; shading gives the 3D look.
                 color: object.tint,
+                surface: object.surface,
                 normal: (object.rotation * (Vec3::from_array(vertex.normal) / object.scale))
                     .normalize_or_zero()
                     .to_array(),
@@ -696,11 +739,13 @@ fn build_scene(objects: &[SceneObject]) -> (Vec<Vertex>, Vec<u32>) {
 fn push_line(out: &mut Vec<Vertex>, a: Vec3, b: Vec3, color: [f32; 3]) {
     // Normal toward the light: lines stay full bright, unshaded.
     out.push(Vertex {
+        surface: [0.0; 3],
         position: a.into(),
         color,
         normal: [0.45, 0.8, 0.35],
     });
     out.push(Vertex {
+        surface: [0.0; 3],
         position: b.into(),
         color,
         normal: [0.45, 0.8, 0.35],
@@ -757,7 +802,7 @@ fn line_pipeline(
             buffers: &[Some(wgpu::VertexBufferLayout {
                 array_stride: std::mem::size_of::<Vertex>() as u64,
                 step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3],
+                attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Float32x3],
             })],
         },
         fragment: Some(wgpu::FragmentState {
@@ -809,5 +854,29 @@ mod tests {
             0.0,
         );
         assert_eq!(out.len(), VERTS_PER_THICK_LINE);
+    }
+
+    #[test]
+    fn sphere_scale_stays_uniform() {
+        let out = scaled_along_axis(ObjectKind::Sphere, Vec3::ONE, 0, 2.0);
+        assert_eq!(out, Vec3::splat(2.0));
+        let out = scaled_along_axis(ObjectKind::Sphere, Vec3::splat(1.5), 1, 0.5);
+        assert_eq!(out, Vec3::splat(0.75));
+    }
+
+    #[test]
+    fn cylinder_keeps_x_equal_z_but_height_is_free() {
+        let out = scaled_along_axis(ObjectKind::Cylinder, Vec3::ONE, 2, 2.0);
+        assert_eq!(out, Vec3::new(2.0, 1.0, 2.0));
+        let out = scaled_along_axis(ObjectKind::Cylinder, Vec3::ONE, 1, 3.0);
+        assert_eq!(out, Vec3::new(1.0, 3.0, 1.0));
+    }
+
+    #[test]
+    fn cube_scales_one_axis_and_clamps() {
+        let out = scaled_along_axis(ObjectKind::Cube, Vec3::ONE, 0, 100.0);
+        assert_eq!(out, Vec3::new(10.0, 1.0, 1.0));
+        let out = scaled_along_axis(ObjectKind::Cube, Vec3::ONE, 2, 0.0001);
+        assert_eq!(out, Vec3::new(1.0, 1.0, 0.1));
     }
 }

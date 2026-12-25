@@ -7,7 +7,24 @@ use crate::{Material, Transform};
 
 /// Bump when the JSON layout changes; loaders reject newer versions
 /// instead of silently misreading them.
-pub const SCENE_FORMAT_VERSION: u32 = 2;
+pub const SCENE_FORMAT_VERSION: u32 = 3;
+
+/// Farthest a node may be from the origin on any axis, in meters. Beyond
+/// this `f32` is too coarse for physics, and an infinite value would be
+/// written as `null`, which makes the file unloadable.
+pub const MAX_COORDINATE: f32 = 100_000.0;
+
+/// `position` kept finite and within `MAX_COORDINATE`.
+pub fn clamp_position(position: glam::Vec3) -> glam::Vec3 {
+    if position.is_finite() {
+        position.clamp(
+            glam::Vec3::splat(-MAX_COORDINATE),
+            glam::Vec3::splat(MAX_COORDINATE),
+        )
+    } else {
+        glam::Vec3::ZERO
+    }
+}
 
 /// Stable node handle. Ids are never reused inside one scene, so a
 /// stale selection in the editor cannot point at a different node.
@@ -23,6 +40,79 @@ pub enum NodeKind {
     Cube,
     Sphere,
     Cylinder,
+    Plane,
+    Cone,
+    Capsule,
+    Torus,
+    /// A folder in the hierarchy. Never drawn or simulated; its members
+    /// keep their own world transforms.
+    Group,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BodyType {
+    Static,
+    #[default]
+    Dynamic,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PhysicsSettings {
+    #[serde(default)]
+    pub body_type: BodyType,
+    #[serde(default = "default_mass")]
+    pub mass: f32,
+    #[serde(default)]
+    pub restitution: f32,
+    #[serde(default = "default_friction")]
+    pub friction: f32,
+}
+
+fn default_mass() -> f32 {
+    1.0
+}
+
+fn default_friction() -> f32 {
+    0.5
+}
+
+impl Default for PhysicsSettings {
+    fn default() -> Self {
+        Self {
+            body_type: BodyType::Dynamic,
+            mass: 1.0,
+            restitution: 0.0,
+            friction: 0.5,
+        }
+    }
+}
+
+impl PhysicsSettings {
+    pub fn sanitized(mut self) -> Self {
+        if !self.mass.is_finite() {
+            self.mass = 1.0;
+        }
+        self.mass = self.mass.clamp(0.01, 1000.0);
+        self.restitution = if self.restitution.is_finite() {
+            self.restitution.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        self.friction = if self.friction.is_finite() {
+            self.friction.clamp(0.0, 1.0)
+        } else {
+            0.5
+        };
+        self
+    }
+}
+
+fn default_script() -> String {
+    "on start:\n    say hello\n".to_string()
+}
+
+fn default_gravity() -> f32 {
+    -9.81
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -34,13 +124,31 @@ pub struct Node {
     pub parent: Option<NodeId>,
     pub transform: Transform,
     pub material: Material,
+    #[serde(default)]
+    pub physics: PhysicsSettings,
     pub visible: bool,
+    #[serde(default)]
+    pub script: String,
+    /// Listed under Environment in the Explorer (top-level nodes only).
+    #[serde(default)]
+    pub environment: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Scene {
     pub format_version: u32,
     pub name: String,
+    #[serde(default = "default_gravity")]
+    pub gravity: f32,
+    #[serde(default = "default_script")]
+    pub script: String,
+    #[serde(default)]
+    pub ui_elements: Vec<(String, String, f32, f32, f32, f32, bool)>,
+    /// Joystick touch zone [x, y, width, height] on the 1604x720 screen.
+    #[serde(default)]
+    pub joystick_zone: Option<[f32; 4]>,
+    #[serde(default)]
+    pub saved_data: std::collections::HashMap<String, String>,
     nodes: Vec<Node>,
     next_id: u64,
 }
@@ -50,6 +158,11 @@ impl Scene {
         Self {
             format_version: SCENE_FORMAT_VERSION,
             name: name.into(),
+            gravity: -9.81,
+            script: default_script(),
+            ui_elements: vec![("Score".into(), "Score: 0".into(), 3.0, 5.0, 1.0, 1.0, true)],
+            joystick_zone: None,
+            saved_data: Default::default(),
             nodes: Vec::new(),
             next_id: 1,
         }
@@ -105,7 +218,17 @@ impl Scene {
             parent,
             transform,
             material: Material::default(),
+            physics: PhysicsSettings {
+                body_type: if kind == NodeKind::Ground {
+                    BodyType::Static
+                } else {
+                    BodyType::Dynamic
+                },
+                ..PhysicsSettings::default()
+            },
             visible: true,
+            script: String::new(),
+            environment: false,
         });
         id
     }
@@ -125,6 +248,21 @@ impl Scene {
             }
         }
         self.nodes.retain(|node| !doomed.contains(&node.id));
+        true
+    }
+
+    /// Moves a node just before or after `anchor` in listing order.
+    /// Parents are not changed. False if either node is missing.
+    pub fn place(&mut self, id: NodeId, anchor: NodeId, after: bool) -> bool {
+        if id == anchor || self.node(anchor).is_none() {
+            return false;
+        }
+        let Some(from) = self.nodes.iter().position(|n| n.id == id) else {
+            return false;
+        };
+        let node = self.nodes.remove(from);
+        let to = self.nodes.iter().position(|n| n.id == anchor).unwrap_or(0);
+        self.nodes.insert(to + usize::from(after), node);
         true
     }
 
@@ -183,8 +321,8 @@ impl Scene {
                     NodeKind::Cube
                 };
             }
-            scene.format_version = SCENE_FORMAT_VERSION;
         }
+        scene.format_version = SCENE_FORMAT_VERSION;
         scene.validate()?;
         Ok(scene)
     }
@@ -225,10 +363,23 @@ impl Scene {
                 .transform
                 .scale
                 .clamp(glam::Vec3::splat(0.1), glam::Vec3::splat(10.0));
-            if !node.transform.position.is_finite() {
-                node.transform.position = glam::Vec3::ZERO;
+            node.transform.position = clamp_position(node.transform.position);
+            node.physics = node.physics.sanitized();
+            match node.kind {
+                NodeKind::Sphere => {
+                    let s = node.transform.scale.x;
+                    node.transform.scale = glam::Vec3::splat(s);
+                }
+                NodeKind::Cylinder => {
+                    node.transform.scale.z = node.transform.scale.x;
+                }
+                _ => {}
             }
         }
+        if !self.gravity.is_finite() {
+            self.gravity = -9.81;
+        }
+        self.gravity = self.gravity.clamp(-100.0, 100.0);
         // A parent cycle leaves nodes unreachable from the root list.
         // Following parents from any node must end within `len` steps.
         let parents: HashMap<NodeId, Option<NodeId>> = self
@@ -292,6 +443,22 @@ mod tests {
     fn starter_scene_has_four_root_nodes() {
         let scene = Scene::starter();
         assert_eq!(scene.children_of(None).count(), 4);
+    }
+
+    #[test]
+    fn ui_elements_survive_save_load() {
+        let mut scene = Scene::starter();
+        scene.ui_elements.push((
+            "Jump Button".into(),
+            "Jump".into(),
+            85.0,
+            82.0,
+            1.0,
+            1.0,
+            true,
+        ));
+        let loaded = Scene::from_json(&scene.to_json().unwrap()).unwrap();
+        assert_eq!(loaded.ui_elements, scene.ui_elements);
     }
 
     #[test]

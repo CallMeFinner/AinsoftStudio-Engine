@@ -1,0 +1,56 @@
+// The exported-game player: libainsoft_player.so under NativeActivity,
+// with no Java. Export copies this APK, adds assets/game.pack, gives it
+// the game's name, package, icon and version, and signs it.
+plugins {
+    id "com.android.application"
+}
+
+android {
+    namespace "com.ainsoft.player"
+    compileSdk 35
+
+    defaultConfig {
+        // Export finds and replaces this string; see export.rs.
+        applicationId "com.ainsoft.player"
+        minSdk 28
+        targetSdk 35
+        versionCode 1
+        versionName "0.1.0"
+
+        ndk {
+            if (project.hasProperty("abi") && project.abi == "arm64") {
+                abiFilters "arm64-v8a"
+            } else if (project.hasProperty("abi") && project.abi == "armv7") {
+                abiFilters "armeabi-v7a"
+            } else {
+                abiFilters "arm64-v8a", "armeabi-v7a"
+            }
+        }
+    }
+
+    // Same launcher icon as the editor; export replaces its image when
+    // the creator picks one.
+    sourceSets {
+        main {
+            res.srcDirs = ["../app/src/main/res"]
+        }
+    }
+
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
+    }
+}
+
+tasks.register("buildRustLibs", Exec) {
+    workingDir = file("../..")
+    commandLine "cargo", "ndk",
+            "-t", "arm64-v8a", "-t", "armeabi-v7a",
+            "-o", "android/player/src/main/jniLibs",
+            "build", "-p", "ainsoft-player", "--release"
+}
+
+tasks.named("preBuild") {
+    dependsOn ":app:generateLauncherIcon"
+}

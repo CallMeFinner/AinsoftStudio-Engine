@@ -18,6 +18,7 @@ pub(crate) const CLEAR_COLOR: wgpu::Color = wgpu::Color {
 };
 
 pub(crate) struct Gpu {
+    instance: wgpu::Instance,
     pub(crate) surface: wgpu::Surface<'static>,
     pub(crate) device: wgpu::Device,
     pub(crate) queue: wgpu::Queue,
@@ -81,6 +82,7 @@ impl Gpu {
         );
 
         Some(Self {
+            instance,
             surface,
             device,
             queue,
@@ -91,6 +93,19 @@ impl Gpu {
             backend_name,
             adapter_name,
         })
+    }
+
+    /// Replaces a lost surface, keeping the device and its textures.
+    pub(crate) fn recreate_surface(&mut self, window: Arc<Window>) {
+        match self.instance.create_surface(window) {
+            Ok(surface) => {
+                // Drop the lost surface before configuring its successor:
+                // a window takes only one swapchain at a time.
+                self.surface = surface;
+                self.surface.configure(&self.device, &self.config);
+            }
+            Err(error) => log::error!("surface could not be recreated: {error}"),
+        }
     }
 
     pub(crate) fn resize(&mut self, width: u32, height: u32) {

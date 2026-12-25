@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Ainsoft Studio: pure-Rust app. NativeActivity is built into
-     Android and loads our Rust .so directly; there is no Java or
-     Kotlin code in this app. -->
+<!-- Ainsoft Studio: a Rust app. NativeActivity is built into Android
+     and loads our Rust .so directly. The only Java is the small
+     file picker screens. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <!-- Package/namespace is declared in android/app/build.gradle;
@@ -20,14 +20,13 @@
     <application
         android:label="Ainsoft Studio"
         android:icon="@drawable/ic_launcher_foreground"
-        android:roundIcon="@drawable/ic_launcher_foreground"
-        android:hasCode="false">
+        android:hasCode="true">
 
         <activity
             android:name="android.app.NativeActivity"
             android:exported="true"
             android:screenOrientation="sensorLandscape"
-            android:configChanges="orientation|screenSize|keyboardHidden|density"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|layoutDirection|locale"
             android:launchMode="singleTask">
             <meta-data
                 android:name="android.app.lib_name"
@@ -37,5 +36,15 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- Full class name: export renames the package, not the class. -->
+        <activity
+            android:name="com.ainsoft.studio.PickIconActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity
+            android:name="com.ainsoft.studio.PickKeyActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
     </application>
 </manifest>

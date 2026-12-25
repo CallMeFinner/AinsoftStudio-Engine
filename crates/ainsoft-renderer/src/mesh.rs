@@ -10,6 +10,8 @@ pub struct Vertex {
     pub position: [f32; 3],
     pub color: [f32; 3],
     pub normal: [f32; 3],
+    /// Gloss, metallic, emission. All zero is a plain matte surface.
+    pub surface: [f32; 3],
 }
 
 /// Unit cube centered on origin, white; material color and
@@ -17,6 +19,7 @@ pub struct Vertex {
 pub fn cube_vertices() -> [Vertex; 24] {
     let face = |normal: [f32; 3], corners: [[f32; 3]; 4]| {
         corners.map(|position| Vertex {
+            surface: [0.0; 3],
             position,
             color: [1.0, 1.0, 1.0],
             normal,
@@ -24,6 +27,7 @@ pub fn cube_vertices() -> [Vertex; 24] {
     };
     let h = 0.5;
     let mut vertices = [Vertex {
+        surface: [0.0; 3],
         position: [0.0; 3],
         color: [0.0; 3],
         normal: [0.0, 1.0, 0.0],

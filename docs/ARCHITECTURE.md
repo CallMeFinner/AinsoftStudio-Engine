@@ -30,14 +30,28 @@ surface; wgpu currently selects the backend and the diagnostics
 panel reports the result. Wiring lands with device-class
 detection, so the choice is based on the real phone, not a guess.
 
+### ainsoft-runtime
+What a running game needs, with no editor UI: `play` (one Play
+session: physics world plus script), `physics`, `hud`, `draw` (HUD
+drawing), `view` (scene to renderer objects), `gpu` (wgpu surface and
+frame), `audio`. The editor's Play mode and the exported player both
+run on it.
+
+### ainsoft-player
+The app an exported game is made from. It loads `assets/game.pack`,
+plays it, and keeps `save_data` values in private storage. It depends
+on the runtime, never on the editor.
+
 ### ainsoft-studio
-The application, split by job: `app` (state and frame loop),
-`gpu` (wgpu surface, recreated on Android resume), `checker`
-(the diagnostics panel). winit owns the window/input/lifecycle loop,
-wgpu owns the GPU surface, egui draws the overlay UI in the same
-pass. Android entry is `android_main` via NativeActivity (no
-Java/Kotlin); desktop uses a normal `main`. Both call the same
-`run` path.
+The editor: `app` (state and frame loop), `editor` (the UI), `export`
+(APK packaging and signing), `checker` (diagnostics). winit owns the
+window/input/lifecycle loop, wgpu owns the GPU surface, egui draws the
+overlay UI in the same pass. Android entry is `android_main` via
+NativeActivity; desktop uses a normal `main`.
+
+Export: the editor APK carries the player APK as `assets/player.apk`.
+Export takes that copy, adds the open world as `assets/game.pack`,
+sets the name, package, version, orientation and icon, and signs it.
 
 Frame flow:
 

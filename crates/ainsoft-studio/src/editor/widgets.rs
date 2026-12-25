@@ -179,18 +179,46 @@ pub(crate) fn icon_button(
         fill = theme::lift(fill);
     }
     let fg = if enabled { fg } else { fg.linear_multiply(0.4) };
+    // Active state fades/scales in instead of snapping on.
+    let t = ui
+        .ctx()
+        .animate_value_with_time(
+            egui::Id::unique(("icon_button_active", resp.id)),
+            if active { 1.0 } else { 0.0 },
+            0.18,
+        )
+        .clamp(0.0, 1.0);
+    // Press feedback: shrink while held, spring back on release.
+    let press = ui
+        .ctx()
+        .animate_value_with_time(
+            egui::Id::unique(("icon_button_press", resp.id)),
+            if resp.is_pointer_button_down_on() {
+                1.0
+            } else {
+                0.0
+            },
+            0.08,
+        )
+        .clamp(0.0, 1.0);
+    let rect = rect.shrink(2.5 * press);
     let p = ui.painter();
     p.rect_filled(rect, 11.0, fill);
     p.rect_stroke(rect, 11.0, Stroke::new(1.0, edge), StrokeKind::Inside);
-    if active {
+    if t > 0.01 {
         p.rect_stroke(
-            rect.expand(2.0),
+            rect.expand(2.0 * t),
             12.0,
-            Stroke::new(1.5, fg.linear_multiply(0.4)),
+            Stroke::new(1.5, fg.linear_multiply(0.4 * t)),
             StrokeKind::Outside,
         );
     }
-    icon.paint(p, rect.center(), 22.0, fg);
+    icon.paint(
+        p,
+        rect.center(),
+        size.x * 0.55 * (1.0 + 0.12 * t - 0.1 * press),
+        fg,
+    );
     resp
 }
 

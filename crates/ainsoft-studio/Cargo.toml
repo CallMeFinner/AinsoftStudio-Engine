@@ -14,6 +14,8 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 ainsoft-core.workspace = true
 ainsoft-renderer.workspace = true
+ainsoft-runtime.workspace = true
+ainsoft-script.workspace = true
 wgpu.workspace = true
 winit.workspace = true
 egui.workspace = true
@@ -21,4 +23,14 @@ egui-wgpu.workspace = true
 egui-winit.workspace = true
 pollster.workspace = true
 log.workspace = true
-raw-window-handle.workspace = true
+sha2 = "0.10"
+rsa = { version = "0.9", features = ["sha2"] }
+rand = "0.8"
+rcgen = "0.13"
+argon2 = "0.5"
+chacha20poly1305 = "0.10"
+serde_json.workspace = true
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.22.5"
