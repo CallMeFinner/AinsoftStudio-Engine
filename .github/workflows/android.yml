@@ -63,6 +63,9 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      # No setup-android action: the runner image already ships the
+      # Android SDK, and that action fails on the retired 'tools'
+      # package. Install the exact packages we pin instead.
       - name: Install Android packages
         run: |
           SDK_ROOT="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
@@ -92,7 +95,7 @@ jobs:
         with:
           gradle-version: "8.11.1"
 
-      - name: Build Rust library
+      - name: Build Rust library (release, debug-signed APK)
         run: |
           cargo ndk -P 28 ${{ matrix.targets }} \
             -o android/app/src/main/jniLibs \
@@ -104,6 +107,7 @@ jobs:
       - name: Decode keystore
         run: echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > "$RUNNER_TEMP/ainsoft.jks"
 
+      # Builds the player first and packs it into the editor APK.
       - name: Build debug APK
         working-directory: android
         env:
@@ -113,6 +117,8 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: gradle assembleDebug -Pabi=${{ matrix.variant }} --no-daemon
 
+      # A missing player, or a missing library, would only show up on a
+      # phone. 64-bit libraries must also load on 16 KB page devices.
       - name: Check the APKs
         run: |
           unzip -p android/app/build/outputs/apk/debug/app-debug.apk assets/player.apk > "$RUNNER_TEMP/player.apk"
