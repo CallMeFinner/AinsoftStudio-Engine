@@ -3,6 +3,7 @@
 use egui::{pos2, vec2, Align2, FontId, Sense, Stroke, StrokeKind, Ui};
 
 use super::icons::Icon;
+use super::worlds::config;
 use super::{menu, theme, touch_dnd, widgets, EditorState};
 
 /// A world being dragged to another folder.
@@ -155,6 +156,7 @@ pub(crate) fn show(ui: &mut Ui, st: &mut EditorState) {
 
     for act in acts {
         match act {
+            Act::Open(file) if file == config::FILE => st.open_config(ui.ctx()),
             Act::Open(file) => st.open_world(&file),
             Act::Copy(file) => {
                 st.duplicate_world(&file);
@@ -187,6 +189,7 @@ pub(crate) fn show(ui: &mut Ui, st: &mut EditorState) {
             None => d.remove::<(String, String)>(rename_id),
         }
     });
+    st.show_config(ui.ctx());
     if let Some(drag) = egui::DragAndDrop::payload::<WorldDrag>(ui.ctx()) {
         menu::drag_ghost(ui, base(&drag.0));
     }
@@ -325,10 +328,10 @@ fn file_row(
         FontId::proportional(14.0),
         theme::TEXT,
     );
-    if world && (resp.clicked() || handle.clicked()) {
+    if (world || file == config::FILE) && (resp.clicked() || handle.clicked()) {
         acts.push(Act::Open(file.to_string()));
     }
-    let protected = ["Main.world", "main.ae", "main.aino"].contains(&file) || current;
+    let protected = ["Main.world", "main.ae", "main.aino", config::FILE].contains(&file) || current;
     if !world && protected {
         return;
     }

@@ -7,6 +7,9 @@ use ainsoft_core::{NodeKind, Scene, Transform};
 
 use super::{write_scene, EditorState, Workspace};
 
+#[path = "config.rs"]
+pub(super) mod config;
+
 /// The first world. It keeps the file name used before there were
 /// several worlds, so existing saves still open.
 pub(crate) const MAIN_WORLD: &str = "Main.world";
@@ -58,6 +61,7 @@ impl EditorState {
             self.load_scene_file(&path);
         }
         self.check_recovery();
+        self.load_config();
     }
 
     fn report(&mut self, message: String, error: bool) {
@@ -153,6 +157,9 @@ impl EditorState {
         })?;
         let mut scene = Scene::new(name.trim_end_matches(".world"));
         scene.add_node_kind("Ground", NodeKind::Ground, None, Transform::default());
+        if let Some(gravity) = self.default_gravity() {
+            scene.gravity = gravity;
+        }
         let path = self.world_path(&name)?;
         if let Err(error) = write_scene(&scene, &path) {
             self.report(format!("Creating {name} failed: {error}"), true);
