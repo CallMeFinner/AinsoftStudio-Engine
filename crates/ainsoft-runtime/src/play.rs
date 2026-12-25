@@ -27,6 +27,8 @@ pub struct Play {
     said_seen: u64,
     /// An error stays reported until the script changes.
     failed: bool,
+    /// Off in exported games, which have no debugger to resume from.
+    breakpoints: bool,
     message: Option<Message>,
 }
 
@@ -40,6 +42,7 @@ impl Play {
             source: joined_source(scene),
             said_seen: 0,
             failed: false,
+            breakpoints: true,
             message: None,
         };
         match ainsoft_script::parse(&play.source) {
@@ -56,9 +59,21 @@ impl Play {
     }
 
     fn load(&mut self, program: Program) {
-        self.runner = Some(Runner::new(&program));
+        let mut runner = Runner::new(&program);
+        if !self.breakpoints {
+            runner.ignore_breakpoints();
+        }
+        self.runner = Some(runner);
         self.program = Some(program);
         self.failed = false;
+    }
+
+    /// Makes `breakpoint` lines do nothing, for exported games.
+    pub fn ignore_breakpoints(&mut self) {
+        self.breakpoints = false;
+        if let Some(runner) = self.runner.as_mut() {
+            runner.ignore_breakpoints();
+        }
     }
 
     fn report(&mut self, text: String, error: bool) {
@@ -76,10 +91,22 @@ impl Play {
         let source = joined_source(scene);
         if source != self.source {
             self.source = source;
-            if let Ok(program) = ainsoft_script::parse(&self.source) {
-                self.load(program);
-                self.report("hot reloaded".to_string(), false);
+            match ainsoft_script::parse(&self.source) {
+                Ok(program) => {
+                    self.load(program);
+                    self.report("hot reloaded".to_string(), false);
+                }
+                // The last good script keeps running.
+                Err(error) => {
+                    self.failed = true;
+                    let at = locate_script_error(scene, &error);
+                    self.report(format!("still running the old script. {at}"), true);
+                }
             }
+        }
+        // A breakpoint freezes the whole game, not only the script.
+        if self.is_paused() {
+            return 0.0;
         }
         let dt = self.world.advance(dt) as f32 * STEP;
         self.world.hud.advance(dt);
@@ -219,4 +246,53 @@ fn locate_script_error(scene: &Scene, error: &ScriptError) -> String {
         line -= before;
     }
     error.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(script: &str, height: f32, frames: u32) -> (Play, Scene) {
+        let mut scene = Scene::starter();
+        scene.script = script.into();
+        let cube = scene.nodes()[1].id;
+        scene.node_mut(cube).expect("cube").transform.position.y = height;
+        let mut play = Play::start(&scene);
+        for _ in 0..frames {
+            play.advance(&scene, STEP);
+        }
+        (play, scene)
+    }
+
+    fn height(play: &Play, scene: &Scene) -> f32 {
+        play.transform(&scene.nodes()[1]).position.y
+    }
+
+    #[test]
+    fn walking_does_not_cancel_falling() {
+        let script = "on start:\n    repeat forever:\n        cube move right 0.01\n";
+        let (play, scene) = run(script, 10.0, 60);
+        assert!(height(&play, &scene) < 6.0);
+    }
+
+    #[test]
+    fn breakpoint_freezes_physics_unless_ignored() {
+        let script = "on start:\n    breakpoint\n    say after\n";
+        let (mut play, scene) = run(script, 10.0, 60);
+        assert!(height(&play, &scene) > 9.9);
+        play.ignore_breakpoints();
+        for _ in 0..60 {
+            play.advance(&scene, STEP);
+        }
+        assert!(height(&play, &scene) < 6.0);
+    }
+
+    #[test]
+    fn a_broken_edit_is_reported() {
+        let (mut play, mut scene) = run("on start:\n    say a\n", 1.0, 2);
+        play.take_message();
+        scene.script = "on start:\n    cube fly up 1\n".into();
+        play.advance(&scene, STEP);
+        assert!(play.take_message().is_some_and(|m| m.error));
+    }
 }

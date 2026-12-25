@@ -431,7 +431,19 @@ impl ainsoft_script::ScriptHost for PhysicsWorld {
             target.y = target.y.max(floor.min(pose.translation.y));
         }
         body.set_position(Pose3::from_parts(target, pose.rotation), true);
-        body.set_linvel(PhysVec3::ZERO, true);
+        // Stop only the axes being moved: walking must not cancel a fall
+        // or a jump.
+        let mut velocity = body.linvel();
+        if delta.x != 0.0 {
+            velocity.x = 0.0;
+        }
+        if delta.y != 0.0 {
+            velocity.y = 0.0;
+        }
+        if delta.z != 0.0 {
+            velocity.z = 0.0;
+        }
+        body.set_linvel(velocity, true);
         true
     }
 

@@ -6,6 +6,7 @@ use std::time::Instant;
 
 use ainsoft_core::NodeId;
 use ainsoft_renderer::camera::OrbitCamera;
+use ainsoft_runtime::controls::{Controls, Press};
 use ainsoft_runtime::gpu::Gpu;
 use ainsoft_runtime::view::{key_name, scene_objects};
 use winit::application::ApplicationHandler;
@@ -14,6 +15,9 @@ use winit::event_loop::ActiveEventLoop;
 use winit::window::{Window, WindowId};
 
 use crate::game::Game;
+
+/// The mouse's touch id in the canvas controls.
+const MOUSE: u64 = u64::MAX;
 
 pub(crate) struct App {
     game: Game,
@@ -32,6 +36,8 @@ pub(crate) struct App {
     object_ids: Vec<NodeId>,
     /// HUD button areas, in egui points.
     ui_rects: Vec<egui::Rect>,
+    /// Canvas joystick and buttons.
+    controls: Controls,
     /// 3D viewport in physical pixels (x, y, w, h).
     viewport_px: (f32, f32, f32, f32),
 }
@@ -53,6 +59,7 @@ impl App {
             cursor: (0.0, 0.0),
             object_ids: Vec::new(),
             ui_rects: Vec::new(),
+            controls: Controls::default(),
             viewport_px: (0.0, 0.0, 1.0, 1.0),
         }
     }
@@ -86,6 +93,10 @@ impl App {
                 ui_rects,
             );
         });
+        let dt = frame_dt.as_secs_f32().min(0.1);
+        for key in self.controls.tick(dt, self.viewport_px.3) {
+            self.game.key(key);
+        }
         self.game.advance(frame_dt.as_secs_f32());
 
         let srgb_surface = gpu.config.format.is_srgb();
@@ -124,6 +135,23 @@ impl App {
         self.ui_rects.iter().any(|r| r.contains(point))
     }
 
+    /// Gives a press to the canvas controls. True if they took it.
+    fn press_control(&mut self, touch: u64, pos: (f64, f64)) -> bool {
+        let (_, _, width, height) = self.viewport_px;
+        let pos = (pos.0 as f32, pos.1 as f32);
+        match self
+            .controls
+            .press(&self.game.scene, touch, pos, (width, height))
+        {
+            Press::None => false,
+            Press::Button(id) => {
+                self.game.button(&id);
+                true
+            }
+            Press::Stick => true,
+        }
+    }
+
     /// Runs `on tap` for the object under a viewport point.
     fn tap(&mut self, x: f64, y: f64) {
         let (_, _, width, height) = self.viewport_px;
@@ -155,7 +183,10 @@ impl App {
                     || pos.1 < 0.0
                     || pos.0 > f64::from(width)
                     || pos.1 > f64::from(height);
-                if outside || self.on_button(touch.location.x, touch.location.y) {
+                if outside
+                    || self.on_button(touch.location.x, touch.location.y)
+                    || self.press_control(touch.id, pos)
+                {
                     return;
                 }
                 self.touches.insert(touch.id, pos);
@@ -167,6 +198,9 @@ impl App {
                 }
             }
             TouchPhase::Moved => {
+                if self.controls.moved(touch.id, (pos.0 as f32, pos.1 as f32)) {
+                    return;
+                }
                 if !self.touches.contains_key(&touch.id) {
                     return;
                 }
@@ -194,6 +228,7 @@ impl App {
                 }
             }
             TouchPhase::Ended | TouchPhase::Cancelled => {
+                self.controls.release(touch.id);
                 self.touches.remove(&touch.id);
                 self.pinch_distance = None;
                 let start = self.touch_start.remove(&touch.id);
@@ -258,6 +293,7 @@ impl ApplicationHandler for App {
         self.touch_start.clear();
         self.pinch_distance = None;
         self.mouse_drag = None;
+        self.controls.clear();
     }
 
     fn window_event(
@@ -293,11 +329,19 @@ impl ApplicationHandler for App {
                 ..
             } => {
                 let (x, y) = self.cursor;
-                self.mouse_drag = (state == ElementState::Pressed && !self.on_button(x, y))
-                    .then_some(self.cursor);
+                let (vx, vy, ..) = self.viewport_px;
+                let pos = (x - f64::from(vx), y - f64::from(vy));
+                self.controls.release(MOUSE);
+                let free = state == ElementState::Pressed
+                    && !self.on_button(x, y)
+                    && !self.press_control(MOUSE, pos);
+                self.mouse_drag = free.then_some(self.cursor);
             }
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor = (position.x, position.y);
+                let (vx, vy, ..) = self.viewport_px;
+                self.controls
+                    .moved(MOUSE, (position.x as f32 - vx, position.y as f32 - vy));
                 if let Some(previous) = self.mouse_drag {
                     self.camera.orbit(
                         (position.x - previous.0) as f32,

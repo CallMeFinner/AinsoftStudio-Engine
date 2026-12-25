@@ -109,6 +109,11 @@ fn expand_shorthand(source: &str) -> String {
         } else if lower.starts_with("self.") {
             let inner = trimmed[5..].strip_suffix(')').unwrap_or(&trimmed[5..]);
             if let Some((verb, args)) = inner.split_once('(') {
+                let node = if node.contains(char::is_whitespace) {
+                    format!("\"{node}\"")
+                } else {
+                    node.clone()
+                };
                 let args = split_args(args);
                 let parts: Vec<&str> = args.split_whitespace().collect();
                 text = if verb == "glide" && parts.len() >= 3 {
@@ -651,6 +656,7 @@ impl Compiler<'_> {
                         .split_once(" in ")
                         .ok_or_else(|| err(line, "expected 'for <name> in <list>:'"))?;
                     let name = variable(name, line)?;
+                    self.unlocked(&name, line)?;
                     self.expression(list, line)?;
                     self.emit(line, Op::Push(Value::Number(0.0)));
                     let top = self.emit(line, Op::ForNext(name.clone(), 0));
@@ -913,13 +919,17 @@ impl Compiler<'_> {
                     .ok_or_else(|| err(line, "expected 'let <name> = <value>'"))?;
                 let (name, _) = types::annotated(name, line)?;
                 let name = variable(name, line)?;
+                // Inside a function this makes a separate local.
+                if !self.in_function && !locked {
+                    self.unlocked(&name, line)?;
+                }
                 self.expression(value, line)?;
                 let want = self.types.get(&name).copied();
                 self.check(line, want, &name)?;
+                self.emit(line, Op::Declare(name.clone()));
                 if locked {
-                    self.locks.insert(name.clone());
+                    self.locks.insert(name);
                 }
-                self.emit(line, Op::Declare(name));
                 return Ok(());
             }
             _ => {}
@@ -943,11 +953,15 @@ impl Compiler<'_> {
             self.emit(line, Op::Pop(1));
             return Ok(());
         }
-        if matches!(verb.as_str(), "move" | "spin" | "jump" | "push" | "glide") {
+        if is_verb(&verb) {
             return self.object_command(line, first, &verb, tail);
         }
         if self.assignment(line, text)? {
             return Ok(());
+        }
+        // `Cube 2 move up 1`: a name with spaces, without quotes.
+        if let Some((object, verb, tail)) = spaced_command(text) {
+            return self.object_command(line, object, &verb, tail);
         }
         let tokens = lex(text, line).unwrap_or_default();
         if matches!(tokens.as_slice(), [Token::Name(_), Token::Symbol("("), ..]) {
@@ -1001,28 +1015,20 @@ impl Compiler<'_> {
             target = &target[..target.len() - 1];
         }
         let target = target.trim();
-        // `name[key]` or `name.key` changes one item of a list or map.
-        let item = match target.strip_suffix(']').and_then(|t| t.split_once('[')) {
-            Some((name, key)) => Some((name, Some(key), "")),
-            None => target.split_once('.').map(|(name, key)| (name, None, key)),
-        };
-        if let Some((name, index, field)) = item {
-            let name = variable(name, line)?;
-            match index {
-                Some(index) => self.expression(index, line)?,
-                None => {
-                    let key = variable(field, line)?;
-                    self.emit(line, Op::Push(Value::Text(key)));
-                }
-            }
+        // `name[key]`, `name.key` and deeper change one item of a list or map.
+        if let Some(split) = target.find(['[', '.']) {
+            let name = variable(&target[..split], line)?;
+            self.unlocked(&name, line)?;
+            let depth = self.path(&target[split..], line)?;
             self.expression(value, line)?;
-            self.emit(line, Op::StoreIndex(name, compound.map(|(_, op)| op)));
+            self.emit(
+                line,
+                Op::StoreIndex(name, depth, compound.map(|(_, op)| op)),
+            );
             return Ok(true);
         }
         let name = variable(target, line)?;
-        if self.locks.contains(&name) {
-            return Err(err(line, format!("'{name}' is locked and cannot change")));
-        }
+        self.unlocked(&name, line)?;
         if compound.is_some() {
             self.emit(line, Op::Load(name.clone()));
         }
@@ -1034,6 +1040,40 @@ impl Compiler<'_> {
         self.check(line, want, &name)?;
         self.emit(line, Op::Store(name));
         Ok(true)
+    }
+
+    fn unlocked(&self, name: &str, line: usize) -> Result<(), ScriptError> {
+        if self.locks.contains(name) {
+            return Err(err(line, format!("'{name}' is locked and cannot change")));
+        }
+        Ok(())
+    }
+
+    /// Compiles `[a].b[c]...` and returns how many indexes it pushed.
+    fn path(&mut self, text: &str, line: usize) -> Result<usize, ScriptError> {
+        let tokens = lex(text, line)?;
+        let mut cursor = Cursor {
+            tokens: &tokens,
+            at: 0,
+            line,
+            nesting: 0,
+        };
+        let mut depth = 0;
+        while cursor.at < tokens.len() {
+            if cursor.eat("[") {
+                self.nested(&mut cursor)?;
+                cursor.expect("]")?;
+            } else if cursor.eat(".") {
+                let Some(Token::Name(key)) = cursor.next() else {
+                    return Err(err(line, "expected a name after '.'"));
+                };
+                self.emit(line, Op::Push(Value::Text(key)));
+            } else {
+                return Err(err(line, format!("could not read '{text}'")));
+            }
+            depth += 1;
+        }
+        Ok(depth)
     }
 
     fn object_command(
@@ -1185,6 +1225,37 @@ fn closing_brace(text: &str) -> Option<usize> {
     None
 }
 
+fn is_verb(word: &str) -> bool {
+    matches!(word, "move" | "spin" | "jump" | "push" | "glide")
+}
+
+/// Splits an object command whose unquoted name has several words.
+fn spaced_command(text: &str) -> Option<(&str, String, &str)> {
+    if text.starts_with('"') {
+        return None;
+    }
+    let mut from = 0;
+    for word in text.split_whitespace() {
+        let at = from + text[from..].find(word)?;
+        from = at + word.len();
+        let verb = word.to_ascii_lowercase();
+        if at == 0 || !is_verb(&verb) {
+            continue;
+        }
+        let tail = text[from..].trim_start();
+        let next = tail.split_whitespace().next()?.to_ascii_lowercase();
+        let fits = match verb.as_str() {
+            "jump" => !is_verb(&next),
+            "spin" => matches!(next.as_str(), "x" | "y" | "z"),
+            _ => Direction::parse(&next, 0).is_ok(),
+        };
+        if fits {
+            return Some((text[..at].trim_end(), verb, tail));
+        }
+    }
+    None
+}
+
 /// The first word, or quoted name, and what follows it.
 fn head_word(text: &str, line: usize) -> Result<(&str, &str), ScriptError> {
     if let Some(quoted) = text.strip_prefix('"') {
@@ -1268,6 +1339,18 @@ fn event(text: &str, lower: &str) -> Option<Event> {
     }
 }
 
+/// The variable a `let` or `lock` line (`keyword`) declares.
+fn declared_name(text: &str, keyword: &str) -> Option<String> {
+    let lower = text.to_ascii_lowercase();
+    let (left, _) = lower.split_once('=')?;
+    let mut words = left.splitn(2, char::is_whitespace);
+    if words.next()? != keyword {
+        return None;
+    }
+    let name = words.next()?.split(':').next()?.trim();
+    Some(name.to_string())
+}
+
 struct Source {
     name: String,
     params: Vec<String>,
@@ -1336,6 +1419,18 @@ pub fn parse(source: &str) -> Result<Program, ScriptError> {
         .map(|(id, f)| (f.name.clone(), (id, f.params.len())))
         .collect();
     let globals = types::globals(events.iter().map(|(_, lines)| lines.as_slice()))?;
+    // A `lock` in any event block protects the shared variable everywhere.
+    let mut locked = std::collections::HashMap::new();
+    for (line, _, text) in events.iter().flat_map(|(_, lines)| lines) {
+        if let Some(name) = declared_name(text, "lock") {
+            if locked
+                .insert(name.clone(), *line)
+                .is_some_and(|old| old != *line)
+            {
+                return Err(err(*line, format!("'{name}' is already locked")));
+            }
+        }
+    }
     let returns: Vec<_> = functions.iter().map(|f| f.header.result).collect();
     let compile = |lines: &[SourceLine], function: Option<&Source>| {
         let mut compiler = Compiler {
@@ -1348,6 +1443,20 @@ pub fn parse(source: &str) -> Result<Program, ScriptError> {
             result: None,
             locks: Default::default(),
         };
+        // Event blocks see every lock; a function's own names hide them.
+        compiler.locks = locked
+            .iter()
+            .filter(|(name, _)| {
+                function.is_none_or(|f| {
+                    !f.params.contains(name)
+                        && !f
+                            .lines
+                            .iter()
+                            .any(|(_, _, text)| declared_name(text, "let").as_ref() == Some(*name))
+                })
+            })
+            .map(|(name, _)| name.clone())
+            .collect();
         if let Some(f) = function {
             types::locals(&mut compiler.types, &f.params, &f.header, &f.lines)?;
             compiler.result = f.header.result;

@@ -5,6 +5,7 @@
 #[cfg(target_os = "android")]
 pub mod android_log;
 pub mod audio;
+pub mod controls;
 pub mod draw;
 mod frame_rate;
 pub mod gpu;

@@ -1082,3 +1082,69 @@ mod feature_tests {
         assert_eq!(said(source), ["9 50 3", "2 [1] 5", "0 []"]);
     }
 }
+
+#[cfg(test)]
+mod fix_tests {
+    use super::*;
+
+    fn said(source: &str, frames: u32) -> Vec<String> {
+        let program = parse(source).expect("parses");
+        let mut scene = Scene::starter();
+        scene.add_node("Cube 2", None, Default::default());
+        let mut host = SceneHost {
+            scene: &mut scene,
+            said: Vec::new(),
+        };
+        let mut runner = Runner::new(&program);
+        for _ in 0..frames {
+            runner.tick(1.0 / 60.0, &mut host).expect("runs");
+        }
+        host.said
+    }
+
+    #[test]
+    fn names_with_spaces_work_without_quotes() {
+        for source in [
+            "on start:\n    Cube 2 move up 1\n    say {y(\"Cube 2\")}\n",
+            "node Cube 2:\n    on start:\n        self.move(up, 1)\n        say {y(\"Cube 2\")}\n",
+        ] {
+            assert_eq!(said(source, 2), ["1"], "{source}");
+        }
+    }
+
+    #[test]
+    fn every_keeps_time() {
+        // Ten minutes at 60 frames a second, with a frame of rounding room.
+        assert_eq!(said("every 1s:\n    say x\n", 36_002).len(), 600);
+    }
+
+    #[test]
+    fn lock_holds_in_every_block() {
+        for body in [
+            "hp = 9",
+            "hp += 1",
+            "let hp = 9",
+            "for hp in [1]:\n        say x",
+        ] {
+            let source = format!("on start:\n    lock hp = 5\non start:\n    {body}\n");
+            assert!(parse(&source).is_err(), "{body}");
+        }
+        let local = "function f:\n    let hp = 1\n    hp = 2\non start:\n    lock hp = 5\n    f\n";
+        assert!(parse(local).is_ok());
+    }
+
+    #[test]
+    fn nested_items_and_find_all() {
+        let source = concat!(
+            "on start:\n",
+            "    g = [[0, 0], [0, 0]]\n",
+            "    g[0][1] = 5\n",
+            "    m = {\"a\": {\"b\": 1}}\n",
+            "    m.a.b += 2\n",
+            "    say {g}\n",
+            "    say {m.a.b}\n",
+            "    say {len(find_all(\"Cu\"))}\n",
+        );
+        assert_eq!(said(source, 2), ["[[0, 5], [0, 0]]", "3", "2"]);
+    }
+}

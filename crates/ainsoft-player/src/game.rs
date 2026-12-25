@@ -43,7 +43,9 @@ impl Game {
             Some(save) => scene.saved_data.clone_from(save.data()),
             None => log::warn!("no writable folder; progress will not be kept"),
         }
-        let play = Some(Play::start(&scene));
+        let mut session = Play::start(&scene);
+        session.ignore_breakpoints();
+        let play = Some(session);
         let mut game = Self {
             scene,
             play,
@@ -84,6 +86,14 @@ impl Game {
     pub(crate) fn key(&mut self, name: &str) {
         if let Some(play) = self.play.as_mut() {
             play.key(name);
+        }
+        self.log_messages();
+    }
+
+    /// A press on a canvas button.
+    pub(crate) fn button(&mut self, id: &str) {
+        if let Some(play) = self.play.as_mut() {
+            play.button(id);
         }
         self.log_messages();
     }

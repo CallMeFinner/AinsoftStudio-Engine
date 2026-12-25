@@ -380,10 +380,19 @@ impl EditorState {
     /// Drops the world; the editor scene was never touched.
     pub(crate) fn stop(&mut self) {
         if let Some(play) = self.session.take() {
-            self.scene.saved_data.clone_from(play.saved_data());
+            self.keep_saved_data(play.saved_data());
         }
         self.run = RunState::Stopped;
         ainsoft_runtime::audio::stop();
+    }
+
+    /// Keeps what test play saved. It is not an edit, so it gets no undo
+    /// step and Undo or Redo cannot take it back.
+    fn keep_saved_data(&mut self, data: &std::collections::HashMap<String, String>) {
+        let history = self.undo_stack.iter_mut().chain(&mut self.redo_stack);
+        for scene in history.chain([&mut self.scene, &mut self.last_seen]) {
+            scene.saved_data.clone_from(data);
+        }
     }
 
     /// Feeds one frame of real time to the game. Only `Playing` adds
@@ -935,6 +944,7 @@ pub(crate) fn show(ctx: &egui::Context, state: &mut EditorState, info: &FrameInf
     }
     // Leaving for the lobby keeps the work.
     if !was_home && state.workspace == Workspace::Home {
+        state.stop();
         state.autosave();
     }
     let holding = state.gizmo_held || ctx.input(|input| input.pointer.any_down());
@@ -1448,5 +1458,26 @@ mod regression_tests {
         state.note_rename(sphere);
         state.settle_rename();
         assert_eq!(state.scene.node(sphere).unwrap().name, "cube 2");
+    }
+}
+
+#[cfg(test)]
+mod history_tests {
+    use super::*;
+
+    #[test]
+    fn test_play_saves_keep_undo_and_redo() {
+        let mut st = EditorState::default();
+        st.scene.script = "on start:\n    save(\"coins\", 5)\n".into();
+        st.last_seen = st.scene.clone();
+        st.add_cube();
+        st.undo();
+        st.play();
+        st.advance_physics(1.0 / 60.0);
+        st.stop();
+        st.checkpoint(false);
+        assert!(st.can_redo() && !st.can_undo());
+        st.redo();
+        assert!(st.scene.saved_data.contains_key("coins"));
     }
 }

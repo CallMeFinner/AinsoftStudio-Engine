@@ -12,6 +12,7 @@ use std::time::Instant;
 use ainsoft_renderer::camera::OrbitCamera;
 use ainsoft_renderer::scene_renderer::GizmoMode;
 use ainsoft_renderer::FpsCounter;
+use ainsoft_runtime::controls::{Controls, Press};
 use ainsoft_runtime::gpu::Gpu;
 use ainsoft_runtime::view::{key_name, scene_objects};
 use winit::application::ApplicationHandler;
@@ -21,6 +22,9 @@ use winit::window::{Window, WindowId};
 
 use crate::checker::{self, CheckerInfo};
 use crate::editor::{self, EditorState, FrameInfo};
+
+/// The mouse's touch id in the canvas controls.
+const MOUSE: u64 = u64::MAX;
 
 pub(crate) struct App {
     window: Option<Arc<Window>>,
@@ -34,6 +38,8 @@ pub(crate) struct App {
     touches: HashMap<u64, (f64, f64)>,
     touch_start: HashMap<u64, ((f64, f64), Instant)>,
     gizmo_drag: Option<(u64, usize)>,
+    /// Canvas joystick and buttons during Play.
+    controls: Controls,
     /// Touch that is spinning the selected object directly (Rotate tool).
     free_drag: Option<u64>,
     pinch_distance: Option<f64>,
@@ -71,6 +77,7 @@ impl App {
             touches: HashMap::new(),
             touch_start: HashMap::new(),
             gizmo_drag: None,
+            controls: Controls::default(),
             free_drag: None,
             pinch_distance: None,
             mouse_drag: None,
@@ -97,6 +104,26 @@ impl App {
                 .layer_id_at(point)
                 .is_some_and(|layer| layer.order != egui::Order::Background)
             || self.editor.ui_rects.iter().any(|r| r.contains(point))
+    }
+
+    /// Gives a press to the game's canvas controls. True if they took it.
+    fn press_control(&mut self, touch: u64, pos: (f64, f64)) -> bool {
+        if self.editor.is_editing() {
+            return false;
+        }
+        let (_, _, width, height) = self.viewport_px;
+        let pos = (pos.0 as f32, pos.1 as f32);
+        match self
+            .controls
+            .press(&self.editor.scene, touch, pos, (width, height))
+        {
+            Press::None => false,
+            Press::Button(id) => {
+                self.editor.press_button(&id);
+                true
+            }
+            Press::Stick => true,
+        }
     }
 
     fn render(&mut self) {
@@ -159,6 +186,13 @@ impl App {
                 checker::show(ctx, &info);
             }
         });
+        if self.editor.is_editing() || !self.editor.viewport_active() {
+            self.controls.clear();
+        }
+        let dt = frame_dt.as_secs_f32().min(0.1);
+        for key in self.controls.tick(dt, self.viewport_px.3) {
+            self.editor.key_object(key);
+        }
         // Physics runs after the UI pass so a Play press this frame already
         // counts; only `Playing` feeds time in (Pause adds none).
         self.editor.advance_physics(frame_dt.as_secs_f32());
@@ -279,6 +313,7 @@ impl ApplicationHandler for App {
         self.touches.clear();
         self.touch_start.clear();
         self.gizmo_drag = None;
+        self.controls.clear();
         self.pinch_distance = None;
         self.mouse_drag = None;
         self.free_drag = None;
@@ -360,6 +395,9 @@ impl ApplicationHandler for App {
                         {
                             return;
                         }
+                        if self.press_control(touch.id, pos) {
+                            return;
+                        }
                         self.touches.insert(touch.id, pos);
                         self.touch_start.insert(touch.id, (pos, Instant::now()));
                         self.pinch_distance = None;
@@ -398,6 +436,9 @@ impl ApplicationHandler for App {
                         }
                     }
                     TouchPhase::Moved => {
+                        if self.controls.moved(touch.id, (pos.0 as f32, pos.1 as f32)) {
+                            return;
+                        }
                         // Fingers that began on a panel are never tracked.
                         if !self.touches.contains_key(&touch.id) {
                             return;
@@ -559,6 +600,7 @@ impl ApplicationHandler for App {
                         }
                     }
                     TouchPhase::Ended | TouchPhase::Cancelled => {
+                        self.controls.release(touch.id);
                         if self.free_drag == Some(touch.id) {
                             self.free_drag = None;
                         }
@@ -624,14 +666,24 @@ impl ApplicationHandler for App {
                             && cy >= vy as f64
                             && cx <= (vx + vw) as f64
                             && cy <= (vy + vh) as f64;
-                        (inside && self.editor.viewport_active() && !self.over_ui())
-                            .then_some(self.cursor)
+                        let pos = (cx - f64::from(vx), cy - f64::from(vy));
+                        let free = inside
+                            && self.editor.viewport_active()
+                            && !self.over_ui()
+                            && !self.press_control(MOUSE, pos);
+                        free.then_some(self.cursor)
                     }
-                    ElementState::Released => None,
+                    ElementState::Released => {
+                        self.controls.release(MOUSE);
+                        None
+                    }
                 };
             }
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor = (position.x, position.y);
+                let (vx, vy, ..) = self.viewport_px;
+                self.controls
+                    .moved(MOUSE, (position.x as f32 - vx, position.y as f32 - vy));
                 if let Some(previous) = self.mouse_drag {
                     let dx = (position.x - previous.0) as f32;
                     let dy = (position.y - previous.1) as f32;

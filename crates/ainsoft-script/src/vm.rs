@@ -25,6 +25,8 @@ const MAX_CALL_DEPTH: usize = 64;
 const MAX_MESSAGES: usize = 64;
 /// Messages a preview delivers, so two blocks cannot ping-pong forever.
 const PREVIEW_MESSAGES: u32 = 1_000;
+/// Rounding left over from adding up frame times; a wait this close is over.
+const WAKE_SLACK: f32 = 1e-4;
 /// Most values waiting on one block's stack.
 const MAX_STACK: usize = 1_000;
 
@@ -94,7 +96,8 @@ pub(crate) enum Op {
     Store(String),
     /// `let`: a local inside a function.
     Declare(String),
-    StoreIndex(String, Option<Binary>),
+    /// Stack holds this many indexes, then the value.
+    StoreIndex(String, usize, Option<Binary>),
     Pop(usize),
     Neg,
     Not,
@@ -152,6 +155,8 @@ struct Thread {
     wait_left: f32,
     from_event: bool,
     ran: u32,
+    /// Waited a frame or more since the last `repeat forever` pass.
+    slept: bool,
     glide: Option<Glide>,
 }
 
@@ -201,6 +206,7 @@ struct Shared {
     paused: bool,
     paused_line: Option<usize>,
     stepping: bool,
+    breakpoints: bool,
 }
 
 /// Resumable runner for one Play session: `wait` yields across frames
@@ -251,6 +257,7 @@ impl Runner {
                 paused: false,
                 paused_line: None,
                 stepping: false,
+                breakpoints: true,
             },
             listeners: program
                 .blocks
@@ -273,6 +280,12 @@ impl Runner {
             .collect();
         vars.sort();
         vars
+    }
+
+    /// Makes `breakpoint` lines do nothing.
+    pub fn ignore_breakpoints(&mut self) {
+        self.shared.breakpoints = false;
+        self.resume();
     }
 
     /// True once if a handler could not start because too many were running.
@@ -425,6 +438,7 @@ impl Thread {
             wait_left: 0.0,
             from_event,
             ran: 0,
+            slept: false,
             glide: None,
         }
     }
@@ -457,7 +471,7 @@ impl Thread {
         if let Some(glide) = &mut self.glide {
             let step = dt.max(0.0).min(glide.seconds - glide.elapsed);
             glide.elapsed += step;
-            let done = glide.seconds - glide.elapsed <= 1e-6;
+            let done = glide.seconds - glide.elapsed <= WAKE_SLACK;
             let progress = if done {
                 1.0
             } else {
@@ -475,7 +489,7 @@ impl Thread {
             self.glide = None;
         } else if self.wait_left > 0.0 {
             self.wait_left -= dt.max(0.0);
-            if self.wait_left > 0.0 {
+            if self.wait_left > WAKE_SLACK {
                 return Ok(());
             }
             leftover = -self.wait_left;
@@ -532,9 +546,9 @@ impl Thread {
                         shared.vars.insert(name, value);
                     }
                 }
-                Op::StoreIndex(name, change) => {
-                    let mut value = self.pop();
-                    let index = self.pop();
+                Op::StoreIndex(name, depth, change) => {
+                    let value = self.pop();
+                    let indexes = self.pop_many(depth);
                     let frame = self.frames.last_mut().expect("frame");
                     let target = match frame.locals.get_mut(&name) {
                         Some(local) => local,
@@ -543,24 +557,7 @@ impl Thread {
                             .get_mut(&name)
                             .ok_or_else(|| err(line, format!("unknown variable '{name}'")))?,
                     };
-                    match target {
-                        Value::List(items) => {
-                            let at = position_in(&index, items.len(), line)?;
-                            if let Some(op) = change {
-                                value = binary(op, items[at].clone(), value, line)?;
-                            }
-                            items[at] = value;
-                        }
-                        Value::Map(map) => {
-                            let key = index.to_string();
-                            if let Some(op) = change {
-                                let old = map.get(&key).ok_or_else(|| no_key(line, &key))?;
-                                value = binary(op, old.clone(), value, line)?;
-                            }
-                            map.insert(key, value);
-                        }
-                        _ => return Err(err(line, format!("'{name}' is not a list or map"))),
-                    }
+                    store_at(target, &indexes, value, change, &name, line)?;
                     check_size(target, line)?;
                 }
                 Op::Pop(count) => {
@@ -710,6 +707,8 @@ impl Thread {
                     if shared.preview {
                         // Skip the jump back.
                         frame.pc += 1;
+                    } else if std::mem::take(&mut self.slept) {
+                        // This pass already took its time.
                     } else {
                         // One pass per 1/60 s of script time, so the speed
                         // depends on neither screen nor frame rate.
@@ -723,15 +722,18 @@ impl Thread {
                     }
                 }
                 Op::Breakpoint => {
-                    if !shared.preview {
-                        shared.paused = true;
-                        shared.paused_line = Some(line);
+                    if shared.breakpoints {
+                        if !shared.preview {
+                            shared.paused = true;
+                            shared.paused_line = Some(line);
+                        }
+                        return Ok(());
                     }
-                    return Ok(());
                 }
                 Op::Wait => {
                     let seconds = self.number(line)? as f32;
                     self.wait_left = (seconds.max(0.0) - leftover).max(0.0);
+                    self.slept |= seconds >= 1.0 / 60.0 - WAKE_SLACK;
                     return Ok(());
                 }
                 Op::Case(count) => {
@@ -758,6 +760,7 @@ impl Thread {
                     if !host.move_object(&object, now) {
                         return Err(no_object(line, &object, host));
                     }
+                    self.slept |= seconds >= 1.0 / 60.0 - WAKE_SLACK;
                     if seconds > 0.0 {
                         self.glide = Some(Glide {
                             object,
@@ -811,6 +814,46 @@ impl Thread {
         }
         Ok(())
     }
+}
+
+/// `target[a][b]... = value`, or a compound change of that item.
+fn store_at(
+    target: &mut Value,
+    indexes: &[Value],
+    mut value: Value,
+    change: Option<Binary>,
+    name: &str,
+    line: usize,
+) -> Result<(), ScriptError> {
+    let Some((index, rest)) = indexes.split_first() else {
+        return Ok(());
+    };
+    match target {
+        Value::List(items) => {
+            let at = position_in(index, items.len(), line)?;
+            if !rest.is_empty() {
+                return store_at(&mut items[at], rest, value, change, name, line);
+            }
+            if let Some(op) = change {
+                value = binary(op, items[at].clone(), value, line)?;
+            }
+            items[at] = value;
+        }
+        Value::Map(map) => {
+            let key = index.to_string();
+            if !rest.is_empty() {
+                let inner = map.get_mut(&key).ok_or_else(|| no_key(line, &key))?;
+                return store_at(inner, rest, value, change, name, line);
+            }
+            if let Some(op) = change {
+                let old = map.get(&key).ok_or_else(|| no_key(line, &key))?;
+                value = binary(op, old.clone(), value, line)?;
+            }
+            map.insert(key, value);
+        }
+        _ => return Err(err(line, format!("'{name}' is not a list or map"))),
+    }
+    Ok(())
 }
 
 fn no_object(line: usize, object: &str, host: &dyn ScriptHost) -> ScriptError {

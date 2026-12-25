@@ -361,13 +361,17 @@ pub(super) fn call(
             host.delete_data(&text(0));
             Value::Bool(true)
         }
-        FindAll => Value::List(
-            host.object_names()
-                .into_iter()
-                .filter(|name| name.starts_with(&text(0)))
-                .map(Value::Text)
-                .collect(),
-        ),
+        FindAll => {
+            // Object names are listed in lower case.
+            let prefix = text(0).to_lowercase();
+            Value::List(
+                host.object_names()
+                    .into_iter()
+                    .filter(|name| name.to_lowercase().starts_with(&prefix))
+                    .map(Value::Text)
+                    .collect(),
+            )
+        }
         Raycast => Value::Text(host.raycast(
             glam::Vec3::new(n(0)? as f32, n(1)? as f32, n(2)? as f32),
             glam::Vec3::new(n(3)? as f32, n(4)? as f32, n(5)? as f32),
