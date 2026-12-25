@@ -95,7 +95,7 @@ jobs:
         with:
           gradle-version: "8.11.1"
 
-      - name: Build Rust library (release, debug-signed APK)
+      - name: Build Rust library (release)
         run: |
           cargo ndk -P 28 ${{ matrix.targets }} \
             -o android/app/src/main/jniLibs \
@@ -121,9 +121,9 @@ jobs:
       # phone. 64-bit libraries must also load on 16 KB page devices.
       - name: Check the APKs
         run: |
-          unzip -p android/app/build/outputs/apk/debug/app-debug.apk assets/player.apk > "$RUNNER_TEMP/player.apk"
+          unzip -p android/app/build/outputs/apk/release/app-release.apk assets/player.apk > "$RUNNER_TEMP/player.apk"
           READELF="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
-          for apk in android/app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/player.apk"; do
+          for apk in android/app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/player.apk"; do
             out="$(mktemp -d)"
             unzip -q "$apk" 'lib/*' -d "$out"
             test "$(find "$out" -name 'libainsoft_*.so' | wc -l)" -gt 0
@@ -134,10 +134,10 @@ jobs:
           done
 
       - name: Rename APK
-        run: cp android/app/build/outputs/apk/debug/app-debug.apk Ainsoft-${{ matrix.variant }}-debug.apk
+        run: cp android/app/build/outputs/apk/release/app-release.apk Ainsoft-${{ matrix.variant }}.apk
 
       - uses: actions/upload-artifact@v4
         with:
-          name: Ainsoft-${{ matrix.variant }}-debug
-          path: Ainsoft-${{ matrix.variant }}-debug.apk
+          name: Ainsoft-${{ matrix.variant }}
+          path: Ainsoft-${{ matrix.variant }}.apk
           if-no-files-found: error
