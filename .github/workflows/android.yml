@@ -108,14 +108,14 @@ jobs:
         run: echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > "$RUNNER_TEMP/ainsoft.jks"
 
       # Builds the player first and packs it into the editor APK.
-      - name: Build debug APK
+      - name: Build release APK
         working-directory: android
         env:
           KEYSTORE_PATH: ${{ runner.temp }}/ainsoft.jks
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: gradle assembleDebug -Pabi=${{ matrix.variant }} --no-daemon
+        run: gradle assembleRelease -Pabi=${{ matrix.variant }} --no-daemon
 
       # A missing player, or a missing library, would only show up on a
       # phone. 64-bit libraries must also load on 16 KB page devices.
